@@ -9,11 +9,27 @@ interpreter work.
 
 ## Status
 
-This repository contains the initial design and a record of compiler feasibility
-checks. It has no PE translator, generated x86 executor, or WANI integration yet.
+This repository contains the initial design, pinned model and compiler sources,
+and build tooling for model exports and Zig/C Wasm integration checks. It has no
+PE translator, generated Zig x86 executor, or WANI integration yet.
 
 - [Design proposal](docs/design.md)
 - [Source audit and compiler checks](docs/feasibility.md)
+- [Development environment and build commands](docs/development.md)
+
+Initialize source dependencies and check the guest compiler toolchain:
+
+```sh
+git submodule update --init --recursive
+zig build check-toolchain
+```
+
+After installing Sail and its Isla plugin as described in the development guide:
+
+```sh
+zig build model-c
+zig build model-ir
+```
 
 ## Requirements
 

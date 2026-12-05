@@ -1,0 +1,9 @@
+[submodule "third_party/sail-x86-from-acl2"]
+	path = third_party/sail-x86-from-acl2
+	url = https://github.com/rems-project/sail-x86-from-acl2.git
+[submodule "third_party/isla"]
+	path = third_party/isla
+	url = https://github.com/rems-project/isla.git
+[submodule "third_party/sail"]
+	path = third_party/sail
+	url = https://github.com/rems-project/sail.git

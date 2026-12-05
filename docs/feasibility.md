@@ -207,3 +207,97 @@ creation, which is insufficient evidence for arbitrary module start code.
 During the audit, the live WANI worktree briefly contained merge-conflict
 markers. Follow-up startup checks used the recorded WANI commit instead.
 No WANI files were changed. The temporary compiler experiment was removed.
+
+## Environment preparation
+
+The development environment was prepared on 2026-12-06. Source dependencies are
+Git submodules at these commits:
+
+| Source | Commit |
+| --- | --- |
+| Sail x86 model | `0c6c023dccc7c20d8d9dbfc481f01d9bb49d62bf` |
+| Sail compiler | `aa9caae7572aae1c6b2961e70415335bff894d24` |
+| Isla and its Sail plugin | `e9b5d945394277656593a0d429466d7fa0a2b4b3` |
+
+Sail and its plugin are installed in the pre-existing global `default` opam
+switch, using OCaml 5.3.0. A native-executable symlink exposes `sail` through
+`~/.local/bin`. The pre-existing active `5.2.0+ox` switch remains selected.
+The mistakenly created `win32wasmify` switch was removed. No project-specific
+OCaml switch remains.
+
+The install upgraded Dune to 3.23.1 and rebuilt its dependents in `default`.
+The matched Sail source has a development dependency on `bisect_ppx`, which
+selected `ppxlib` 0.35.0 and matching versions of dependent PPX packages.
+`opam list --switch=default --installed --short --check` passed afterwards.
+Existing Frama-C 31.0 and Why3 1.8.1 commands also loaded and reported their
+versions after the rebuild.
+
+### Observed checks
+
+| Check | Result |
+| --- | --- |
+| `zig build check-toolchain` | Zig and separately compiled C objects linked for both freestanding Wasm widths; wasm-tools validated both modules |
+| wasm32 runtime check | 72 assertions passed in Node.js, including overflow inputs and more than one million block transfers |
+| wasm64 inspection | `return_call_indirect` remained in the module; the memory uses a 64-bit address type |
+| Isla SMT tests | 8 selected upstream tests passed against the system Z3 shared library, including the extract/add simplification regression |
+| `zig build model-ir` | Exported about 10 MB of IR from the unmodified x86 snapshot |
+| `zig build model-c` | Generated about 15 MB of C and compiled the native reference executable |
+| Unsigned addition boundary | The C decoder executed bytes `48 83 c0 01` with RAX = `0xffffffffffffffff`; result = 0, RFLAGS = `0x57`, RIP advanced by 4 |
+| Signed addition boundary | The same instruction with RAX = `0x7fffffffffffffff` produced `0x8000000000000000`, RFLAGS = `0x896` |
+| Export consumer | Isla executed the model's `gpr_add_spec_8` on both input pairs and returned the same results and flag values |
+
+Neither model export applies the upstream `test-generation-patches`. The two
+boundary cases validate basic model execution and export consumption. They do
+not establish ISA coverage, model correctness, or a Zig semantic backend.
+The temporary instruction bytes and Isla configuration were removed after the
+checks. Generated model artifacts and build logs remain under ignored `build/`.
+
+Isla reported missing primitives while loading the full unmodified IR:
+
+- `platform_write_mem_ea`.
+- A generated coercion from a `(string, variable-width bitvector)` tuple to a
+  `(string, 128-bit bitvector)` tuple.
+
+The tested arithmetic functions did not use those primitives. Broader symbolic
+execution needs explicit implementations or a validated export normalization
+for them. The compiler and exporter also report upstream warnings for old set
+syntax, duplicate `pow2` declarations, unused variables, and incomplete pattern
+matches in the plugin. Successful export is insufficient to dismiss those gaps.
+
+No Windows WANI runtime was built or executed in this preparation. wasm64
+validation checks the binary format, while native-address behavior still needs
+the WANI runtime acceptance tests in the design.
+
+### Setup issues and corrections
+
+- The user requested global installation. A new `win32wasmify` opam switch was
+  created in error, then removed. All subsequent OCaml installation used the
+  existing `default` switch.
+- The initial command below selected `/usr/bin/opam` before the newer opam and
+  failed because that executable could not write the existing opam root:
+
+  ```sh
+  PATH=/usr/bin:/bin:/usr/local/bin:$PATH opam switch create win32wasmify ocaml-system.4.14.1 --yes --jobs=8 --no-switch
+  ```
+
+  Using the newer opam resolved the version conflict. opam 2.5.2 is now installed
+  in `~/.local/bin`. The temporary system-compiler switch also inherited the
+  active OxCaml compiler through PATH; removing that switch removed this path.
+- During cleanup, `kill -INT 654658` reported that the process no longer existed.
+  The build had already finished. `opam switch remove win32wasmify --yes` then
+  removed the switch successfully.
+- Sail commit `e9e7eb3180b84176272905fc5afa00f7efdd901d` compiled, but its renamed
+  interpreter value module caused the Isla plugin build to fail with
+  `Unbound module Value2`. Selecting the matched compiler commit above resolved
+  that build failure.
+- This command failed with `option '--root' cannot be repeated`:
+
+  ```sh
+  opam exec --switch=default -- dune build --root=third_party/isla/isla-sail --release
+  ```
+
+  Running `opam exec --switch=default -- dune build --release` from the plugin
+  directory succeeded. The development guide uses that command form.
+- Cargo reported a yanked `crossbeam-channel` version in Isla's upstream lockfile
+  and Rust lint warnings. The pinned build and selected SMT tests passed with
+  that lockfile. Dependency updates remain a separate reviewable change.

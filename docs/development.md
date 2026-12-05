@@ -1,0 +1,150 @@
+# Development environment
+
+Build the translator and model tools on Ubuntu under WSL2. Use Windows-local
+sources and build directories for the Windows WANI runtime. Transfer Wasm
+artifacts by copying them across the workspace boundary.
+
+## Source dependencies
+
+Git submodules fix the model, Sail compiler, and Isla exporter revisions:
+
+```sh
+git submodule update --init --recursive
+git submodule status
+```
+
+| Submodule | Purpose |
+| --- | --- |
+| `third_party/sail-x86-from-acl2` | x86 model snapshot and upstream validation sources |
+| `third_party/sail` | Compiler libraries, C backend, and reference runtime |
+| `third_party/isla` | Sail-to-Isla exporter and symbolic execution tools |
+
+Install development tools in the existing user environment. Use an existing
+opam switch for OCaml packages. The commands below use `default`. A separate
+project switch is not required.
+
+WANI remains a separate development checkout. Its module ABI can change during
+joint development. The toolchain checks below do not need a WANI checkout.
+
+## Tools
+
+| Tool | Version used | Purpose |
+| --- | --- | --- |
+| Zig | `0.17.0-dev.261+3d1fb4fac` | Zig compilation, C compilation, Wasm linking, and build graph |
+| opam | `2.5.2` | OCaml package installation |
+| OCaml | `5.3.0` in the existing `default` switch | Sail and its exporter |
+| Dune | `3.23.1` in `default` | OCaml builds |
+| Sail | Commit `aa9caae7572aae1c6b2961e70415335bff894d24` | Model compilation and export |
+| Z3 CLI | `4.12.2`, from `z3-solver==4.12.2.0` | Sail type constraints |
+| Z3 shared library | `4.8.12` from Ubuntu | Isla's native solver interface |
+| wasm-tools | `1.264.0` | Wasm validation and inspection |
+| Rust | `1.97.1` | Isla host tools |
+| Node.js | `22.21.1` | Standard wasm32 integration checks |
+
+The Zig version is recorded in `.zigversion`. The required system development
+packages are `build-essential`, `pkg-config`, `libgmp-dev`, `zlib1g-dev`,
+`libz3-dev`, and `binutils`. Check their availability before installing them.
+
+Install the Z3 command with uv. Install wasm-tools from its Linux release
+archive or with Cargo:
+
+```sh
+uv tool install z3-solver==4.12.2.0
+cargo install wasm-tools --version 1.264.0 --locked
+```
+
+The CLI and shared library versions are separate dependencies. A Z3 CLI install
+does not replace the shared library that Isla links against. Keep that link
+explicit when changing either version.
+
+## Sail and Isla
+
+Pin Sail to the compiler submodule's exact commit, then install it in the
+existing switch:
+
+```sh
+sail_revision=$(git -C third_party/sail rev-parse HEAD)
+opam pin add --switch=default --no-action --yes \
+    "git+file://$(pwd)/third_party/sail#$sail_revision"
+opam install --switch=default --yes --jobs=8 sail
+```
+
+Build and install the Isla plugin with the same OCaml environment:
+
+```sh
+(
+    cd third_party/isla/isla-sail
+    opam exec --switch=default -- dune build --release
+    opam exec --switch=default -- dune install \
+        --prefix="$(opam var prefix --switch=default)" sail_isla_backend
+)
+```
+
+Use `sail -isla` to select the installed plugin. This avoids the upstream
+`isla-sail` launcher script. To select the existing switch in the current shell:
+
+```sh
+eval "$(opam env --switch=default --set-switch)"
+sail -version
+sail -help
+```
+
+For direct access from other shells, expose the installed native executable in
+the user PATH. If no other `sail` command is installed there:
+
+```sh
+ln -s "$(opam var bin --switch=default)/sail" "$HOME/.local/bin/sail"
+```
+
+This compiler commit reports `Sail 0.20.3`, while its opam package version is
+`0.20.2`. Use the Git commit to identify the compiler build.
+
+Install the Isla commands used for function execution, instruction traces, and
+properties:
+
+```sh
+cargo install --path third_party/isla --locked --jobs=8 \
+    --bin isla-execute-function --bin isla-footprint --bin isla-property
+```
+
+Sail's plugin API can change between commits. Rebuild the plugin after a Sail
+update, then run both model export paths before accepting the new version pair.
+
+## Build and checks
+
+Compile a Zig/C fixture for both freestanding Wasm widths and validate both
+binaries. Run the wasm32 binary in Node.js:
+
+```sh
+zig build check-toolchain
+```
+
+This check covers wrapping arithmetic, Zig labelled switches, forced direct
+and indirect tail transfers, and C object linkage. It uses boundary inputs and
+a transfer chain longer than one million steps. The fixture contains no x86
+instruction implementation. The wasm64 check establishes binary validity;
+WANI native-address execution needs separate Windows runtime tests.
+
+Build the x86 model's C reference and Isla IR:
+
+```sh
+zig build model-c
+zig build model-ir
+```
+
+Outputs go to `build/model/`. The model build uses the checked-in snapshot.
+It does not apply `test-generation-patches`. Audit any model splice before
+adding it to an execution profile.
+
+To check Isla's solver interface with the system shared library:
+
+```sh
+cargo test --manifest-path third_party/isla/Cargo.toml \
+    -p isla-lib --release --locked smt:: -- --test-threads=1
+```
+
+Generated files and local build caches are excluded from Git. Keep changes to
+upstream sources as explicit, reviewable patches or upstream commits.
+
+The [environment validation record](feasibility.md#environment-preparation)
+lists the checks performed and the remaining external primitive gaps.
