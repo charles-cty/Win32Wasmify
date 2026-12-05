@@ -5,6 +5,7 @@ pub const model_data = @import("data.zig");
 pub const memory = @import("memory.zig");
 const Program = @import("program.zig").Program;
 const primitives = @import("primitive.zig");
+const semantics = @import("semantics.zig");
 pub const Value = values.Value;
 pub const Error = values.Error;
 const Allocator = values.Allocator;
@@ -41,6 +42,8 @@ pub const Machine = struct {
     memory: memory.Memory,
     limits: Limits = .{},
     instructions_executed: u64 = 0,
+    compiled_enabled: bool = true,
+    compiled_calls: u64 = 0,
     last_function: ?u32 = null,
     last_pc: usize = 0,
     last_message: []const u8 = "",
@@ -52,6 +55,7 @@ pub const Machine = struct {
             .state = std.heap.ArenaAllocator.init(allocator),
             .work = std.heap.ArenaAllocator.init(allocator),
             .memory = .{ .allocator = allocator },
+            .compiled_enabled = (data.ptr == semantics.data.ptr and data.len == semantics.data.len) or std.mem.eql(u8, data, semantics.data),
         };
         errdefer self.deinit();
         const types = try object(self.program.archive, "global_types");
@@ -179,6 +183,7 @@ pub const Machine = struct {
     }
 
     fn invoke(self: *Machine, function: u32, arguments: []const Value) Error!Value {
+        if (try self.compiledCall(function, arguments, self.limits.instructions)) |value| return value;
         const definition = self.program.get("functions", function) catch {
             const signature = try self.program.get("signatures", function);
             const types = try items(try object(signature, "parameters"));
@@ -188,6 +193,16 @@ pub const Machine = struct {
             return self.native(function, converted, try object(signature, "result"));
         };
         return self.run(try self.frame(function, definition, arguments, null));
+    }
+
+    fn compiledCall(self: *Machine, function: u32, arguments: []const Value, remaining: u64) Error!?Value {
+        if (!self.compiled_enabled or function >= semantics.dispatch.len) return null;
+        const entry = semantics.dispatch[function] orelse return null;
+        if (entry.steps > remaining or entry.frames > self.limits.frames -| self.frames.items.len or entry.bit_width > self.limits.bit_width) return null;
+        const result = try entry.call(self.work.allocator(), &self.program, arguments) orelse return null;
+        self.instructions_executed = std.math.add(u64, self.instructions_executed, entry.steps) catch return error.Limit;
+        self.compiled_calls = std.math.add(u64, self.compiled_calls, 1) catch return error.Limit;
+        return result;
     }
 
     fn checkException(self: *Machine) Error!void {
@@ -337,7 +352,10 @@ pub const Machine = struct {
                     const arguments = try self.work.allocator().alloc(Value, expressions.len);
                     for (arguments, 0..) |*argument, index| argument.* = try self.expression(current, try expressions.at(index));
                     const destination = try object(instruction.payload, "destination");
-                    if (self.program.get("functions", function)) |definition| {
+                    if (try self.compiledCall(function, arguments, self.limits.instructions - (self.instructions_executed - start))) |value| {
+                        try self.assign(current, destination, value);
+                        current.pc += 1;
+                    } else if (self.program.get("functions", function)) |definition| {
                         const next = try self.frame(function, definition, arguments, destination);
                         if (self.frames.items.len >= self.limits.frames) return error.Limit;
                         try self.frames.append(self.allocator, next);

@@ -49,6 +49,10 @@ test "decoder executes overlapping streams" {
     _ = try machine.call("__SetConfig", &.{ .{ .string = "rip" }, .{ .integer = try v.scalar(allocator, 0x11000) } });
     try std.testing.expectError(error.Capability, machine.call("x86_fetch_decode_execute", &.{.unit}));
     try std.testing.expectError(error.Capability, machine.call("pow2", &.{.{ .integer = try v.scalar(allocator, 9) }}));
+    const before = machine.compiled_calls;
+    const bit = try v.bitvector(allocator, 1, try v.scalar(allocator, 1));
+    try std.testing.expectError(error.Capability, machine.call("bits_to_bool", &.{bit}));
+    try std.testing.expectEqual(before + 1, machine.compiled_calls);
 }
 
 test "software mappings preserve aliases, execute permission and partial writes" {

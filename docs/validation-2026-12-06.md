@@ -4,7 +4,67 @@ The validation used the existing global toolchains. The opam switches are
 `default` and the pre-existing `5.2.0+ox`. Sail and its Isla plugin use `default`.
 The project has no local opam switch.
 
-## Results
+## Automatic typed-call validation
+
+The runtime now calls generated typed Sail functions at complete call
+boundaries. The pinned model selects 282 functions and retains generic execution
+for 388 others. The selection report includes rejection reasons and bounded
+translation work. Internal aggregate results share their expression DAG and
+can contain scalars wider than 64 bits.
+
+- All 282 selected functions were compared on twelve boundary or fixed-seed
+  inputs each: 3,384 cases against the original Rust evaluator and generic Zig
+  evaluator. The native test and two standard wasm32 invocations passed.
+- Both freestanding Wasm widths compiled and validated.
+- Relocated PE execution checks compiled calls after configuration is complete.
+  Both entry-function and labelled-switch representations passed.
+- Staged execution compares complete registers and stack state with typed calls
+  enabled and disabled, and with the original Rust model.
+- Additional checks cover wide aggregate results, unused uninitialized inputs,
+  small resource limits, pending exceptions, suspended child returns and a
+  replacement model archive with the same symbol identities.
+- Clippy, Rust formatting, Zig formatting and Git whitespace checks passed.
+- `cargo test --locked -p win32wasmify -- --nocapture` passed all 38 integration
+  tests, including their native Zig, Wasm validation and execution checks.
+
+Windows WANI v5 validation used newly generated native64 modules, a 256 MiB
+quota, and disabled AOT caching. Each module ran twice and returned 13:
+
+| Guest image | Module bytes | Compile time, ms | Worker time, ms |
+| --- | ---: | --- | --- |
+| PE32, base 1 GiB, tail entries | 14,173,717 | 1153.81 / 1010.59 | 8434.29 / 8391.99 |
+| PE32+, base 5 GiB, regions | 14,135,305 | 923.47 / 940.25 | 13159.23 / 13974.96 |
+
+The preceding staged version took 9151/9251 ms for PE32 and 14619/14601 ms for
+PE32+. These fixture timings show a small reduction. They do not establish
+general instruction throughput or complete removal of interpreter overhead.
+State promotion, API startup and broader performance acceptance remain open.
+
+Issues resolved during typed-call integration:
+
+| Issue | Resolution |
+| --- | --- |
+| Array repetition syntax was rejected by the pinned Zig development compiler | Initialized the dispatch array with `@splat(null)` |
+| The large generated descriptor tuple exceeded Zig's default comptime branch quota before entering the table builder | Set the quota around construction of the tuple |
+| A test export selected the Wasm allocator in a native test build | Selected the allocator by target architecture |
+| A model archive with matching symbol numbers could use another model's generated functions | Bind compiled selection to the embedded archive and compare other byte slices before enabling it |
+| Read-only probes used guessed source or log paths | Used the tracked file list and waited for the command which creates each log |
+
+The rejected commands and read-only probes included:
+
+```sh
+zig fmt runtime/compiled.zig runtime/machine.zig
+zig test --dep model -Mroot=tests/runtime/model.zig -Mmodel=build/compiled/current32/model.zig
+cargo test --locked -p win32wasmify --test compiled_integration -- --nocapture
+sed -n '1,175p' tests/runtime/checks.zig
+tail -40 build/logs/test-compiled-model.log
+rg -n '^fn |^#\[test\]|emit_runtime|emit_pe|specializ|backend::|Machine.init' tests/model.rs tests/*.rs runtime/*.zig src/main.rs src/backend.rs src/effects.rs
+```
+
+The failed generated test directory was removed. Logs remain under
+`build/logs/`; final native modules remain under `build/compiled/`.
+
+## Earlier runtime baseline
 
 - `cargo test --locked -p win32wasmify`: 31 integration tests passed.
 - After the final borrowed-state change,

@@ -31,6 +31,10 @@ test "staged execution agrees with original host model on complete register stat
     while (iterator.next()) |case| {
         var cpu = try setup(std.testing.allocator, case.value_ptr.*, true);
         defer cpu.deinit();
+        var generic = try setup(std.testing.allocator, case.value_ptr.*, true);
+        defer generic.deinit();
+        generic.machine.compiled_enabled = false;
+        try generic.step();
         try cpu.step();
         try std.testing.expectEqual(@as(u64, 1), cpu.staged_instructions);
         const globals = try v.object(case.value_ptr.*, "globals");
@@ -38,6 +42,7 @@ test "staged execution agrees with original host model on complete register stat
         while (registers.next()) |register| {
             const symbol = try std.fmt.parseInt(u32, register.key_ptr.*, 10);
             const wanted = try v.literal(arena.allocator(), register.value_ptr.*);
+            try std.testing.expect(v.equal(try generic.machine.global(symbol), wanted));
             if (!v.equal(try cpu.machine.global(symbol), wanted)) {
                 std.debug.print("{s}: register {s} differs\n", .{ case.key_ptr.*, try cpu.machine.program.name(symbol) });
                 return error.TestUnexpectedResult;

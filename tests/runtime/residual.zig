@@ -31,6 +31,27 @@ test "frozen mathematical integers retain more than 128 bits" {
     const result = try machine.call("wide", &.{.unit});
     const number: u257 = std.math.maxInt(i64);
     try std.testing.expectEqual(number * number * number * number, try result.integer.toInt(u257));
+    try std.testing.expect(machine.compiled_calls > 0);
+}
+
+test "compiled adapters fall back for uninitialized unused parameters and small limits" {
+    var machine = try vm.Machine.init(std.testing.allocator, model.data);
+    defer machine.deinit();
+    const initial = machine.compiled_calls;
+    const signature = try machine.program.get("signatures", try machine.program.find("wide"));
+    const parameters = try v.items(try v.object(signature, "parameters"));
+    const unused: v.Value = .{ .uninitialized = try parameters.at(0) };
+    const result = try machine.call("wide", &.{unused});
+    const number: u257 = std.math.maxInt(i64);
+    try std.testing.expectEqual(number * number * number * number, try result.integer.toInt(u257));
+    try std.testing.expectEqual(initial, machine.compiled_calls);
+    machine.limits.frames = 1;
+    try std.testing.expectEqual(@as(i64, 22), try (try machine.call("choose", &.{.{ .boolean = true }})).integer.toInt(i64));
+    try std.testing.expectEqual(initial, machine.compiled_calls);
+    machine.limits.frames = 4096;
+    machine.limits.instructions = 1;
+    try std.testing.expectError(error.Limit, machine.call("choose", &.{.{ .boolean = false }}));
+    try std.testing.expectEqual(initial, machine.compiled_calls);
 }
 
 test "translation budget exhaustion retains residual execution" {

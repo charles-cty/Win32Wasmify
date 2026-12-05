@@ -26,7 +26,9 @@ Wasmtime fork. Model constant evaluation removes repeated table construction.
 Guarded instruction staging removes static decoder prefixes and resumes the
 model at dynamic inputs. Generated Zig supports mandatory tail-call entries and
 labelled-switch regions, with optional RVA hints and a generic escape.
-Direct dynamic semantic lowering, Windows process startup, and API adapters
+Pure dynamic calls now select automatically generated typed Zig functions.
+Comptime adapters flatten arguments and reconstruct model records; rejected
+functions retain generic execution. State promotion, Windows process startup, and API adapters
 remain in development. See the
 [implementation status](docs/implementation.md).
 
@@ -85,7 +87,9 @@ The output directory contains the generated entry source, model archive, Zig
 runtime, relocated image bytes, image metadata, and `build.zig`. The build uses
 Zig directly and needs no host translator at runtime. `emit-runtime MODEL.ir DIR`
 exports the generic semantic runtime without a PE entry. The pure specializer
-and generic runtime still need a common instruction specialization backend.
+is also used by the runtime's automatic call selection. `semantics.zig` contains
+the typed functions and `specialization.json` records accepted functions and
+rejection reasons.
 
 Select WANI native addresses with the same toolchain:
 

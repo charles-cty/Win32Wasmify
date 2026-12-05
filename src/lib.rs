@@ -1,6 +1,7 @@
 pub mod archive;
 pub mod backend;
 pub mod cfg;
+pub mod compiled;
 pub mod effects;
 pub mod execute;
 pub mod flow;

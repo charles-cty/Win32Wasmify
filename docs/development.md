@@ -187,7 +187,10 @@ base can be decimal or hexadecimal. The output is
 
 The generated project contains `stages.bin` for guarded model continuations,
 `stages.json` for their addresses and evaluation work, `blocks.zig` for tail-call
-entries, and `regions.zig` for labelled-switch groups. Build either control-flow
+entries, and `regions.zig` for labelled-switch groups. `semantics.zig` contains
+automatically selected typed Sail functions. `specialization.json` records
+accepted functions and rejection reasons. Generic bodies remain available for
+other calls and partially resumed frames. Build either control-flow
 representation:
 
 ```sh

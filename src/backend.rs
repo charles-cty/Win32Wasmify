@@ -198,6 +198,12 @@ pub fn emit_runtime_with_entries(
         });
     }
     fs::create_dir_all(directory)?;
+    let compiled = crate::compiled::runtime(program, &analysis, &mut evaluator);
+    fs::write(directory.join("semantics.zig"), compiled.module.to_string())?;
+    fs::write(
+        directory.join("specialization.json"),
+        serde_json::to_vec_pretty(&compiled.report)?,
+    )?;
     fs::write(
         directory.join("flow.zig"),
         include_str!("../runtime/flow.zig"),
@@ -239,6 +245,7 @@ pub fn emit_runtime_with_entries(
         ("value.zig", include_str!("../runtime/value.zig")),
         ("data.zig", include_str!("../runtime/data.zig")),
         ("program.zig", include_str!("../runtime/program.zig")),
+        ("compiled.zig", include_str!("../runtime/compiled.zig")),
         (
             "memory.zig",
             if profile == Profile::WaniNative64 {
@@ -433,6 +440,7 @@ pub fn emit_pe_with_hints(
     for (export, field) in [
         ("translation_staged", "last_staged"),
         ("translation_fallback", "last_fallback"),
+        ("translation_compiled", "last_compiled"),
     ] {
         module.functions.push(Function {
             name: export.into(),

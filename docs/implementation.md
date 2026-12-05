@@ -132,8 +132,8 @@ The current path supports pure integer and bitvector operations needed by the
 tested arithmetic functions. It rejects state and memory effects, undefined-value
 selection, unproved assertions, unsafe `%i64` narrowing, unsupported residual
 operations, and budget exhaustion. Rejection currently ends `emit-function` with
-an error. Automatic selection between specialized functions and the generic
-generated executor remains open.
+an error. Runtime export automatically selects functions which pass these
+checks. Rejected functions keep their model bodies and execute generically.
 
 Integration tests compile generated Zig with runtime safety enabled for both
 freestanding Wasm widths and validate both outputs. Standard wasm32 execution
@@ -217,10 +217,44 @@ of wasm32 memory at startup. The binary format reduced measured startup memory
 to about 10.6 MiB. Execution scratch storage grows after initialization, so this
 startup measurement is not an execution peak. Immutable aggregate coercions
 reuse existing storage unless a tuple field conversion is required.
-The pure scalar specializer remains a separate generation path. Instruction
-prefix staging now connects known bytes to guarded entries and generic model
-continuations. Direct typed lowering of the remaining dynamic operations is
-still required to remove the model interpreter from common instruction paths.
+Instruction prefix staging connects known bytes to guarded entries and generic
+model continuations. Whole pure calls inside those continuations use generated
+typed functions. State access and the remaining dynamic operations still use
+the model interpreter.
+
+## Automatic typed model calls
+
+Runtime export shares effect analysis and a concrete evaluator across bounded
+specialization attempts. It selects 282 functions in the pinned model, including
+arithmetic, flags and record field operations. The other 388 functions retain
+generic execution. `specialization.json` records accepted signatures, work and
+rejection reasons. Translation attempts have per-function and total budgets.
+Failed attempts consume the total budget too.
+
+Each internal function returns a Zig tuple with all scalar result leaves. The
+shared expression DAG is emitted once across those leaves. Internal results
+can exceed 64 bits. The separate `emit-function` scalar exports retain their
+validation ABI. Record adapters use exact model symbol identities and typed
+shape descriptors. Zig `comptime` expands the flattening and reconstruction;
+runtime field walking through these descriptors is removed.
+
+The generic machine replaces complete call boundaries, including calls reached
+from suspended frames. A resumed frame already inside a pure function continues
+at its saved model PC. It does not restart that function. An input shape mismatch,
+uninitialized input, insufficient frame or instruction budget, or narrower
+configured bit limit selects generic execution. Conservative model work is
+charged for successful compiled calls. Pending model exceptions are checked at
+the same public call boundary. A different model archive disables the generated
+dispatch, even when its symbol numbers match.
+
+Differential integration checks exercise every accepted function with twelve
+boundary or fixed-seed inputs. They compare the original Rust model evaluator,
+the generic Zig evaluator and typed Zig results. All 3,384 cases run natively
+and twice in standard wasm32. Both Wasm widths compile and validate. Separate
+checks cover results wider than 128 bits, unused uninitialized parameters,
+resource limits, archive replacement, pending exceptions and suspended return
+continuations. Actual relocated PE execution checks a compiled-call counter
+after process setup, so configuration calls cannot satisfy that assertion.
 
 ## Constant evaluation of the model
 

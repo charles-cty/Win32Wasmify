@@ -200,66 +200,9 @@ pub fn function_with_arguments(
         .find(name)
         .ok_or_else(|| unsupported(format!("model function {name} is absent")))?;
     let analysis = Analysis::compute(program);
-    let effect = analysis
-        .effects
-        .get(&symbol)
-        .ok_or_else(|| unsupported("missing effect summary"))?;
-    if !effect.reads_state.is_empty()
-        || !effect.writes_state.is_empty()
-        || effect.reads_memory
-        || effect.writes_memory
-        || effect.announces_write
-        || effect.takes_state_reference
-        || effect.emits_event
-        || effect.chooses_undefined
-        || effect.may_raise
-        || !effect.unknown.is_empty()
-    {
-        return Err(unsupported(
-            "function specialization currently requires state-independent model operations",
-        ));
-    }
-    let reference = Machine::new(program).map_err(|error| unsupported(error.to_string()))?;
-    let mut compiler = Compiler {
-        program,
-        reference,
-        nodes: vec![],
-        interned: HashMap::new(),
-        cache: HashMap::new(),
-        inputs: vec![],
-        budget,
-        steps: 0,
-        depth: 0,
-    };
-    let parameters = &program
-        .signatures
-        .get(&symbol)
-        .ok_or_else(|| unsupported("missing model signature"))?
-        .parameters;
-    if arguments.is_some_and(|arguments| arguments.len() != parameters.len()) {
-        return Err(unsupported(
-            "specialization argument count does not match the model signature",
-        ));
-    }
-    let mut static_parameters = BTreeMap::new();
-    let mut values = Vec::new();
-    for (index, ty) in parameters.iter().enumerate() {
-        let value = match arguments.map(|arguments| &arguments[index]) {
-            Some(Argument::Known(value)) => {
-                let value = value
-                    .clone()
-                    .coerce(ty, program)
-                    .map_err(|error| unsupported(error.to_string()))?;
-                static_parameters.insert(index, value.to_json(program));
-                compiler.abstract_value(value)?
-            }
-            Some(Argument::Dynamic) | None => {
-                compiler.input(ty, vec![format!("parameter_{index}")])?
-            }
-        };
-        values.push(value);
-    }
-    let value = compiler.call(symbol, values)?;
+    let mut reference = Machine::new(program).map_err(|error| unsupported(error.to_string()))?;
+    let mut compiler = Compiler::new(program, &mut reference, budget);
+    let (value, static_parameters) = compiler.entry(&analysis, symbol, arguments)?;
     let mut outputs = Vec::new();
     compiler.flatten(value, vec![], &mut outputs)?;
     let mut module = zig::Module::default();
@@ -338,15 +281,187 @@ fn port(name: String, path: Vec<String>, ty: &zig::Type) -> Port {
     }
 }
 
-struct Compiler<'a> {
+#[derive(Default, Serialize)]
+pub(crate) struct Usage {
+    pub steps: u64,
+    pub nodes: usize,
+}
+
+pub(crate) struct Internal {
+    pub function: zig::Function,
+    pub entry: Z,
+    pub manifest: Manifest,
+}
+
+/// Build one aggregate result. Shared expressions are evaluated once across
+/// all result fields, including integers wider than the Wasm scalar ABI.
+pub(crate) fn internal<'a>(
     program: &'a Program,
-    reference: Machine<'a>,
+    symbol: Symbol,
+    analysis: &Analysis,
+    reference: &mut Machine<'a>,
+    budget: Budget,
+    usage: &mut Usage,
+) -> Result<Internal> {
+    let mut compiler = Compiler::new(program, reference, budget);
+    let result = (|| {
+        let (value, static_parameters) = compiler.entry(analysis, symbol, None)?;
+        let result_shape = compiler.value_shape(&value)?;
+        let parameter_shapes = program.signatures[&symbol]
+            .parameters
+            .iter()
+            .map(|ty| input_shape(program, ty))
+            .collect::<Result<Vec<_>>>()?;
+        let mut outputs = Vec::new();
+        compiler.flatten(value, vec![], &mut outputs)?;
+        let mut needed = BTreeSet::new();
+        for (_, id) in &outputs {
+            compiler.dependencies(*id, &mut needed);
+        }
+        let mut body = Vec::new();
+        for (input, id) in &compiler.inputs {
+            if !needed.contains(id) {
+                body.push(zig::Statement::Discard(Z::Identifier(input.name.clone())));
+            }
+        }
+        for id in needed {
+            if matches!(compiler.nodes[id].term, Term::Input(_) | Term::Constant(_)) {
+                continue;
+            }
+            body.push(zig::Statement::Constant {
+                name: format!("n{id}"),
+                ty: compiler.representation(id),
+                value: compiler.zig_expression(id),
+            });
+        }
+        body.push(zig::Statement::Return(Z::Tuple(
+            outputs
+                .iter()
+                .map(|(_, id)| compiler.zig_reference(*id))
+                .collect(),
+        )));
+        let name = format!("model_{}", symbol.0);
+        let bit_width = compiler
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                if let ScalarKind::Bits(width) = node.kind {
+                    Some(width)
+                } else {
+                    None
+                }
+            })
+            .max()
+            .unwrap_or(0);
+        let entry = Z::Struct(vec![
+            ("symbol".into(), Z::Integer(symbol.0.into())),
+            ("parameters".into(), Z::Tuple(parameter_shapes)),
+            ("result".into(), result_shape),
+            ("function".into(), Z::Identifier(name.clone())),
+            ("steps".into(), Z::Integer(compiler.cost.into())),
+            ("frames".into(), Z::Integer(budget.frames.into())),
+            ("bit_width".into(), Z::Integer(bit_width.into())),
+        ]);
+        Ok(Internal {
+            function: zig::Function {
+                name,
+                exported: false,
+                c_calling_convention: false,
+                parameters: compiler
+                    .inputs
+                    .iter()
+                    .map(|(port, id)| (port.name.clone(), compiler.representation(*id)))
+                    .collect(),
+                result: zig::Type::Tuple(
+                    outputs
+                        .iter()
+                        .map(|(_, id)| compiler.representation(*id))
+                        .collect(),
+                ),
+                body,
+            },
+            entry,
+            manifest: Manifest {
+                model_function: program.decoded_name(symbol),
+                static_parameters,
+                inputs: compiler
+                    .inputs
+                    .iter()
+                    .map(|(port, _)| port.clone())
+                    .collect(),
+                outputs: outputs
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (path, id))| {
+                        port(
+                            format!("result_{index}"),
+                            path,
+                            &compiler.representation(id),
+                        )
+                    })
+                    .collect(),
+                residual_nodes: compiler.nodes.len(),
+                model_steps: compiler.steps,
+            },
+        })
+    })();
+    usage.steps += compiler.steps;
+    usage.nodes += compiler.nodes.len();
+    result
+}
+
+fn abi(name: &str, arguments: Vec<Z>) -> Z {
+    Z::Call(
+        Box::new(Z::Member(
+            Box::new(Z::Identifier("abi".into())),
+            name.into(),
+        )),
+        arguments,
+    )
+}
+
+fn input_shape(program: &Program, ty: &Type) -> Result<Z> {
+    Ok(match ty {
+        Type::Bits(width) => abi("bits", vec![Z::Integer((*width).into())]),
+        Type::MachineInteger => abi("integer", vec![]),
+        Type::Bool => abi("boolean", vec![]),
+        Type::Unit => abi("unit", vec![]),
+        Type::Struct(symbol) => abi(
+            "record",
+            vec![
+                Z::Integer(symbol.0.into()),
+                Z::Tuple(
+                    program.structs[symbol]
+                        .iter()
+                        .map(|(field, ty)| {
+                            Ok(Z::Tuple(vec![
+                                Z::Integer(field.0.into()),
+                                input_shape(program, ty)?,
+                            ]))
+                        })
+                        .collect::<Result<_>>()?,
+                ),
+            ],
+        ),
+        _ => return Err(unsupported("input needs a finite compiled value shape")),
+    })
+}
+
+struct Cached {
+    value: Abstract,
+    cost: u64,
+}
+
+struct Compiler<'a, 'r> {
+    program: &'a Program,
+    reference: &'r mut Machine<'a>,
     nodes: Vec<Node>,
     interned: HashMap<(ScalarKind, Term), NodeId>,
-    cache: HashMap<(Symbol, Vec<Abstract>), Abstract>,
+    cache: HashMap<(Symbol, Vec<Abstract>), Cached>,
     inputs: Vec<(Port, NodeId)>,
     budget: Budget,
     steps: u64,
+    cost: u64,
     depth: usize,
 }
 
@@ -358,7 +473,107 @@ struct Frame {
     pc: usize,
 }
 
-impl Compiler<'_> {
+impl<'a, 'r> Compiler<'a, 'r> {
+    fn value_shape(&self, value: &Abstract) -> Result<Z> {
+        Ok(match value {
+            Abstract::Unit => abi("unit", vec![]),
+            Abstract::Scalar(id) => match self.nodes[*id].kind {
+                ScalarKind::Bits(width) => abi("bits", vec![Z::Integer(width.into())]),
+                ScalarKind::Integer => abi("integer", vec![]),
+                ScalarKind::Bool => abi("boolean", vec![]),
+            },
+            Abstract::Struct(symbol, fields) => abi(
+                "record",
+                vec![
+                    Z::Integer(symbol.0.into()),
+                    Z::Tuple(
+                        fields
+                            .iter()
+                            .map(|(field, value)| {
+                                Ok(Z::Tuple(vec![
+                                    Z::Integer(field.0.into()),
+                                    self.value_shape(value)?,
+                                ]))
+                            })
+                            .collect::<Result<_>>()?,
+                    ),
+                ],
+            ),
+            _ => return Err(unsupported("result needs a compiled value shape")),
+        })
+    }
+
+    fn new(program: &'a Program, reference: &'r mut Machine<'a>, budget: Budget) -> Self {
+        Self {
+            program,
+            reference,
+            nodes: vec![],
+            interned: HashMap::new(),
+            cache: HashMap::new(),
+            inputs: vec![],
+            budget,
+            steps: 0,
+            cost: 0,
+            depth: 0,
+        }
+    }
+
+    fn entry(
+        &mut self,
+        analysis: &Analysis,
+        symbol: Symbol,
+        arguments: Option<&[Argument]>,
+    ) -> Result<(Abstract, BTreeMap<usize, serde_json::Value>)> {
+        let effect = analysis
+            .effects
+            .get(&symbol)
+            .ok_or_else(|| unsupported("missing effect summary"))?;
+        if !effect.reads_state.is_empty()
+            || !effect.writes_state.is_empty()
+            || effect.reads_memory
+            || effect.writes_memory
+            || effect.announces_write
+            || effect.takes_state_reference
+            || effect.emits_event
+            || effect.chooses_undefined
+            || effect.may_raise
+            || !effect.unknown.is_empty()
+        {
+            return Err(unsupported(
+                "function specialization currently requires state-independent model operations",
+            ));
+        }
+        let parameters = &self
+            .program
+            .signatures
+            .get(&symbol)
+            .ok_or_else(|| unsupported("missing model signature"))?
+            .parameters;
+        if arguments.is_some_and(|arguments| arguments.len() != parameters.len()) {
+            return Err(unsupported(
+                "specialization argument count does not match the model signature",
+            ));
+        }
+        let mut static_parameters = BTreeMap::new();
+        let mut values = Vec::new();
+        for (index, ty) in parameters.iter().enumerate() {
+            values.push(match arguments.map(|arguments| &arguments[index]) {
+                Some(Argument::Known(value)) => {
+                    let value = value
+                        .clone()
+                        .coerce(ty, self.program)
+                        .map_err(|error| unsupported(error.to_string()))?;
+                    static_parameters.insert(index, value.to_json(self.program));
+                    self.abstract_value(value)?
+                }
+                Some(Argument::Dynamic) | None => {
+                    self.input(ty, vec![format!("parameter_{index}")])?
+                }
+            });
+        }
+        Ok((self.call(symbol, values)?, static_parameters))
+    }
+
     fn node(&mut self, kind: ScalarKind, bounds: Bounds, term: Term) -> Result<NodeId> {
         let term = if bounds.low == bounds.high {
             Term::Constant(bounds.low.clone())
@@ -433,18 +648,29 @@ impl Compiler<'_> {
     fn call(&mut self, symbol: Symbol, args: Vec<Abstract>) -> Result<Abstract> {
         let key = (symbol, args.clone());
         if let Some(value) = self.cache.get(&key) {
-            return Ok(value.clone());
+            self.cost = self
+                .cost
+                .checked_add(value.cost)
+                .ok_or_else(|| unsupported("residual model cost exceeds u64"))?;
+            return Ok(value.value.clone());
         }
         if self.depth >= self.budget.frames {
             return Err(unsupported("specialization model frame budget exhausted"));
         }
         self.depth += 1;
+        let start = self.cost;
         let result = self.call_inner(symbol, &args);
         self.depth -= 1;
         let result = result.map_err(|error| {
             unsupported(format!("{}: {error}", self.program.decoded_name(symbol)))
         })?;
-        self.cache.insert(key, result.clone());
+        self.cache.insert(
+            key,
+            Cached {
+                value: result.clone(),
+                cost: self.cost - start,
+            },
+        );
         Ok(result)
     }
 
@@ -459,15 +685,19 @@ impl Compiler<'_> {
                 self.reference.limits.instructions =
                     self.budget.model_steps.saturating_sub(self.steps);
                 self.reference.limits.bit_width = 65535;
+                self.reference.limits.frames = self.budget.frames;
                 let value = self
                     .reference
-                    .call_checked(&self.program.decoded_name(symbol), arguments)
-                    .map_err(|error| unsupported(error.to_string()))?;
+                    .call_checked(&self.program.decoded_name(symbol), arguments);
                 self.steps += self.reference.instructions_executed - before;
+                self.cost = self
+                    .cost
+                    .checked_add(self.reference.instructions_executed - before)
+                    .ok_or_else(|| unsupported("residual model cost exceeds u64"))?;
                 if self.steps > self.budget.model_steps {
                     return Err(unsupported("specialization model step budget exhausted"));
                 }
-                return self.abstract_value(value);
+                return self.abstract_value(value.map_err(|error| unsupported(error.to_string()))?);
             }
         }
         if let Some(function) = self.program.functions.get(&symbol) {
@@ -510,6 +740,10 @@ impl Compiler<'_> {
         let body = &self.program.functions[&function].body;
         loop {
             self.steps += 1;
+            self.cost = self
+                .cost
+                .checked_add(1)
+                .ok_or_else(|| unsupported("residual model cost exceeds u64"))?;
             if self.steps > self.budget.model_steps {
                 return Err(unsupported("specialization model step budget exhausted"));
             }

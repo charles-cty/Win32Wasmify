@@ -6,6 +6,7 @@ const memory = @import("memory.zig");
 pub var last_error: u32 = 0;
 pub var last_staged: u64 = 0;
 pub var last_fallback: u64 = 0;
+pub var last_compiled: u64 = 0;
 const Protection = struct { start: u32, length: u32, read: bool, write: bool, execute: bool };
 const Image = struct {
     profile: enum { standard32, wani_native64 },
@@ -25,6 +26,7 @@ pub fn run(model: []const u8, stages: []const u8, image: []const u8, bytes: []co
     last_error = 0;
     last_staged = 0;
     last_fallback = 0;
+    last_compiled = 0;
     return execute(model, stages, image, bytes) catch |err| {
         last_error = @intFromError(err);
         return -1;
@@ -42,6 +44,7 @@ fn execute(model: []const u8, stages: []const u8, image: []const u8, bytes: []co
     defer {
         last_staged = cpu.staged_instructions;
         last_fallback = cpu.fallback_instructions;
+        last_compiled = cpu.machine.compiled_calls;
     }
     const data = @import("value.zig");
     const archive = try @import("data.zig").root(stages);
@@ -65,6 +68,7 @@ fn execute(model: []const u8, stages: []const u8, image: []const u8, bytes: []co
     try cpu.machine.memory.write(pointer, return_address[0..if (config.guest64) @as(usize, 8) else 4]);
     try cpu.configure("rip", config.entry);
     try cpu.configure("rsp", pointer);
+    cpu.machine.compiled_calls = 0;
     var context: @import("flow.zig").Context = .{ .cpu = &cpu, .stop = config.stop, .remaining = 10_000_000 };
     if (@import("execution_options").regions) {
         @import("regions.zig").run(&context);

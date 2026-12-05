@@ -8,6 +8,7 @@ use num_bigint::BigInt;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
     Void,
+    Tuple(Vec<Type>),
     Named(Vec<String>),
     Pointer(Box<Type>),
     Bool,
@@ -36,7 +37,13 @@ pub enum Binary {
 
 #[derive(Clone, Debug)]
 pub enum Expression {
+    Block {
+        label: String,
+        body: Vec<Statement>,
+        result: Box<Expression>,
+    },
     Tuple(Vec<Expression>),
+    Struct(Vec<(String, Expression)>),
     Identifier(String),
     String(String),
     Integer(BigInt),
@@ -263,6 +270,14 @@ fn identifier(f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
 fn type_(f: &mut fmt::Formatter<'_>, ty: &Type) -> fmt::Result {
     match ty {
         Type::Void => f.write_str("void"),
+        Type::Tuple(fields) => {
+            f.write_str("struct {")?;
+            for field in fields {
+                type_(f, field)?;
+                f.write_str(", ")?;
+            }
+            f.write_char('}')
+        }
         Type::Named(path) => {
             for (index, part) in path.iter().enumerate() {
                 if index != 0 {
@@ -284,13 +299,49 @@ fn type_(f: &mut fmt::Formatter<'_>, ty: &Type) -> fmt::Result {
 
 fn expression(f: &mut fmt::Formatter<'_>, value: &Expression) -> fmt::Result {
     match value {
-        Expression::Tuple(values) => {
+        Expression::Block {
+            label,
+            body,
+            result,
+        } => {
+            identifier(f, label)?;
+            f.write_str(": {\n")?;
+            statements(f, body, 1)?;
+            f.write_str("    break :")?;
+            identifier(f, label)?;
+            f.write_char(' ')?;
+            expression(f, result)?;
+            f.write_str(";\n}")
+        }
+        Expression::Struct(fields) => {
             f.write_str(".{")?;
-            for (index, value) in values.iter().enumerate() {
+            for (index, (name, value)) in fields.iter().enumerate() {
                 if index != 0 {
                     f.write_str(", ")?;
                 }
+                f.write_char('.')?;
+                identifier(f, name)?;
+                f.write_str(" = ")?;
                 expression(f, value)?;
+            }
+            f.write_char('}')
+        }
+        Expression::Tuple(values) => {
+            f.write_str(".{")?;
+            let multiline = values.len() > 8;
+            if multiline {
+                f.write_char('\n')?;
+            }
+            for (index, value) in values.iter().enumerate() {
+                if multiline {
+                    f.write_str("    ")?;
+                } else if index != 0 {
+                    f.write_str(", ")?;
+                }
+                expression(f, value)?;
+                if multiline {
+                    f.write_str(",\n")?;
+                }
             }
             f.write_char('}')
         }
