@@ -219,8 +219,47 @@ startup measurement is not an execution peak. Immutable aggregate coercions
 reuse existing storage unless a tuple field conversion is required.
 Instruction prefix staging connects known bytes to guarded entries and generic
 model continuations. Whole pure calls inside those continuations use generated
-typed functions. State access and the remaining dynamic operations still use
-the model interpreter.
+typed functions. Complete register instructions can also lower through the
+saved continuation. Remaining dynamic operations use the model interpreter.
+
+## Complete register instruction lowering
+
+The compiler symbolically executes saved frames before archive PC remapping.
+Architectural inputs become finite typed parameters. Register writes stay in
+the expression graph until the instruction completes. At a dynamic branch,
+the compiler restores the common input state, executes each alternative, and
+merges the resulting values. A branch which does not write a register retains
+its input value. State-dependent calls do not use the pure-function memo cache.
+
+Known configuration read after the initial suspension adds an equality guard.
+Snapshot construction also retains a compile-time window of executable source
+bytes. This window has a 64-byte budget. A static instruction fetch reached
+after a register read can use those bytes and adds the exact fetched range to
+runtime guards. The unused source window is omitted from the archive. Guard
+checks do not set fault state. A mismatch returns to model execution, which
+decides whether a byte is actually fetched and where a fault occurs.
+
+Static diagnostic messages use the original evaluator's formatting. The
+compiler retains an enable predicate for each message and preserves event order
+across branches and nested calls. Prefix diagnostics and selected continuation
+diagnostics are replayed once. A dynamic message which cannot be represented
+keeps residual execution.
+
+The generated internal function returns register result leaves and diagnostic
+predicates in a single tuple. Comptime adapters reconstruct canonical values.
+The runtime validates the model, snapshot, configuration and code before using
+that function. Another snapshot at the same guest address retains its own
+frames. Data memory access, writes and announcements, reachable model errors,
+unproved operations, and translation limits retain the generic continuation.
+
+Integration checks cover twelve complete register instructions across 32-bit
+and 64-bit CPU modes, plus three residual memory or call cases. Four flag
+settings give sixty complete-state and diagnostic comparisons with the original
+Rust evaluator and generic Zig execution. Standard wasm32 repeats all cases;
+both Wasm widths compile and validate. Boundary checks modify a late immediate
+through an alias, remove execute permission from required and unused immediates,
+change a late configuration input, and replace saved locals at the same address.
+The PE runner checks `translation_lowered` after configuration has completed.
 
 ## Automatic typed model calls
 

@@ -91,6 +91,8 @@ pub fn emit_runtime_with_entries(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let analysis = crate::effects::Analysis::compute(program);
     let mut evaluator = crate::execute::Machine::new(program)?;
+    let instructions =
+        crate::compiled::instructions(program, &analysis, &mut evaluator, &mut entries);
     evaluator.limits.instructions = 50_000;
     let mut reports = BTreeMap::new();
     let mut functions = BTreeMap::new();
@@ -198,7 +200,18 @@ pub fn emit_runtime_with_entries(
         });
     }
     fs::create_dir_all(directory)?;
-    let compiled = crate::compiled::runtime(program, &analysis, &mut evaluator);
+    let mut compiled = crate::compiled::runtime(program, &analysis, &mut evaluator);
+    compiled.module.functions.extend(instructions.functions);
+    compiled.module.bindings.push(instructions.binding);
+    compiled.module.bindings.push(Binding {
+        name: "stages".into(),
+        public: true,
+        value: Expression::Builtin("embedFile", vec![Expression::String("stages.bin".into())]),
+    });
+    fs::write(
+        directory.join("instructions.json"),
+        serde_json::to_vec_pretty(&instructions.report)?,
+    )?;
     fs::write(directory.join("semantics.zig"), compiled.module.to_string())?;
     fs::write(
         directory.join("specialization.json"),
@@ -441,6 +454,7 @@ pub fn emit_pe_with_hints(
         ("translation_staged", "last_staged"),
         ("translation_fallback", "last_fallback"),
         ("translation_compiled", "last_compiled"),
+        ("translation_lowered", "last_lowered"),
     ] {
         module.functions.push(Function {
             name: export.into(),

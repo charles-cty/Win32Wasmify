@@ -104,6 +104,10 @@ pub struct Entry {
     pub dynamic_input: Option<Symbol>,
     pub operation: Option<String>,
     pub events: Vec<String>,
+    #[serde(skip)]
+    pub configuration: BTreeMap<Symbol, Value>,
+    #[serde(skip)]
+    pub code: BTreeMap<u64, u8>,
 }
 
 pub fn instruction(mut cpu: X86<'_>, address: u64) -> Result<Option<Entry>, Failure> {
@@ -156,6 +160,16 @@ pub fn instruction(mut cpu: X86<'_>, address: u64) -> Result<Option<Entry>, Fail
         return Ok(None);
     }
     let state = cpu.machine.staging.take().unwrap().into_inner();
+    let mut code = BTreeMap::new();
+    for offset in 0..64 {
+        let Some(current) = address.checked_add(offset) else {
+            break;
+        };
+        let Ok(bytes) = cpu.machine.memory.fetch(current, 1) else {
+            break;
+        };
+        code.insert(current, bytes[0]);
+    }
     let inputs = state
         .inputs
         .iter()
@@ -163,8 +177,21 @@ pub fn instruction(mut cpu: X86<'_>, address: u64) -> Result<Option<Entry>, Fail
         .collect();
     let writes = state
         .writes
-        .into_iter()
-        .map(|symbol| (symbol, Literal::from(&cpu.machine.globals[&symbol])))
+        .iter()
+        .map(|symbol| (*symbol, Literal::from(&cpu.machine.globals[symbol])))
+        .collect();
+    let configuration = state
+        .known
+        .iter()
+        .filter(|symbol| {
+            cpu.machine.program.registers.contains_key(symbol) && !state.writes.contains(symbol)
+        })
+        .filter_map(|symbol| {
+            cpu.machine
+                .globals
+                .get(symbol)
+                .map(|value| (*symbol, value.clone()))
+        })
         .collect();
     Ok(Some(Entry {
         address,
@@ -176,6 +203,8 @@ pub fn instruction(mut cpu: X86<'_>, address: u64) -> Result<Option<Entry>, Fail
         dynamic_input: state.dynamic_input,
         operation: state.operation,
         events: cpu.machine.events.clone(),
+        configuration,
+        code,
     }))
 }
 

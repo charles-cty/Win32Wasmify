@@ -189,7 +189,8 @@ The generated project contains `stages.bin` for guarded model continuations,
 `stages.json` for their addresses and evaluation work, `blocks.zig` for tail-call
 entries, and `regions.zig` for labelled-switch groups. `semantics.zig` contains
 automatically selected typed Sail functions. `specialization.json` records
-accepted functions and rejection reasons. Generic bodies remain available for
+accepted functions and rejection reasons. `instructions.json` records complete
+instruction lowering and its rejection reasons. Generic bodies remain available for
 other calls and partially resumed frames. Build either control-flow
 representation:
 

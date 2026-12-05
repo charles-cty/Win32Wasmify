@@ -120,6 +120,11 @@ enum Abstract {
     Unit,
     String(String),
     Struct(Symbol, Vec<(Symbol, Abstract)>),
+    Enum(Symbol, Symbol),
+    Union(Symbol, Symbol, Box<Abstract>),
+    Vector(Vec<Abstract>),
+    List(Vec<Abstract>),
+    Reference(Symbol),
     Uninitialized(TypeKey),
 }
 
@@ -293,6 +298,181 @@ pub(crate) struct Internal {
     pub manifest: Manifest,
 }
 
+pub(crate) struct StateGenerated {
+    pub function: zig::Function,
+    pub entry: Z,
+    pub guards: BTreeMap<Symbol, crate::residual::Literal>,
+    pub fetches: Vec<crate::stage::Fetch>,
+    pub manifest: Manifest,
+}
+
+/// Continue the original suspended model with symbolic architectural inputs.
+/// Every reachable path must finish without an unresolved external effect.
+pub(crate) fn instruction<'a>(
+    program: &'a Program,
+    entry: &crate::stage::Entry,
+    analysis: &Analysis,
+    reference: &mut Machine<'a>,
+    budget: Budget,
+    usage: &mut Usage,
+) -> Result<StateGenerated> {
+    let mut compiler = Compiler::new(program, reference, budget);
+    compiler.analysis = Some(analysis);
+    compiler.state = Some(RegisterState {
+        types: program.globals(),
+        initial: BTreeMap::new(),
+        current: BTreeMap::new(),
+        configuration: entry.configuration.clone(),
+        guards: BTreeMap::new(),
+        inputs: vec![],
+        writes: BTreeSet::new(),
+        code: entry.code.clone(),
+        fetches: vec![],
+        events: vec![],
+    });
+    let result = (|| {
+        for (symbol, literal) in &entry.inputs {
+            let value = compiler.abstract_value(
+                literal
+                    .value()
+                    .map_err(|error| unsupported(error.to_string()))?,
+            )?;
+            compiler
+                .state
+                .as_mut()
+                .unwrap()
+                .initial
+                .insert(*symbol, value);
+        }
+        for (symbol, literal) in &entry.writes {
+            let value = compiler.abstract_value(
+                literal
+                    .value()
+                    .map_err(|error| unsupported(error.to_string()))?,
+            )?;
+            compiler.write_global(*symbol, value)?;
+        }
+        let mut returned: Option<(Abstract, Location)> = None;
+        for source in entry.frames.iter().rev() {
+            let mut frame = Frame {
+                variables: HashMap::new(),
+                types: HashMap::new(),
+                assumptions: BTreeMap::new(),
+                pc: source.pc,
+            };
+            for local in &source.locals {
+                frame.types.insert(local.symbol, local.ty.clone());
+                let value = compiler.abstract_value(
+                    local
+                        .value
+                        .value()
+                        .map_err(|error| unsupported(error.to_string()))?,
+                )?;
+                frame
+                    .variables
+                    .insert(local.symbol, compiler.coerce(value, &local.ty)?);
+            }
+            if let Some((value, destination)) = returned.take() {
+                compiler.assign(&mut frame, &destination, value)?;
+                frame.pc += 1;
+            }
+            let value = compiler.path(source.function, frame)?;
+            let value = compiler.coerce(value, &program.functions[&source.function].result)?;
+            if let Some(destination) = &source.destination {
+                returned = Some((value, destination.clone()));
+            }
+        }
+        if returned.is_some() {
+            return Err(unsupported("suspended return has no parent"));
+        }
+        let exception = compiler.read_global(crate::model::HAVE_EXCEPTION)?;
+        let id = compiler.scalar(&exception)?;
+        if compiler.known(id).is_none_or(|value| !value.is_zero()) {
+            return Err(unsupported("instruction can raise a model exception"));
+        }
+        let state = compiler.state.as_ref().unwrap();
+        let inputs = state
+            .inputs
+            .iter()
+            .map(|symbol| {
+                Ok(Z::Tuple(vec![
+                    Z::Integer(symbol.0.into()),
+                    input_shape(program, &state.types[symbol])?,
+                ]))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut shapes = Vec::new();
+        let mut outputs = Vec::new();
+        for symbol in &state.writes {
+            let value = &state.current[symbol];
+            shapes.push(Z::Tuple(vec![
+                Z::Integer(symbol.0.into()),
+                compiler.state_shape(value)?,
+            ]));
+            compiler.flatten_state(value, vec![program.decoded_name(*symbol)], &mut outputs)?;
+        }
+        for (index, event) in state.events.iter().enumerate() {
+            outputs.push((vec![format!("diagnostic_{index}")], event.condition));
+        }
+        let name = format!("instruction_{:x}", entry.address);
+        let function = compiler.aggregate_function(name.clone(), &outputs);
+        let metadata = Z::Struct(vec![
+            ("address".into(), Z::Integer(entry.address.into())),
+            ("key".into(), Z::String(entry.address.to_string())),
+            ("parameters".into(), Z::Tuple(inputs)),
+            ("results".into(), Z::Tuple(shapes)),
+            ("function".into(), Z::Identifier(name)),
+            ("steps".into(), Z::Integer(compiler.cost.into())),
+            (
+                "frames".into(),
+                Z::Integer((budget.frames + entry.frames.len()).into()),
+            ),
+            ("bit_width".into(), Z::Integer(65535.into())),
+            (
+                "events".into(),
+                Z::Tuple(
+                    state
+                        .events
+                        .iter()
+                        .map(|event| Z::String(event.message.clone()))
+                        .collect(),
+                ),
+            ),
+        ]);
+        Ok(StateGenerated {
+            function,
+            entry: metadata,
+            guards: state.guards.clone(),
+            fetches: state.fetches.clone(),
+            manifest: Manifest {
+                model_function: format!("instruction at {:#x}", entry.address),
+                static_parameters: BTreeMap::new(),
+                inputs: compiler
+                    .inputs
+                    .iter()
+                    .map(|(port, _)| port.clone())
+                    .collect(),
+                outputs: outputs
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (path, id))| {
+                        port(
+                            format!("result_{index}"),
+                            path.clone(),
+                            &compiler.representation(*id),
+                        )
+                    })
+                    .collect(),
+                residual_nodes: compiler.nodes.len(),
+                model_steps: compiler.steps,
+            },
+        })
+    })();
+    usage.steps += compiler.steps;
+    usage.nodes += compiler.nodes.len();
+    result
+}
+
 /// Build one aggregate result. Shared expressions are evaluated once across
 /// all result fields, including integers wider than the Wasm scalar ABI.
 pub(crate) fn internal<'a>(
@@ -314,33 +494,8 @@ pub(crate) fn internal<'a>(
             .collect::<Result<Vec<_>>>()?;
         let mut outputs = Vec::new();
         compiler.flatten(value, vec![], &mut outputs)?;
-        let mut needed = BTreeSet::new();
-        for (_, id) in &outputs {
-            compiler.dependencies(*id, &mut needed);
-        }
-        let mut body = Vec::new();
-        for (input, id) in &compiler.inputs {
-            if !needed.contains(id) {
-                body.push(zig::Statement::Discard(Z::Identifier(input.name.clone())));
-            }
-        }
-        for id in needed {
-            if matches!(compiler.nodes[id].term, Term::Input(_) | Term::Constant(_)) {
-                continue;
-            }
-            body.push(zig::Statement::Constant {
-                name: format!("n{id}"),
-                ty: compiler.representation(id),
-                value: compiler.zig_expression(id),
-            });
-        }
-        body.push(zig::Statement::Return(Z::Tuple(
-            outputs
-                .iter()
-                .map(|(_, id)| compiler.zig_reference(*id))
-                .collect(),
-        )));
         let name = format!("model_{}", symbol.0);
+        let function = compiler.aggregate_function(name.clone(), &outputs);
         let bit_width = compiler
             .nodes
             .iter()
@@ -363,23 +518,7 @@ pub(crate) fn internal<'a>(
             ("bit_width".into(), Z::Integer(bit_width.into())),
         ]);
         Ok(Internal {
-            function: zig::Function {
-                name,
-                exported: false,
-                c_calling_convention: false,
-                parameters: compiler
-                    .inputs
-                    .iter()
-                    .map(|(port, id)| (port.name.clone(), compiler.representation(*id)))
-                    .collect(),
-                result: zig::Type::Tuple(
-                    outputs
-                        .iter()
-                        .map(|(_, id)| compiler.representation(*id))
-                        .collect(),
-                ),
-                body,
-            },
+            function,
             entry,
             manifest: Manifest {
                 model_function: program.decoded_name(symbol),
@@ -455,6 +594,8 @@ struct Cached {
 struct Compiler<'a, 'r> {
     program: &'a Program,
     reference: &'r mut Machine<'a>,
+    analysis: Option<&'r Analysis>,
+    state: Option<RegisterState>,
     nodes: Vec<Node>,
     interned: HashMap<(ScalarKind, Term), NodeId>,
     cache: HashMap<(Symbol, Vec<Abstract>), Cached>,
@@ -463,6 +604,25 @@ struct Compiler<'a, 'r> {
     steps: u64,
     cost: u64,
     depth: usize,
+}
+
+struct RegisterState {
+    types: BTreeMap<Symbol, Type>,
+    initial: BTreeMap<Symbol, Abstract>,
+    current: BTreeMap<Symbol, Abstract>,
+    configuration: BTreeMap<Symbol, Value>,
+    guards: BTreeMap<Symbol, crate::residual::Literal>,
+    inputs: Vec<Symbol>,
+    writes: BTreeSet<Symbol>,
+    code: BTreeMap<u64, u8>,
+    fetches: Vec<crate::stage::Fetch>,
+    events: Vec<Diagnostic>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Diagnostic {
+    message: String,
+    condition: NodeId,
 }
 
 #[derive(Clone)]
@@ -474,6 +634,232 @@ struct Frame {
 }
 
 impl<'a, 'r> Compiler<'a, 'r> {
+    fn aggregate_function(&self, name: String, outputs: &[(Vec<String>, NodeId)]) -> zig::Function {
+        let mut needed = BTreeSet::new();
+        for (_, id) in outputs {
+            self.dependencies(*id, &mut needed);
+        }
+        let mut body = Vec::new();
+        for (input, id) in &self.inputs {
+            if !needed.contains(id) {
+                body.push(zig::Statement::Discard(Z::Identifier(input.name.clone())));
+            }
+        }
+        for id in needed {
+            if matches!(self.nodes[id].term, Term::Input(_) | Term::Constant(_)) {
+                continue;
+            }
+            body.push(zig::Statement::Constant {
+                name: format!("n{id}"),
+                ty: self.representation(id),
+                value: self.zig_expression(id),
+            });
+        }
+        body.push(zig::Statement::Return(Z::Tuple(
+            outputs
+                .iter()
+                .map(|(_, id)| self.zig_reference(*id))
+                .collect(),
+        )));
+        zig::Function {
+            name,
+            exported: false,
+            c_calling_convention: false,
+            parameters: self
+                .inputs
+                .iter()
+                .map(|(port, id)| (port.name.clone(), self.representation(*id)))
+                .collect(),
+            result: zig::Type::Tuple(
+                outputs
+                    .iter()
+                    .map(|(_, id)| self.representation(*id))
+                    .collect(),
+            ),
+            body,
+        }
+    }
+
+    fn state_shape(&self, value: &Abstract) -> Result<Z> {
+        Ok(match value {
+            Abstract::String(value) => abi("string", vec![Z::String(value.clone())]),
+            Abstract::Enum(ty, member) => abi(
+                "enumeration",
+                vec![Z::Integer(ty.0.into()), Z::Integer(member.0.into())],
+            ),
+            Abstract::Union(ty, constructor, payload) => abi(
+                "variant",
+                vec![
+                    Z::Integer(ty.0.into()),
+                    Z::Integer(constructor.0.into()),
+                    self.state_shape(payload)?,
+                ],
+            ),
+            Abstract::Vector(values) | Abstract::List(values) => abi(
+                if matches!(value, Abstract::Vector(_)) {
+                    "vector"
+                } else {
+                    "list"
+                },
+                vec![Z::Tuple(
+                    values
+                        .iter()
+                        .map(|value| self.state_shape(value))
+                        .collect::<Result<_>>()?,
+                )],
+            ),
+            Abstract::Struct(ty, fields) => abi(
+                "record",
+                vec![
+                    Z::Integer(ty.0.into()),
+                    Z::Tuple(
+                        fields
+                            .iter()
+                            .map(|(symbol, value)| {
+                                Ok(Z::Tuple(vec![
+                                    Z::Integer(symbol.0.into()),
+                                    self.state_shape(value)?,
+                                ]))
+                            })
+                            .collect::<Result<_>>()?,
+                    ),
+                ],
+            ),
+            _ => self.value_shape(value)?,
+        })
+    }
+
+    fn flatten_state(
+        &self,
+        value: &Abstract,
+        path: Vec<String>,
+        outputs: &mut Vec<(Vec<String>, NodeId)>,
+    ) -> Result<()> {
+        match value {
+            Abstract::Scalar(id) => outputs.push((path, *id)),
+            Abstract::Struct(_, fields) => {
+                for (symbol, value) in fields {
+                    let mut path = path.clone();
+                    path.push(self.program.decoded_name(*symbol));
+                    self.flatten_state(value, path, outputs)?;
+                }
+            }
+            Abstract::Union(_, _, payload) => self.flatten_state(payload, path, outputs)?,
+            Abstract::Vector(values) | Abstract::List(values) => {
+                for (index, value) in values.iter().enumerate() {
+                    let mut path = path.clone();
+                    path.push(index.to_string());
+                    self.flatten_state(value, path, outputs)?;
+                }
+            }
+            Abstract::Unit | Abstract::String(_) | Abstract::Enum(..) => {}
+            _ => {
+                return Err(unsupported(
+                    "architectural output has no typed representation",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn initial_global(&mut self, symbol: Symbol) -> Result<Abstract> {
+        let state = self
+            .state
+            .as_ref()
+            .ok_or_else(|| unsupported("state access in pure specialization"))?;
+        if let Some(value) = state.initial.get(&symbol) {
+            return Ok(value.clone());
+        }
+        let known = state
+            .configuration
+            .get(&symbol)
+            .or_else(|| {
+                (!self.program.registers.contains_key(&symbol))
+                    .then(|| self.reference.globals.get(&symbol))
+                    .flatten()
+            })
+            .cloned();
+        let value = if let Some(value) = known {
+            self.state
+                .as_mut()
+                .unwrap()
+                .guards
+                .insert(symbol, crate::residual::Literal::from(&value));
+            self.abstract_value(value)?
+        } else {
+            let ty = state
+                .types
+                .get(&symbol)
+                .cloned()
+                .ok_or_else(|| unsupported("untyped architectural state"))?;
+            let value = self.input(&ty, vec![format!("register_{}", symbol.0)])?;
+            self.state.as_mut().unwrap().inputs.push(symbol);
+            value
+        };
+        self.state
+            .as_mut()
+            .unwrap()
+            .initial
+            .insert(symbol, value.clone());
+        Ok(value)
+    }
+
+    fn read_global(&mut self, symbol: Symbol) -> Result<Abstract> {
+        if let Some(value) = self
+            .state
+            .as_ref()
+            .and_then(|state| state.current.get(&symbol))
+        {
+            return Ok(value.clone());
+        }
+        let value = self.initial_global(symbol)?;
+        self.state
+            .as_mut()
+            .unwrap()
+            .current
+            .insert(symbol, value.clone());
+        Ok(value)
+    }
+
+    fn write_global(&mut self, symbol: Symbol, value: Abstract) -> Result<()> {
+        let ty = self
+            .state
+            .as_ref()
+            .and_then(|state| state.types.get(&symbol))
+            .ok_or_else(|| unsupported("untyped architectural write"))?;
+        let value = self.coerce(value, ty)?;
+        let state = self.state.as_mut().unwrap();
+        state.current.insert(symbol, value);
+        state.writes.insert(symbol);
+        Ok(())
+    }
+
+    fn merge_state(
+        &mut self,
+        condition: NodeId,
+        left: (BTreeMap<Symbol, Abstract>, BTreeSet<Symbol>),
+    ) -> Result<()> {
+        let state = self.state.as_ref().unwrap();
+        let right = (state.current.clone(), state.writes.clone());
+        let writes: BTreeSet<_> = left.1.union(&right.1).copied().collect();
+        let mut current = BTreeMap::new();
+        for symbol in &writes {
+            let a = match left.0.get(symbol) {
+                Some(value) => value.clone(),
+                None => self.initial_global(*symbol)?,
+            };
+            let b = match right.0.get(symbol) {
+                Some(value) => value.clone(),
+                None => self.initial_global(*symbol)?,
+            };
+            current.insert(*symbol, self.select(condition, a, b)?);
+        }
+        let state = self.state.as_mut().unwrap();
+        state.current = current;
+        state.writes = writes;
+        Ok(())
+    }
+
     fn value_shape(&self, value: &Abstract) -> Result<Z> {
         Ok(match value {
             Abstract::Unit => abi("unit", vec![]),
@@ -507,6 +893,8 @@ impl<'a, 'r> Compiler<'a, 'r> {
         Self {
             program,
             reference,
+            analysis: None,
+            state: None,
             nodes: vec![],
             interned: HashMap::new(),
             cache: HashMap::new(),
@@ -647,7 +1035,8 @@ impl<'a, 'r> Compiler<'a, 'r> {
 
     fn call(&mut self, symbol: Symbol, args: Vec<Abstract>) -> Result<Abstract> {
         let key = (symbol, args.clone());
-        if let Some(value) = self.cache.get(&key) {
+        let independent = self.independent(symbol);
+        if let Some(value) = self.cache.get(&key).filter(|_| independent) {
             self.cost = self
                 .cost
                 .checked_add(value.cost)
@@ -664,14 +1053,33 @@ impl<'a, 'r> Compiler<'a, 'r> {
         let result = result.map_err(|error| {
             unsupported(format!("{}: {error}", self.program.decoded_name(symbol)))
         })?;
-        self.cache.insert(
-            key,
-            Cached {
-                value: result.clone(),
-                cost: self.cost - start,
-            },
-        );
+        if independent {
+            self.cache.insert(
+                key,
+                Cached {
+                    value: result.clone(),
+                    cost: self.cost - start,
+                },
+            );
+        }
         Ok(result)
+    }
+
+    fn independent(&self, symbol: Symbol) -> bool {
+        self.analysis.is_none_or(|analysis| {
+            analysis.effects.get(&symbol).is_some_and(|effect| {
+                effect.reads_state.is_empty()
+                    && effect.writes_state.is_empty()
+                    && !effect.takes_state_reference
+                    && !effect.reads_memory
+                    && !effect.writes_memory
+                    && !effect.announces_write
+                    && !effect.emits_event
+                    && !effect.may_raise
+                    && !effect.chooses_undefined
+                    && effect.unknown.is_empty()
+            })
+        })
     }
 
     fn call_inner(&mut self, symbol: Symbol, args: &[Abstract]) -> Result<Abstract> {
@@ -680,7 +1088,7 @@ impl<'a, 'r> Compiler<'a, 'r> {
             .map(|arg| self.concrete(arg))
             .collect::<Option<Vec<_>>>()
         {
-            if self.program.signatures.contains_key(&symbol) {
+            if self.program.signatures.contains_key(&symbol) && self.independent(symbol) {
                 let before = self.reference.instructions_executed;
                 self.reference.limits.instructions =
                     self.budget.model_steps.saturating_sub(self.steps);
@@ -718,6 +1126,21 @@ impl<'a, 'r> Compiler<'a, 'r> {
             let value = self.path(symbol, frame)?;
             return self.coerce(value, &function.result);
         }
+        for (ty, constructors) in &self.program.unions {
+            if let Some((_, payload)) = constructors
+                .iter()
+                .find(|(constructor, _)| *constructor == symbol)
+            {
+                if args.len() != 1 {
+                    return Err(unsupported("constructor arity mismatch"));
+                }
+                return Ok(Abstract::Union(
+                    *ty,
+                    symbol,
+                    Box::new(self.coerce(args[0].clone(), payload)?),
+                ));
+            }
+        }
         let external = self.program.externals.get(&symbol);
         if external.is_some_and(|external| external.abstract_) {
             return Err(unsupported(
@@ -729,6 +1152,34 @@ impl<'a, 'r> Compiler<'a, 'r> {
             .unwrap_or_else(|| self.program.name(symbol));
         let primitive = Primitive::resolve(name)
             .ok_or_else(|| unsupported(format!("residual external {name}")))?;
+        if self.state.is_some()
+            && matches!(
+                primitive,
+                Primitive::PrintInteger | Primitive::PrintBits | Primitive::PrintLine
+            )
+        {
+            let arguments = args
+                .iter()
+                .map(|argument| self.concrete(argument))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| unsupported("dynamic diagnostic output needs residual execution"))?;
+            self.reference.events.clear();
+            let result = self
+                .reference
+                .call_checked(&self.program.decoded_name(symbol), arguments)
+                .map_err(|error| unsupported(error.to_string()))?;
+            let enabled = self.constant(ScalarKind::Bool, 1.into())?;
+            let condition = self.scalar(&enabled)?;
+            self.state
+                .as_mut()
+                .unwrap()
+                .events
+                .extend(self.reference.events.iter().map(|message| Diagnostic {
+                    message: message.clone(),
+                    condition,
+                }));
+            return self.abstract_value(result);
+        }
         self.primitive(
             primitive,
             args,
@@ -800,8 +1251,61 @@ impl<'a, 'r> Compiler<'a, 'r> {
                         self.assume(id, true, &mut taken.assumptions);
                         self.assume(id, false, &mut frame.assumptions);
                         self.depth += 1;
-                        let paths =
-                            (|| Ok((self.path(function, taken)?, self.path(function, frame)?)))();
+                        let paths = (|| {
+                            let before = self
+                                .state
+                                .as_ref()
+                                .map(|state| (state.current.clone(), state.writes.clone()));
+                            let before_events =
+                                self.state.as_ref().map(|state| state.events.clone());
+                            let before_event_count = before_events.as_ref().map_or(0, Vec::len);
+                            let left = self.path(function, taken)?;
+                            let after_left = self
+                                .state
+                                .as_ref()
+                                .map(|state| (state.current.clone(), state.writes.clone()));
+                            let left_events = self.state.as_ref().map(|state| state.events.clone());
+                            if let (Some(state), Some(before)) = (&mut self.state, &before) {
+                                state.current = before.0.clone();
+                                state.writes = before.1.clone();
+                                state.events = before_events.unwrap();
+                            }
+                            let right = self.path(function, frame)?;
+                            if let Some(left_events) = left_events {
+                                let right_events = self.state.as_ref().unwrap().events.clone();
+                                if left_events != right_events {
+                                    let mut events = left_events[..before_event_count].to_vec();
+                                    let condition = Abstract::Scalar(id);
+                                    let inverse = self.primitive(
+                                        Primitive::Not,
+                                        std::slice::from_ref(&condition),
+                                        None,
+                                    )?;
+                                    for (tail, enabled) in [
+                                        (&left_events[before_event_count..], &condition),
+                                        (&right_events[before_event_count..], &inverse),
+                                    ] {
+                                        for event in tail {
+                                            let condition = self.binary(
+                                                Binary::BoolAnd,
+                                                enabled,
+                                                &Abstract::Scalar(event.condition),
+                                                ScalarKind::Bool,
+                                            )?;
+                                            events.push(Diagnostic {
+                                                message: event.message.clone(),
+                                                condition: self.scalar(&condition)?,
+                                            });
+                                        }
+                                    }
+                                    self.state.as_mut().unwrap().events = events;
+                                }
+                            }
+                            if let Some(left_state) = after_left {
+                                self.merge_state(id, left_state)?;
+                            }
+                            Ok((left, right))
+                        })();
                         self.depth -= 1;
                         let (when_true, when_false) = paths?;
                         return self.select(id, when_true, when_false);
@@ -836,12 +1340,46 @@ impl<'a, 'r> Compiler<'a, 'r> {
 
     fn expression(&mut self, frame: &Frame, expression: &Expression) -> Result<Abstract> {
         match expression {
-            Expression::Read(id) => frame.variables.get(id).cloned().ok_or_else(|| {
-                unsupported(format!(
+            Expression::Read(id) => {
+                if let Some(value) = frame.variables.get(id) {
+                    return Ok(value.clone());
+                }
+                if self
+                    .state
+                    .as_ref()
+                    .is_some_and(|state| state.types.contains_key(id))
+                {
+                    return self.read_global(*id);
+                }
+                for (ty, members) in &self.program.enums {
+                    if members.contains(id) {
+                        return Ok(Abstract::Enum(*ty, *id));
+                    }
+                }
+                Err(unsupported(format!(
                     "unbound residual variable {}",
                     self.program.name(*id)
-                ))
-            }),
+                )))
+            }
+            Expression::Reference(id) if self.state.is_some() => Ok(Abstract::Reference(*id)),
+            Expression::Undefined(ty) if self.state.is_some() => self.abstract_value(
+                Value::zero(ty, self.program).map_err(|error| unsupported(error.to_string()))?,
+            ),
+            Expression::ConstructorMismatch(constructor, value) => {
+                let Abstract::Union(_, actual, _) = self.expression(frame, value)? else {
+                    return Err(unsupported("constructor test on non-union"));
+                };
+                self.constant(ScalarKind::Bool, u32::from(actual != *constructor).into())
+            }
+            Expression::Unwrap(constructor, value) => {
+                let Abstract::Union(_, actual, payload) = self.expression(frame, value)? else {
+                    return Err(unsupported("unwrap on non-union"));
+                };
+                if actual != *constructor {
+                    return Err(unsupported("union constructor mismatch"));
+                }
+                Ok(*payload)
+            }
             Expression::Bool(value) => self.constant(ScalarKind::Bool, u32::from(*value).into()),
             Expression::Bits { width, value } => {
                 self.constant(ScalarKind::Bits(*width), (*value).into())
@@ -880,6 +1418,39 @@ impl<'a, 'r> Compiler<'a, 'r> {
     }
 
     fn assign(&mut self, frame: &mut Frame, destination: &Location, value: Abstract) -> Result<()> {
+        if let Location::Dereference(base) = destination {
+            let Location::Variable(id) = base.as_ref() else {
+                return Err(unsupported("nested reference destination"));
+            };
+            let reference = self.expression(frame, &Expression::Read(*id))?;
+            let Abstract::Reference(symbol) = reference else {
+                return Err(unsupported("destination is not a register reference"));
+            };
+            return self.write_global(symbol, value);
+        }
+        if !frame.types.contains_key(&destination.root()) && self.state.is_some() {
+            let symbol = destination.root();
+            if let Location::Variable(_) = destination {
+                return self.write_global(symbol, value);
+            }
+            let ty = self
+                .state
+                .as_ref()
+                .unwrap()
+                .types
+                .get(&symbol)
+                .cloned()
+                .ok_or_else(|| unsupported("unknown global type"))?;
+            let current = self.read_global(symbol)?;
+            let mut temporary = Frame {
+                variables: HashMap::from([(symbol, current)]),
+                types: HashMap::from([(symbol, ty)]),
+                assumptions: BTreeMap::new(),
+                pc: 0,
+            };
+            self.assign(&mut temporary, destination, value)?;
+            return self.write_global(symbol, temporary.variables.remove(&symbol).unwrap());
+        }
         match destination {
             Location::Variable(id) => {
                 let ty = frame
@@ -958,6 +1529,66 @@ impl<'a, 'r> Compiler<'a, 'r> {
                 Ok(value)
             }
             (Abstract::Struct(source, _), Type::Struct(target)) if source == target => Ok(value),
+            (Abstract::Struct(source, fields), Type::Struct(target)) => {
+                let from = self
+                    .program
+                    .tuple_fields
+                    .get(source)
+                    .ok_or_else(|| unsupported("source record has no tuple metadata"))?;
+                let to = self
+                    .program
+                    .tuple_fields
+                    .get(target)
+                    .ok_or_else(|| unsupported("target record has no tuple metadata"))?;
+                if from.len() != to.len() {
+                    return Err(unsupported("tuple coercion length mismatch"));
+                }
+                let converted = from
+                    .iter()
+                    .zip(to)
+                    .map(|(from, to)| {
+                        let value = fields
+                            .iter()
+                            .find(|(symbol, _)| symbol == from)
+                            .ok_or_else(|| unsupported("missing tuple source field"))?;
+                        let ty = &self.program.structs[target]
+                            .iter()
+                            .find(|(symbol, _)| symbol == to)
+                            .ok_or_else(|| unsupported("missing tuple target field"))?
+                            .1;
+                        Ok((*to, self.coerce(value.1.clone(), ty)?))
+                    })
+                    .collect::<Result<_>>()?;
+                Ok(Abstract::Struct(*target, converted))
+            }
+            (Abstract::Enum(source, _), Type::Enum(target)) if source == target => Ok(value),
+            (Abstract::Union(source, _, _), Type::Union(target)) if source == target => Ok(value),
+            (Abstract::Reference(_), Type::Reference(_)) => Ok(value),
+            (Abstract::Vector(values), Type::Vector(element))
+            | (Abstract::Vector(values), Type::FixedVector(_, element)) => {
+                if let Type::FixedVector(length, _) = ty {
+                    if *length as usize != values.len() {
+                        return Err(unsupported("vector coercion length"));
+                    }
+                }
+                Ok(Abstract::Vector(
+                    values
+                        .iter()
+                        .cloned()
+                        .map(|value| self.coerce(value, element))
+                        .collect::<Result<_>>()?,
+                ))
+            }
+            (Abstract::List(values), Type::List(element)) => Ok(Abstract::List(
+                values
+                    .iter()
+                    .cloned()
+                    .map(|value| self.coerce(value, element))
+                    .collect::<Result<_>>()?,
+            )),
+            (Abstract::Uninitialized(source), ty) if *source == TypeKey(format!("{ty:?}")) => {
+                Ok(value)
+            }
             (Abstract::Unit, Type::Unit) | (Abstract::String(_), Type::String) => Ok(value),
             _ => Err(unsupported(format!(
                 "residual coercion to {ty:?} is not justified"
@@ -1058,9 +1689,30 @@ impl<'a, 'r> Compiler<'a, 'r> {
                     .map(|(field, value)| Ok((field, self.abstract_value(value)?)))
                     .collect::<Result<_>>()?,
             )),
-            _ => Err(unsupported(
-                "concrete value needs generic residual lowering",
+            Value::Enum { ty, member } => Ok(Abstract::Enum(ty, member)),
+            Value::Union {
+                ty,
+                constructor,
+                payload,
+            } => Ok(Abstract::Union(
+                ty,
+                constructor,
+                Box::new(self.abstract_value(*payload)?),
             )),
+            Value::Vector(values) => Ok(Abstract::Vector(
+                values
+                    .into_iter()
+                    .map(|value| self.abstract_value(value))
+                    .collect::<Result<_>>()?,
+            )),
+            Value::List(values) => Ok(Abstract::List(
+                values
+                    .into_iter()
+                    .map(|value| self.abstract_value(value))
+                    .collect::<Result<_>>()?,
+            )),
+            Value::Reference(symbol) => Ok(Abstract::Reference(symbol)),
+            Value::Uninitialized(ty) => Ok(Abstract::Uninitialized(TypeKey(format!("{ty:?}")))),
         }
     }
 
@@ -1083,6 +1735,28 @@ impl<'a, 'r> Compiler<'a, 'r> {
             },
             Abstract::Unit => Value::Unit,
             Abstract::String(value) => Value::String(value.clone()),
+            Abstract::Enum(ty, member) => Value::Enum {
+                ty: *ty,
+                member: *member,
+            },
+            Abstract::Union(ty, constructor, payload) => Value::Union {
+                ty: *ty,
+                constructor: *constructor,
+                payload: Box::new(self.concrete(payload)?),
+            },
+            Abstract::Vector(values) => Value::Vector(
+                values
+                    .iter()
+                    .map(|value| self.concrete(value))
+                    .collect::<Option<_>>()?,
+            ),
+            Abstract::List(values) => Value::List(
+                values
+                    .iter()
+                    .map(|value| self.concrete(value))
+                    .collect::<Option<_>>()?,
+            ),
+            Abstract::Reference(symbol) => Value::Reference(*symbol),
             Abstract::Uninitialized(_) => return None,
         })
     }
@@ -1441,6 +2115,12 @@ impl<'a, 'r> Compiler<'a, 'r> {
             }
             Access => {
                 let index = self.number(&args[1])?;
+                if let Abstract::Vector(values) = &args[0] {
+                    return values
+                        .get(index as usize)
+                        .cloned()
+                        .ok_or_else(|| unsupported("vector access outside bounds"));
+                }
                 let id = self.scalar(&args[0])?;
                 if !matches!(self.nodes[id].kind, ScalarKind::Bits(_)) {
                     return Err(unsupported("residual access requires a fixed bitvector"));
@@ -1465,6 +2145,9 @@ impl<'a, 'r> Compiler<'a, 'r> {
                 )
             }
             Length => {
+                if let Abstract::Vector(values) = &args[0] {
+                    return self.constant(ScalarKind::Integer, values.len().into());
+                }
                 let id = self.scalar(&args[0])?;
                 let ScalarKind::Bits(width) = self.nodes[id].kind else {
                     return Err(unsupported("length requires a fixed bitvector"));
@@ -1530,6 +2213,70 @@ impl<'a, 'r> Compiler<'a, 'r> {
                     self.binary(Binary::ShiftLeft, &extended, &amount, ScalarKind::Integer)?;
                 let shifted = self.lower_bits(&shifted, width)?;
                 self.binary(Binary::Or, &cleared, &shifted, ScalarKind::Bits(width))
+            }
+            RegisterDereference if self.state.is_some() => {
+                let Abstract::Reference(symbol) = args[0] else {
+                    return Err(unsupported("non-register reference"));
+                };
+                self.read_global(symbol)
+            }
+            ReadMemory if self.state.is_some() => {
+                let Abstract::Enum(_, member) = args[0] else {
+                    return Err(unsupported("memory access kind is not static"));
+                };
+                if self.program.decoded_name(member) != "Read_ifetch" {
+                    return Err(unsupported("data memory read remains dynamic"));
+                }
+                let address = self
+                    .known(self.scalar(&args[2])?)
+                    .and_then(ToPrimitive::to_u64)
+                    .ok_or_else(|| unsupported("instruction fetch address is dynamic"))?;
+                let length = self.number(&args[3])?;
+                if length > 64 {
+                    return Err(unsupported(
+                        "instruction fetch exceeds staged source window",
+                    ));
+                }
+                let state = self.state.as_mut().unwrap();
+                let bytes = (0..u64::from(length))
+                    .map(|offset| {
+                        address
+                            .checked_add(offset)
+                            .and_then(|address| state.code.get(&address))
+                            .copied()
+                            .ok_or_else(|| {
+                                unsupported("instruction fetch is outside staged source")
+                            })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                state.fetches.push(crate::stage::Fetch {
+                    address,
+                    bytes: bytes.clone(),
+                });
+                self.constant(
+                    ScalarKind::Bits(length * 8),
+                    BigInt::from(num_bigint::BigUint::from_bytes_le(&bytes)),
+                )
+            }
+            UndefinedBool if self.state.is_some() => self.constant(ScalarKind::Bool, 0.into()),
+            UndefinedNatural if self.state.is_some() => {
+                self.constant(ScalarKind::Integer, 0.into())
+            }
+            UndefinedBits | Zeros if self.state.is_some() => {
+                let width = self.number(&args[0])?;
+                let zero = self.constant(ScalarKind::Integer, 0.into())?;
+                self.lower_bits(&zero, width)
+            }
+            Update | VectorInitializeUpdate if self.state.is_some() => {
+                let Abstract::Vector(mut values) = args[0].clone() else {
+                    return Err(unsupported("vector update needs a vector"));
+                };
+                let index = self.number(&args[1])? as usize;
+                let destination = values
+                    .get_mut(index)
+                    .ok_or_else(|| unsupported("vector update outside bounds"))?;
+                *destination = args[2].clone();
+                Ok(Abstract::Vector(values))
             }
             _ => Err(unsupported(format!(
                 "primitive {primitive:?} needs generic residual lowering"

@@ -265,18 +265,45 @@ fn staged_instruction_prefixes_resume_exact_state_and_validate_guards() {
     use win32wasmify::residual::Literal;
     use win32wasmify::runtime::X86;
     let program = model();
-    let cases: &[(&str, &[u8], u64)] = &[
-        ("add64", &[0x48, 0x83, 0xc0, 1], u64::MAX),
-        ("mov8", &[0xb0, 0x5a], 0x1122334455667788),
-        ("mov64", &[0xb8, 0x5a, 0xa5, 0x3c, 0xc3], u64::MAX),
-        ("branch", &[0x75, 3], 0x1234),
-        ("call", &[0xe8, 0, 0, 0, 0], 0x1234),
+    let cases: &[(&str, &[u8], u64, bool)] = &[
+        ("add64", &[0x48, 0x83, 0xc0, 1], u64::MAX, true),
+        ("mov8", &[0xb0, 0x5a], 0x1122334455667788, true),
+        ("mov64", &[0xb8, 0x5a, 0xa5, 0x3c, 0xc3], u64::MAX, true),
+        ("branch", &[0x75, 3], 0x1234, true),
+        ("call", &[0xe8, 0, 0, 0, 0], 0x1234, false),
+        ("add8", &[0x80, 0xc0, 1], 0x112233445566777f, true),
+        ("adc64", &[0x48, 0x83, 0xd0, 1], u64::MAX, true),
+        ("sub32", &[0x83, 0xe8, 1], 0xffffffff80000000, true),
+        ("xchg64", &[0x48, 0x93], 0x1122334455667788, true),
+        (
+            "cmovz64",
+            &[0x48, 0x0f, 0x44, 0xc3],
+            0x1122334455667788,
+            true,
+        ),
+        ("load64", &[0x48, 0x8b, 0x00], 0x200f8, false),
+        ("store64", &[0x48, 0x89, 0x00], 0x200f8, false),
     ];
     let mut entries = BTreeMap::new();
     let mut expected = BTreeMap::new();
-    for (index, (name, code, rax)) in cases.iter().enumerate() {
+    let cases32: &[(&str, &[u8], u64, bool)] = &[
+        ("add32_mode", &[0x83, 0xc0, 1], u64::MAX, true),
+        ("sub32_mode", &[0x83, 0xe8, 1], 0x80000000, true),
+        ("branch32_mode", &[0x75, 3], 0x1234, true),
+    ];
+    let selected: Vec<_> = cases
+        .iter()
+        .map(|case| (true, case))
+        .chain(cases32.iter().map(|case| (false, case)))
+        .collect();
+    for (index, (guest64, (name, code, rax, lowered))) in selected.iter().enumerate() {
         let address = 0x10000 + (index as u64) * 0x1000;
-        let mut cpu = X86::user64(program).unwrap();
+        let mut cpu = if *guest64 {
+            X86::user64(program)
+        } else {
+            X86::user32(program)
+        }
+        .unwrap();
         cpu.machine
             .memory
             .map(address, code.to_vec(), Permissions::READ_EXECUTE)
@@ -286,8 +313,18 @@ fn staged_instruction_prefixes_resume_exact_state_and_validate_guards() {
             .unwrap();
         assert!(entry.model_steps > 1000, "{name}: {}", entry.model_steps);
         entries.insert(address, entry);
-        for (suffix, flags) in [("clear", 2u64), ("set", 0x42)] {
-            let mut reference = X86::user64(program).unwrap();
+        for (suffix, flags) in [
+            ("clear", 2u64),
+            ("set", 0x42),
+            ("carry", 3),
+            ("carry_set", 0x43),
+        ] {
+            let mut reference = if *guest64 {
+                X86::user64(program)
+            } else {
+                X86::user32(program)
+            }
+            .unwrap();
             reference
                 .machine
                 .memory
@@ -302,6 +339,7 @@ fn staged_instruction_prefixes_resume_exact_state_and_validate_guards() {
             reference.configure("rax", (*rax).into()).unwrap();
             reference.configure("rsp", 0x20100.into()).unwrap();
             reference.configure("rflags", flags.into()).unwrap();
+            reference.machine.events.clear();
             reference.step().unwrap();
             let globals: BTreeMap<_, _> = reference
                 .machine
@@ -315,6 +353,9 @@ fn staged_instruction_prefixes_resume_exact_state_and_validate_guards() {
                 serde_json::json!({
                     "address": address, "code": code, "rax": rax.to_string(), "rflags": flags,
                     "globals": globals, "stack": reference.machine.memory.read(0x200f8,8).unwrap(),
+                    "events": reference.machine.events,
+                    "lowered": lowered,
+                    "guest64": guest64,
                 }),
             );
         }
@@ -322,9 +363,20 @@ fn staged_instruction_prefixes_resume_exact_state_and_validate_guards() {
     let directory = directory("staged");
     backend::emit_runtime_with_entries(program, &directory, backend::Profile::Standard32, entries)
         .unwrap();
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(directory.join("instructions.json")).unwrap()).unwrap();
+    for (index, (_, (name, _, _, lowered))) in selected.iter().enumerate() {
+        let address = (0x10000 + index * 0x1000).to_string();
+        assert_eq!(
+            report["accepted"].get(&address).is_some(),
+            *lowered,
+            "{name}: {}",
+            report["rejected"][&address]
+        );
+    }
     fs::write(
         directory.join("expected.bin"),
-        win32wasmify::archive::encode(&serde_json::to_value(expected).unwrap()).unwrap(),
+        win32wasmify::archive::encode(&serde_json::to_value(&expected).unwrap()).unwrap(),
     )
     .unwrap();
     use win32wasmify::zig::{Binding, Expression, Module};
@@ -353,6 +405,44 @@ fn staged_instruction_prefixes_resume_exact_state_and_validate_guards() {
                 directory.join("fixture.zig").display()
             )),
     );
+    for architecture in ["wasm32", "wasm64"] {
+        let output = directory.join(format!("lowered-{architecture}.wasm"));
+        command(
+            Command::new("zig")
+                .args([
+                    "build-exe",
+                    "-target",
+                    &format!("{architecture}-freestanding"),
+                    "-O",
+                    "ReleaseSafe",
+                    "-fno-entry",
+                    "-rdynamic",
+                    "--dep",
+                    "model",
+                    "--dep",
+                    "fixture",
+                ])
+                .arg(format!(
+                    "-Mroot={}",
+                    root().join("tests/runtime/lowered-wasm.zig").display()
+                ))
+                .arg(format!("-Mmodel={}", directory.join("model.zig").display()))
+                .arg(format!(
+                    "-Mfixture={}",
+                    directory.join("fixture.zig").display()
+                ))
+                .arg(format!("-femit-bin={}", output.display())),
+        );
+        validate(&output);
+        if architecture == "wasm32" {
+            command(
+                Command::new("node")
+                    .arg(root().join("tests/runtime/run-lowered.mjs"))
+                    .arg(output)
+                    .arg(expected.len().to_string()),
+            );
+        }
+    }
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -550,6 +640,8 @@ fn zouter(zu) {
         dynamic_input: None,
         operation: None,
         events: vec![],
+        configuration: BTreeMap::new(),
+        code: BTreeMap::new(),
     };
     let directory = directory("nested");
     backend::emit_runtime_with_entries(

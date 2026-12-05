@@ -80,6 +80,56 @@ impl From<&Value> for Literal {
     }
 }
 
+impl Literal {
+    pub fn value(&self) -> Result<Value, crate::value::ValueError> {
+        use crate::value::{Bits, ValueError};
+        Ok(match self {
+            Self::Uninitialized(ty) => Value::Uninitialized(ty.clone()),
+            Self::Unit => Value::Unit,
+            Self::Bool(value) => Value::Bool(*value),
+            Self::Integer(value) => Value::Integer(
+                value
+                    .parse()
+                    .map_err(|_| ValueError::Type("invalid literal integer".into()))?,
+            ),
+            Self::Bits { width, value } => Value::Bits(Bits::from_integer(
+                *width,
+                &value
+                    .parse()
+                    .map_err(|_| ValueError::Type("invalid literal bitvector".into()))?,
+            )),
+            Self::String(value) => Value::String(value.clone()),
+            Self::Enum { ty, member } => Value::Enum {
+                ty: *ty,
+                member: *member,
+            },
+            Self::Struct { ty, fields } => Value::Struct {
+                ty: *ty,
+                fields: fields
+                    .iter()
+                    .map(|(symbol, value)| Ok((*symbol, value.value()?)))
+                    .collect::<Result<_, ValueError>>()?,
+            },
+            Self::Union {
+                ty,
+                constructor,
+                payload,
+            } => Value::Union {
+                ty: *ty,
+                constructor: *constructor,
+                payload: Box::new(payload.value()?),
+            },
+            Self::Vector(values) => {
+                Value::Vector(values.iter().map(Self::value).collect::<Result<_, _>>()?)
+            }
+            Self::List(values) => {
+                Value::List(values.iter().map(Self::value).collect::<Result<_, _>>()?)
+            }
+            Self::Reference(symbol) => Value::Reference(*symbol),
+        })
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub enum Folded {
     Constant(Location, Literal),

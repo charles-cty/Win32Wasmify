@@ -47,3 +47,9 @@ model frames with typed locals. Frame PCs are remapped to the optimized model
 archive. Active frame instructions are preserved during constant evaluation so
 a child call returns through the correct parent operation. The generated project
 ships the model and staging archives as one build output.
+
+Complete instruction functions are bound to both archives. The runtime checks
+the immutable staging object against the embedded archive before replacing its
+frames. Known configuration and late instruction fetches add guards to the
+existing entry fields. Compile-time configuration candidates and unused source
+window bytes are omitted from serialization. The staging schema stays at 1.

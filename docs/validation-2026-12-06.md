@@ -4,6 +4,64 @@ The validation used the existing global toolchains. The opam switches are
 `default` and the pre-existing `5.2.0+ox`. Sail and its Isla plugin use `default`.
 The project has no local opam switch.
 
+## Complete register instruction validation
+
+Saved model frames now lower to typed register computations when every reachable
+path is supported. Dynamic branch alternatives merge register state and retain
+ordered conditional diagnostics. Known late configuration reads and late
+instruction fetches add guards. The generic model remains available for data
+memory, effects, faults, unsupported operations and rejected proofs.
+
+- `cargo test --locked -p win32wasmify -- --nocapture` passed all 39 integration
+  tests, including their native Zig, Wasm execution and validation checks.
+- Twelve complete register instructions and three residual memory or call cases
+  use four flag settings each. All sixty cases agree with the original Rust
+  model and generic Zig on full registers, stack bytes and diagnostic messages.
+  The cases include 32-bit and 64-bit CPU modes. Standard wasm32 repeats them
+  twice, and both freestanding Wasm widths compile and validate.
+- Additional native checks cover changed late immediate bytes through aliases,
+  required and unused execute-protected immediates, configuration changed after
+  the initial suspension, repeated state-dependent calls, conditional writes,
+  and another saved frame at the same address with different locals.
+- Generated PE execution checks complete lowering after configuration through
+  `translation_lowered`. Both control-flow forms and positive and negative
+  relocations passed.
+- Clippy, Rust formatting, Zig formatting and Git whitespace checks passed.
+
+Windows WANI v5 ran both new modules twice, each returning 13. The runtime used
+native64 addresses, a 256 MiB quota, and disabled AOT caching:
+
+| Guest image | Module bytes | Complete / residual entries | Worker time, ms |
+| --- | ---: | --- | --- |
+| PE32, base 1 GiB, tail entries | 14,220,988 | 3 / 8 | 7881.62 / 8093.44 |
+| PE32+, base 5 GiB, regions | 14,164,383 | 2 / 4 | 15834.76 / 14684.98 |
+
+The PE32+ pair was slower than the preceding typed-call pair. These fixtures
+have few complete register entries. Performance acceptance and broader state
+promotion remain open. The model archive and constant-evaluation report are
+byte-identical to the preceding PE32+ artifact.
+
+After validation builds finished, a paired PE32+ rerun measured the prior
+typed-call module at 13133.45/13207.89 ms and the complete-instruction module at
+13591.41/14105.63 ms. All four runs returned 13 with AOT caching disabled.
+The mean worker time in this pair increased by about 5%. This regression remains
+an open performance item.
+
+Integration issues resolved during this change:
+
+- Some instructions fetch an immediate after their first register read. The
+  compiler retains a bounded executable source window and guards the exact late
+  reads. Required and unused protection boundaries have separate checks.
+- Conditional paths can have different diagnostic traces. Each known message
+  now has a symbolic enable predicate, with explicit order across nested paths.
+- A source patch used stale context. The current code was read and the patch
+  was reapplied. A documentation patch also introduced an extra plus sign,
+  which was removed during review.
+
+No new tools, dependencies or opam switches were installed. Integration fixture
+directories were removed. Native build artifacts and logs remain under the
+ignored `build/state/` and `build/logs/` directories.
+
 ## Automatic typed-call validation
 
 The runtime now calls generated typed Sail functions at complete call

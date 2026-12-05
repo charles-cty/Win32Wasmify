@@ -71,6 +71,14 @@ pub fn root(bytes: []const u8) Error!Value {
     return archive.value(try archive.word(12));
 }
 
+/// Equal archive bytes and object positions identify the same saved frame data.
+pub fn sameObject(left: Value, right: Value) bool {
+    if (left != .object or right != .object or left.object.offset != right.object.offset or left.object.len != right.object.len) return false;
+    const a = left.object.archive.bytes;
+    const b = right.object.archive.bytes;
+    return (a.ptr == b.ptr and a.len == b.len) or std.mem.eql(u8, a, b);
+}
+
 pub const Array = struct {
     archive: Archive,
     offset: u32,

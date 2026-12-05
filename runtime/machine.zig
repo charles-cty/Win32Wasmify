@@ -44,6 +44,8 @@ pub const Machine = struct {
     instructions_executed: u64 = 0,
     compiled_enabled: bool = true,
     compiled_calls: u64 = 0,
+    lowered_enabled: bool = true,
+    lowered_instructions: u64 = 0,
     last_function: ?u32 = null,
     last_pc: usize = 0,
     last_message: []const u8 = "",
@@ -109,6 +111,16 @@ pub const Machine = struct {
     /// Resume only after all static inputs match. Mismatches leave architectural
     /// state intact and select full model execution at the original guest PC.
     pub fn resumeStage(self: *Machine, entry: Node) Error!bool {
+        if (!try self.stageMatches(entry)) return false;
+        if (try self.loweredStage(entry)) return true;
+        self.restore(entry) catch |failure| {
+            _ = try self.finish(.unit);
+            return failure;
+        };
+        return true;
+    }
+
+    fn stageMatches(self: *Machine, entry: Node) Error!bool {
         const inputs = try object(entry, "inputs");
         var iterator = inputs.object.iterator();
         while (iterator.next()) |input| {
@@ -125,11 +137,55 @@ pub const Machine = struct {
             for (expected, 0..) |*byte, offset| byte.* = @intCast(try natural(try bytes.at(offset)));
             if (!self.memory.matches(address, expected)) return false;
         }
-        self.restore(entry) catch |failure| {
-            _ = try self.finish(.unit);
-            return failure;
-        };
         return true;
+    }
+
+    fn loweredStage(self: *Machine, entry: Node) Error!bool {
+        if (!self.compiled_enabled or !self.lowered_enabled) return false;
+        const address = try values.address(try object(entry, "address"));
+        var low: usize = 0;
+        var high: usize = semantics.instructions.len;
+        while (low < high) {
+            const middle = low + (high - low) / 2;
+            const compiled = semantics.instructions[middle];
+            if (compiled.address < address) {
+                low = middle + 1;
+                continue;
+            }
+            if (compiled.address > address) {
+                high = middle;
+                continue;
+            }
+            if (compiled.steps > self.limits.instructions or compiled.frames > self.limits.frames or compiled.bit_width > self.limits.bit_width or self.limits.vector_length < 1_048_576) return false;
+            const entries = try object(try model_data.root(semantics.stages), "entries");
+            const expected = try object(entries, compiled.key);
+            if (!model_data.sameObject(entry, expected)) return false;
+            const arguments = try self.work.allocator().alloc(Value, compiled.inputs.len);
+            for (compiled.inputs, arguments) |symbol, *argument| argument.* = try self.global(symbol);
+            const result = try compiled.call(self.work.allocator(), &self.program, arguments) orelse return false;
+            self.last_message = "";
+            self.frames.clearRetainingCapacity();
+            const events = try items(try object(entry, "events"));
+            for (0..events.len) |index| try self.log(try values.text(try events.at(index)));
+            for (result.events) |event| if (event.enabled) {
+                try self.log(event.message);
+            };
+            for (result.writes) |write_| {
+                var found = false;
+                for (self.globals.items) |*global_| if (global_.symbol == write_.symbol) {
+                    global_.value = write_.value;
+                    found = true;
+                    break;
+                };
+                if (!found) return error.InvalidModel;
+            }
+            self.instructions_executed = std.math.add(u64, self.instructions_executed, compiled.steps) catch return error.Limit;
+            self.lowered_instructions = std.math.add(u64, self.lowered_instructions, 1) catch return error.Limit;
+            try self.checkException();
+            _ = try self.finish(.unit);
+            return true;
+        }
+        return false;
     }
 
     fn restore(self: *Machine, entry: Node) Error!void {

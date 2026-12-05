@@ -21,6 +21,77 @@ pub struct Generated {
     pub report: Report,
 }
 
+pub struct Instructions {
+    pub functions: Vec<crate::zig::Function>,
+    pub binding: Binding,
+    pub report: Report,
+}
+
+pub fn instructions<'a>(
+    program: &'a Program,
+    analysis: &Analysis,
+    reference: &mut Machine<'a>,
+    stages: &mut BTreeMap<u64, crate::stage::Entry>,
+) -> Instructions {
+    let mut report = Report::default();
+    let mut functions = Vec::new();
+    let mut entries = Vec::new();
+    for (address, stage) in stages {
+        let budget = Budget {
+            model_steps: 2_000_000_u64
+                .saturating_sub(report.usage.steps)
+                .min(100_000),
+            nodes: 100_000_usize.saturating_sub(report.usage.nodes).min(20_000),
+            frames: 128,
+        };
+        match specialize::instruction(
+            program,
+            stage,
+            analysis,
+            reference,
+            budget,
+            &mut report.usage,
+        ) {
+            Ok(generated) => {
+                functions.push(generated.function);
+                entries.push(generated.entry);
+                stage.inputs.extend(generated.guards);
+                stage.fetches.extend(generated.fetches);
+                report
+                    .accepted
+                    .insert(address.to_string(), generated.manifest);
+            }
+            Err(error) => {
+                report
+                    .rejected
+                    .insert(address.to_string(), error.to_string());
+            }
+        }
+    }
+    Instructions {
+        functions,
+        report,
+        binding: Binding {
+            name: "instructions".into(),
+            public: true,
+            value: Expression::Block {
+                label: "instructions".into(),
+                body: vec![Statement::Evaluate(Expression::Builtin(
+                    "setEvalBranchQuota",
+                    vec![Expression::Integer(1_000_000.into())],
+                ))],
+                result: Box::new(Expression::Call(
+                    Box::new(Expression::Member(
+                        Box::new(Expression::Identifier("abi".into())),
+                        "stateTable".into(),
+                    )),
+                    vec![Expression::Tuple(entries)],
+                )),
+            },
+        },
+    }
+}
+
 pub fn runtime<'a>(
     program: &'a Program,
     analysis: &Analysis,

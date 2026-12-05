@@ -28,7 +28,9 @@ model at dynamic inputs. Generated Zig supports mandatory tail-call entries and
 labelled-switch regions, with optional RVA hints and a generic escape.
 Pure dynamic calls now select automatically generated typed Zig functions.
 Comptime adapters flatten arguments and reconstruct model records; rejected
-functions retain generic execution. State promotion, Windows process startup, and API adapters
+functions retain generic execution. Selected suspended instructions also lower
+to typed register computations, with merged branch state and conditional
+diagnostics. Promotion across instructions, Windows process startup, and API adapters
 remain in development. See the
 [implementation status](docs/implementation.md).
 
@@ -90,6 +92,8 @@ exports the generic semantic runtime without a PE entry. The pure specializer
 is also used by the runtime's automatic call selection. `semantics.zig` contains
 the typed functions and `specialization.json` records accepted functions and
 rejection reasons.
+`instructions.json` records complete instruction lowering and its rejection
+reasons. Guarded failures retain the saved model continuation or full decoding.
 
 Select WANI native addresses with the same toolchain:
 
