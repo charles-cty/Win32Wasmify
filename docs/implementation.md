@@ -92,8 +92,8 @@ and resource limits separately.
 | --- | --- |
 | Semantic validation | Type verification, complete external preconditions, execution profile, broader independent comparisons |
 | PE runtime | Loader validation beyond the current fixtures, delayed imports, startup, TLS setup, and DLL lifecycle |
-| Zig backend | Structured syntax representation and printer, exact generic runtime, model-to-Zig lowering |
-| Partial evaluation | Static decoder and operand specialization, budgets, residual execution, invalidation guards |
+| Zig backend | Stateful syntax and control flow, exact generic runtime, full model-to-Zig lowering |
+| Partial evaluation | Static decoder specialization, residual execution, invalidation guards |
 | Control-flow optimization | Block tail calls, labelled-switch regions, annotation validation, state materialization |
 | WANI integration | Joint module ABI, stack and initialization contract, machine ABI adapters, callbacks and re-entry |
 | Width profiles | Standard wasm32 and native-address wasm64 memory contracts; PE32 pointer and layout conversion |
@@ -102,3 +102,40 @@ and resource limits separately.
 
 The host evaluator supplies the concrete semantic path for the compiler work.
 It does not substitute for the requested generated Zig runtime.
+
+## Pure-function specialization and Zig emission
+
+The partial evaluator accepts finite dynamic scalars and records, plus typed
+static parameters. It executes known subcalls with the concrete model evaluator.
+For dynamic values, it builds an interned expression graph and retains both
+sides of each reachable branch. Boolean path conditions resolve repeated tests
+inside a function. Function memoization is independent of caller path conditions.
+An interval analysis proves finite representations for mathematical integers.
+The emitter can use `u65` or `i65` for intermediate arithmetic without narrowing
+the model's integer semantics.
+
+The structured Zig syntax representation includes scalar types, expressions,
+declarations, and functions. A separate printer writes source tokens. No compiler
+pass builds source fragments. Each result leaf has a scalar export for validation.
+Its JSON manifest identifies the original model field, static arguments, input
+widths, output widths, expression count, and executed model steps.
+
+The current path supports pure integer and bitvector operations needed by the
+tested arithmetic functions. It rejects state and memory effects, undefined-value
+selection, unproved assertions, unsafe `%i64` narrowing, unsupported residual
+operations, and budget exhaustion. Rejection currently ends `emit-function` with
+an error. Automatic selection of a generic generated executor remains open.
+
+Integration tests compile generated Zig with runtime safety enabled for both
+freestanding Wasm widths and validate both outputs. Standard wasm32 execution
+checks 1,672 structured addition/subtraction inputs against the host model and an
+independent arithmetic derivation. It also exhausts all 65,536 input pairs for
+each eight-bit operation. Static-count shift tests cover both directions,
+preserved flags, defined flags, and the model's undefined-flag mask. Additional
+checks cover negative integer slices, signed minimum divided by minus one,
+negative divisors, oversized arithmetic shifts, and rejected narrowing.
+
+Optimized 64-bit addition result code reduces to a Wasm `i64.add`. The module has
+no model runtime imports. These observations establish the tested pure lowering;
+native WANI memory semantics and complete instruction execution need separate
+acceptance work.

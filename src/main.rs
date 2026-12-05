@@ -17,6 +17,53 @@ fn main() {
 fn run() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     match arguments.as_slice() {
+        [command, path, function, output, values @ ..] if command == "emit-function" => {
+            let program = Program::parse(&fs::read_to_string(path)?)?;
+            let symbol = program.find(function).ok_or("model function is absent")?;
+            let signature = program
+                .signatures
+                .get(&symbol)
+                .ok_or("model symbol has no function signature")?;
+            if !values.is_empty() && values.len() != signature.parameters.len() {
+                return Err(
+                    "specialization argument count does not match the model signature".into(),
+                );
+            }
+            let arguments = values
+                .iter()
+                .enumerate()
+                .map(|(index, value)| {
+                    if value == "?" {
+                        Ok(win32wasmify::specialize::Argument::Dynamic)
+                    } else {
+                        let parsed = parse_value(value, &program)?;
+                        let parsed =
+                            if let (win32wasmify::model::Type::Bits(width), Value::Bits(bits)) =
+                                (&signature.parameters[index], &parsed)
+                            {
+                                if bits.value.bits() > u64::from(*width) {
+                                    return Err(
+                                        "bitvector literal exceeds the parameter width".into()
+                                    );
+                                }
+                                Value::Bits(Bits::new(*width, bits.value.clone()))
+                            } else {
+                                parsed
+                            };
+                        Ok(win32wasmify::specialize::Argument::Known(parsed))
+                    }
+                })
+                .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+            let generated = win32wasmify::specialize::function_with_arguments(
+                &program,
+                function,
+                (!values.is_empty()).then_some(arguments.as_slice()),
+                Default::default(),
+            )?;
+            fs::write(output, generated.module.to_string())?;
+            let manifest = std::path::Path::new(output).with_extension("json");
+            fs::write(manifest, serde_json::to_string_pretty(&generated.manifest)?)?;
+        }
         [command, path] if command == "inspect-pe" => {
             let image = win32wasmify::pe::Image::parse(fs::read(path)?)?;
             let loaded = image.load(image.preferred_base)?;
@@ -73,7 +120,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             );
         }
         _ => {
-            return Err("usage: win32wasmify inspect-model MODEL.ir\n       win32wasmify inspect-pe IMAGE.exe\n       win32wasmify eval-model MODEL.ir FUNCTION [VALUE ...]\nvalues: (), true, false, 0xHEX, decimal integer, flags:0xHEX".into());
+            return Err("usage: win32wasmify inspect-model MODEL.ir\n       win32wasmify inspect-pe IMAGE.exe\n       win32wasmify eval-model MODEL.ir FUNCTION [VALUE ...]\n       win32wasmify emit-function MODEL.ir FUNCTION OUTPUT.zig [ARGUMENT ...]\nvalues: (), true, false, 0xHEX, decimal integer, flags:0xHEX\nspecialization arguments: ? for dynamic input, a value for static input".into());
         }
     }
     Ok(())

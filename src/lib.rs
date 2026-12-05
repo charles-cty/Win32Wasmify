@@ -7,4 +7,6 @@ pub mod modules;
 pub mod pe;
 pub mod primitive;
 pub mod runtime;
+pub mod specialize;
 pub mod value;
+pub mod zig;

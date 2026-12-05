@@ -15,8 +15,11 @@ The reference checks cover register slices, overlapping instruction streams,
 guest stack transfers, and selected arithmetic and shift boundaries.
 The PE loader maps and relocates PE32/PE32+ images and binds name or ordinal
 imports, including exported forwarders. Real PE fixtures execute through the
-host model, including calls into a loaded DLL. Zig x86 generation, specialization,
-Windows process startup, and WANI execution remain in development. See the
+host model, including calls into a loaded DLL. The partial evaluator emits pure
+Sail functions as structured Zig syntax. Generated addition, subtraction, and
+static-count shifts run as freestanding wasm32 and compile for wasm64.
+Instruction-byte specialization, generic Zig execution, Windows process startup,
+and WANI execution remain in development. See the
 [implementation status](docs/implementation.md).
 
 - [Design proposal](docs/design.md)
@@ -45,6 +48,22 @@ cargo run --locked -- eval-model build/model/x86.ir gpr_add_spec_8 \
     0xffffffffffffffff 0x0000000000000001 flags:0x00000002
 zig build test
 ```
+
+Generate a pure model function. `?` keeps a parameter dynamic; a value fixes it
+during translation. With no parameter list, all parameters are dynamic:
+
+```sh
+cargo run --locked -- emit-function build/model/x86.ir gpr_add_spec_8 build/add.zig
+cargo run --locked -- emit-function build/model/x86.ir sal_shl_spec_64 \
+    build/shift.zig '?' 0x01 '?'
+zig build-exe build/shift.zig -target wasm32-freestanding \
+    -O ReleaseSmall -fno-entry -rdynamic -femit-bin=build/shift.wasm
+```
+
+Each output scalar has a `result_N` export. A JSON manifest records the flattened
+parameter and result paths, static values, and specialization work. This command
+is the semantic-function validation interface. PE translation needs the remaining
+stateful backend.
 
 ## Requirements
 
