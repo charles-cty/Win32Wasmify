@@ -168,5 +168,20 @@ cargo fmt --package win32wasmify -- --check
 cargo clippy -p win32wasmify --all-targets --no-deps -- -D warnings
 ```
 
+The host integration suite builds the generic Zig runtime for both freestanding
+Wasm widths. It runs native Zig tests and wasm32 execution tests. It also emits
+standalone PE projects and runs their `build.zig` files. These tests need `zig`,
+`wasm-tools`, and `node` on the process PATH.
+
+To emit and build a PE with the current `standard32` validation profile:
+
+```sh
+cargo run --locked -- emit-pe build/model/x86.ir IMAGE.exe build/generated
+zig build --build-file build/generated/build.zig -Doptimize=ReleaseSafe
+```
+
+An optional final `emit-pe` argument selects the guest load base in decimal or
+hexadecimal. The output is `build/generated/zig-out/bin/program.wasm`.
+
 The [environment validation record](feasibility.md#environment-preparation)
 lists the checks performed and the remaining external primitive gaps.

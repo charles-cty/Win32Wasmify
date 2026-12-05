@@ -1,0 +1,463 @@
+//! Explicit model frames keep guest control transfers off the Wasm call stack.
+const std = @import("std");
+pub const values = @import("value.zig");
+pub const memory = @import("memory.zig");
+const Program = @import("program.zig").Program;
+const primitives = @import("primitive.zig");
+pub const Value = values.Value;
+pub const Error = values.Error;
+const Allocator = values.Allocator;
+const Json = values.Json;
+const object = values.object;
+const indexed = values.indexed;
+const items = values.items;
+const natural = values.natural;
+const tagged = values.tagged;
+const Local = struct { symbol: u32, ty: Json, value: Value };
+const Frame = struct {
+    function: ?u32,
+    body: []const Json,
+    result: Json,
+    locals: std.ArrayList(Local) = .empty,
+    global_bindings: []const Json = &.{},
+    pc: usize = 0,
+    destination: ?Json = null,
+};
+pub const Event = union(enum) {
+    announce_write: struct { address: u64, length: usize },
+    log: []const u8,
+};
+pub const Limits = struct { instructions: u64 = 10_000_000, frames: usize = 4096, bit_width: u32 = 1_048_576, vector_length: usize = 1_048_576 };
+
+pub const Machine = struct {
+    allocator: Allocator,
+    program: Program,
+    globals: std.ArrayList(Local) = .empty,
+    frames: std.ArrayList(Frame) = .empty,
+    events: std.ArrayList(Event) = .empty,
+    state: std.heap.ArenaAllocator,
+    work: std.heap.ArenaAllocator,
+    memory: memory.Memory,
+    limits: Limits = .{},
+    instructions_executed: u64 = 0,
+    last_function: ?u32 = null,
+    last_pc: usize = 0,
+    last_message: []const u8 = "",
+
+    pub fn init(allocator: Allocator, data: []const u8) !Machine {
+        var self: Machine = .{
+            .allocator = allocator,
+            .program = try Program.init(allocator, data),
+            .state = std.heap.ArenaAllocator.init(allocator),
+            .work = std.heap.ArenaAllocator.init(allocator),
+            .memory = .{ .allocator = allocator },
+        };
+        errdefer self.deinit();
+        const types = try object(self.program.archive, "global_types");
+        var iterator = types.object.iterator();
+        while (iterator.next()) |entry| {
+            const symbol = std.fmt.parseInt(u32, entry.key_ptr.*, 10) catch return error.InvalidModel;
+            const value = try self.program.zero(self.state.allocator(), entry.value_ptr.*);
+            try self.globals.append(allocator, .{ .symbol = symbol, .ty = entry.value_ptr.*, .value = value });
+        }
+        for (try items(try object(self.program.model, "initializers"))) |initializer| {
+            const initial_frame: Frame = .{
+                .function = null,
+                .body = try items(try object(initializer, "body")),
+                .result = .{ .string = "Unit" },
+                .global_bindings = try items(try object(initializer, "bindings")),
+            };
+            _ = try self.run(initial_frame);
+            _ = try self.finish(.unit);
+        }
+        return self;
+    }
+
+    pub fn deinit(self: *Machine) void {
+        for (self.events.items) |event| if (event == .log) self.allocator.free(event.log);
+        self.events.deinit(self.allocator);
+        self.globals.deinit(self.allocator);
+        self.frames.deinit(self.allocator);
+        self.memory.deinit();
+        self.state.deinit();
+        self.work.deinit();
+        self.program.deinit();
+    }
+
+    /// The returned value remains valid until the next call or deinit.
+    pub fn call(self: *Machine, name: []const u8, arguments: []const Value) Error!Value {
+        const function = try self.program.find(name);
+        self.last_message = "";
+        self.frames.clearRetainingCapacity();
+        const result = self.invoke(function, arguments) catch |failure| {
+            _ = try self.finish(.unit);
+            return failure;
+        };
+        self.checkException() catch |failure| {
+            _ = try self.finish(.unit);
+            return failure;
+        };
+        return self.finish(result);
+    }
+
+    fn invoke(self: *Machine, function: u32, arguments: []const Value) Error!Value {
+        const definition = self.program.get("functions", function) catch {
+            const signature = try self.program.get("signatures", function);
+            const types = try items(try object(signature, "parameters"));
+            if (types.len != arguments.len) return error.InvalidModel;
+            const converted = try self.work.allocator().alloc(Value, arguments.len);
+            for (arguments, types, converted) |argument, ty, *destination| destination.* = try self.program.coerce(self.work.allocator(), argument, ty);
+            return self.native(function, converted, try object(signature, "result"));
+        };
+        return self.run(try self.frame(function, definition, arguments, null));
+    }
+
+    fn checkException(self: *Machine) Error!void {
+        if (try (try self.global(4)).boolValue()) {
+            const exception = try self.global(3);
+            if (exception == .variant and exception.variant.payload.* == .string) {
+                const message = exception.variant.payload.string;
+                self.last_message = message;
+                if (std.mem.startsWith(u8, message, "Model error: ")) return error.Capability;
+                if (std.mem.startsWith(u8, message, "Fault: ")) return error.ArchitecturalFault;
+                return error.ModelExit;
+            }
+            return error.InvalidModel;
+        }
+    }
+
+    fn finish(self: *Machine, result: Value) Error!Value {
+        var next = std.heap.ArenaAllocator.init(self.allocator);
+        errdefer next.deinit();
+        const globals = try next.allocator().alloc(Value, self.globals.items.len);
+        for (self.globals.items, globals) |entry, *copy| copy.* = try values.clone(next.allocator(), entry.value);
+        const retained = try values.clone(next.allocator(), result);
+        const message = try next.allocator().dupe(u8, self.last_message);
+        for (self.globals.items, globals) |*entry, copy| entry.value = copy;
+        self.last_message = message;
+        self.state.deinit();
+        self.state = next;
+        self.frames.clearRetainingCapacity();
+        _ = self.work.reset(.retain_capacity);
+        return retained;
+    }
+
+    pub fn global(self: Machine, symbol: u32) Error!Value {
+        for (self.globals.items) |entry| if (entry.symbol == symbol) return entry.value;
+        return error.InvalidModel;
+    }
+
+    pub fn register(self: Machine, name: []const u8) Error!Value {
+        return self.global(try self.program.find(name));
+    }
+
+    pub fn setRegister(self: *Machine, name: []const u8, source: Value) Error!void {
+        const symbol = try self.program.find(name);
+        for (self.globals.items) |*entry| if (entry.symbol == symbol) {
+            const value = try self.program.coerce(self.state.allocator(), source, entry.ty);
+            entry.value = try values.clone(self.state.allocator(), value);
+            return;
+        };
+        return error.InvalidModel;
+    }
+
+    pub fn width(self: Machine, value: Value) Error!u32 {
+        const result = (try value.int()).toInt(u32) catch return error.InvalidModel;
+        if (result > self.limits.bit_width) return error.Limit;
+        return result;
+    }
+
+    pub fn length(self: Machine, value: Value) Error!usize {
+        const result = (try value.int()).toInt(usize) catch return error.InvalidModel;
+        if (result > self.limits.vector_length) return error.Limit;
+        return result;
+    }
+
+    pub fn log(self: *Machine, message: []const u8) Error!void {
+        const copy = try self.allocator.dupe(u8, message);
+        errdefer self.allocator.free(copy);
+        try self.events.append(self.allocator, .{ .log = copy });
+    }
+
+    fn frame(self: *Machine, function: u32, definition: Json, arguments: []const Value, destination: ?Json) Error!Frame {
+        const parameters = try items(try object(definition, "parameters"));
+        if (parameters.len != arguments.len) return error.InvalidModel;
+        var result: Frame = .{
+            .function = function,
+            .body = try items(try object(definition, "body")),
+            .result = try object(definition, "result"),
+            .destination = destination,
+        };
+        try result.locals.append(self.work.allocator(), .{ .symbol = 0, .ty = result.result, .value = .{ .uninitialized = result.result } });
+        for (parameters, arguments) |parameter, argument| {
+            const pair = try items(parameter);
+            try result.locals.append(self.work.allocator(), .{
+                .symbol = try natural(pair[0]),
+                .ty = pair[1],
+                .value = try self.program.coerce(self.work.allocator(), argument, pair[1]),
+            });
+        }
+        return result;
+    }
+
+    fn run(self: *Machine, root: Frame) Error!Value {
+        try self.frames.append(self.allocator, root);
+        const start = self.instructions_executed;
+        while (self.frames.items.len != 0) {
+            if (self.instructions_executed - start >= self.limits.instructions) return error.Limit;
+            self.instructions_executed = std.math.add(u64, self.instructions_executed, 1) catch return error.Limit;
+            const current = &self.frames.items[self.frames.items.len - 1];
+            self.last_function = current.function;
+            self.last_pc = current.pc;
+            if (current.pc >= current.body.len) return error.InvalidModel;
+            const instruction = try tagged(try object(current.body[current.pc], "kind"));
+            const Kind = enum { Declare, Initialize, Copy, Branch, Jump, Monomorphize, Call, Return, Arbitrary, Exit };
+            switch (std.meta.stringToEnum(Kind, instruction.name) orelse return error.InvalidModel) {
+                .Declare, .Initialize => |kind| {
+                    const arguments = try items(instruction.payload);
+                    const symbol = try natural(arguments[0]);
+                    const ty = arguments[1];
+                    const value: Value = if (kind == .Initialize) try self.expression(current, arguments[2]) else .{ .uninitialized = ty };
+                    if (!try isGlobalBinding(current.*, symbol)) {
+                        var replaced = false;
+                        for (current.locals.items) |*local| {
+                            if (local.symbol == symbol) {
+                                local.ty = ty;
+                                local.value = value;
+                                replaced = true;
+                                break;
+                            }
+                        }
+                        if (!replaced) try current.locals.append(self.work.allocator(), .{ .symbol = symbol, .ty = ty, .value = value });
+                    }
+                    if (kind == .Initialize) try self.assignSymbol(current, symbol, try self.program.coerce(self.work.allocator(), value, ty));
+                    current.pc += 1;
+                },
+                .Copy => {
+                    const pair = try items(instruction.payload);
+                    try self.assign(current, pair[0], try self.expression(current, pair[1]));
+                    current.pc += 1;
+                },
+                .Branch => {
+                    const pair = try items(instruction.payload);
+                    current.pc = if (try (try self.expression(current, pair[0])).boolValue()) try natural(pair[1]) else current.pc + 1;
+                },
+                .Jump => current.pc = try natural(instruction.payload),
+                .Monomorphize => current.pc += 1,
+                .Call => {
+                    const function = try natural(try object(instruction.payload, "function"));
+                    const expressions = try items(try object(instruction.payload, "arguments"));
+                    const arguments = try self.work.allocator().alloc(Value, expressions.len);
+                    for (expressions, arguments) |source, *argument| argument.* = try self.expression(current, source);
+                    const destination = try object(instruction.payload, "destination");
+                    if (self.program.get("functions", function)) |definition| {
+                        const next = try self.frame(function, definition, arguments, destination);
+                        if (self.frames.items.len >= self.limits.frames) return error.Limit;
+                        try self.frames.append(self.allocator, next);
+                    } else |_| {
+                        const result_type = try self.locationType(current.*, destination);
+                        try self.assign(current, destination, try self.native(function, arguments, result_type));
+                        current.pc += 1;
+                    }
+                },
+                .Return, .Arbitrary => |kind| {
+                    const result_type = try tagged(current.result);
+                    const value = if (kind == .Arbitrary) try self.program.zero(self.work.allocator(), current.result) else if (std.mem.eql(u8, result_type.name, "Unit")) Value.unit else try self.program.coerce(self.work.allocator(), try self.read(current.*, 0), current.result);
+                    const completed = self.frames.pop().?;
+                    if (self.frames.items.len == 0) return value;
+                    const parent = &self.frames.items[self.frames.items.len - 1];
+                    try self.assign(parent, completed.destination orelse return error.InvalidModel, value);
+                    parent.pc += 1;
+                },
+                .Exit => return error.ModelExit,
+            }
+        }
+        return error.InvalidModel;
+    }
+
+    fn read(self: Machine, current: Frame, symbol: u32) Error!Value {
+        const value = try self.raw(current, symbol);
+        if (value == .uninitialized) return error.InvalidModel;
+        return value;
+    }
+
+    fn raw(self: Machine, current: Frame, symbol: u32) Error!Value {
+        for (current.locals.items) |entry| if (entry.symbol == symbol) return entry.value;
+        if (symbol == 9) return .{ .list = &.{} };
+        if (self.global(symbol)) |value| return value else |_| {}
+        const ty = try natural(try self.program.auxiliary("enum_members", symbol));
+        return .{ .enumeration = .{ .ty = ty, .member = symbol } };
+    }
+
+    fn expression(self: *Machine, current: *Frame, source: Json) Error!Value {
+        const tag = try tagged(source);
+        const Kind = enum { Read, Reference, Bool, Bits, String, Unit, Integer, Undefined, Struct, Field, ConstructorMismatch, Unwrap, Operation };
+        return switch (std.meta.stringToEnum(Kind, tag.name) orelse return error.InvalidModel) {
+            .Read => try self.read(current.*, try natural(tag.payload)),
+            .Reference => .{ .reference = try natural(tag.payload) },
+            .Bool => if (tag.payload == .bool) .{ .boolean = tag.payload.bool } else error.InvalidModel,
+            .Unit => .unit,
+            .String => .{ .string = try values.text(tag.payload) },
+            .Integer => .{ .integer = try values.decimal(self.work.allocator(), try values.text(tag.payload)) },
+            .Bits => blk: {
+                const width_ = try natural(try object(tag.payload, "width"));
+                const literal = try object(tag.payload, "value");
+                const integer = switch (literal) {
+                    .integer => |value| try values.scalar(self.work.allocator(), value),
+                    .number_string => |value| try values.decimal(self.work.allocator(), value),
+                    else => return error.InvalidModel,
+                };
+                break :blk try values.bitvector(self.work.allocator(), width_, integer);
+            },
+            .Undefined => try self.program.zero(self.work.allocator(), tag.payload),
+            .Struct => blk: {
+                const pair = try items(tag.payload);
+                const ty = try natural(pair[0]);
+                const sources = try items(pair[1]);
+                const types = try items(try self.program.get("structs", ty));
+                if (sources.len != types.len) return error.InvalidModel;
+                const fields = try self.work.allocator().alloc(values.Field, sources.len);
+                for (sources, fields) |entry, *field| {
+                    const parts = try items(entry);
+                    const symbol = try natural(parts[0]);
+                    field.* = .{ .symbol = symbol, .value = try self.program.coerce(self.work.allocator(), try self.expression(current, parts[1]), try self.program.fieldType(ty, symbol)) };
+                }
+                break :blk .{ .record = .{ .ty = ty, .fields = fields } };
+            },
+            .Field => blk: {
+                const pair = try items(tag.payload);
+                break :blk try (try self.expression(current, pair[0])).field(try natural(pair[1]));
+            },
+            .ConstructorMismatch, .Unwrap => |kind| blk: {
+                const pair = try items(tag.payload);
+                const constructor = try natural(pair[0]);
+                const value = try self.expression(current, pair[1]);
+                if (value != .variant) return error.InvalidModel;
+                if (kind == .ConstructorMismatch) break :blk .{ .boolean = constructor != value.variant.constructor };
+                if (constructor != value.variant.constructor) return error.InvalidModel;
+                break :blk value.variant.payload.*;
+            },
+            .Operation => blk: {
+                const pair = try items(tag.payload);
+                const operation = try tagged(pair[0]);
+                const sources = try items(pair[1]);
+                const arguments = try self.work.allocator().alloc(Value, sources.len);
+                for (sources, arguments) |entry, *argument| argument.* = try self.expression(current, entry);
+                break :blk try primitives.operation(self, operation, arguments);
+            },
+        };
+    }
+
+    fn locationType(self: Machine, current: Frame, location: Json) Error!Json {
+        const tag = try tagged(location);
+        if (std.mem.eql(u8, tag.name, "Variable")) {
+            const symbol = try natural(tag.payload);
+            for (current.locals.items) |entry| if (entry.symbol == symbol) return entry.ty;
+            return self.program.auxiliary("global_types", symbol);
+        }
+        if (std.mem.eql(u8, tag.name, "Field")) {
+            const pair = try items(tag.payload);
+            const parent = try tagged(try self.locationType(current, pair[0]));
+            if (!std.mem.eql(u8, parent.name, "Struct")) return error.InvalidModel;
+            return self.program.fieldType(try natural(parent.payload), try natural(pair[1]));
+        }
+        if (std.mem.eql(u8, tag.name, "Dereference")) {
+            const parent = try tagged(try self.locationType(current, tag.payload));
+            if (!std.mem.eql(u8, parent.name, "Reference")) return error.InvalidModel;
+            return parent.payload;
+        }
+        return error.InvalidModel;
+    }
+
+    fn load(self: Machine, current: Frame, location: Json) Error!Value {
+        const tag = try tagged(location);
+        if (std.mem.eql(u8, tag.name, "Variable")) return self.raw(current, try natural(tag.payload));
+        if (std.mem.eql(u8, tag.name, "Field")) {
+            const pair = try items(tag.payload);
+            return (try self.load(current, pair[0])).field(try natural(pair[1]));
+        }
+        if (std.mem.eql(u8, tag.name, "Dereference")) {
+            const base = try self.load(current, tag.payload);
+            if (base != .reference) return error.InvalidModel;
+            return self.global(base.reference);
+        }
+        return error.InvalidModel;
+    }
+
+    fn assignSymbol(self: *Machine, current: *Frame, symbol: u32, value: Value) Error!void {
+        if (!try isGlobalBinding(current.*, symbol)) {
+            for (current.locals.items) |*entry| if (entry.symbol == symbol) {
+                entry.value = value;
+                return;
+            };
+        }
+        for (self.globals.items) |*entry| if (entry.symbol == symbol) {
+            entry.value = value;
+            return;
+        };
+        return error.InvalidModel;
+    }
+
+    fn assign(self: *Machine, current: *Frame, location: Json, source: Value) Error!void {
+        const value = try self.program.coerce(self.work.allocator(), source, try self.locationType(current.*, location));
+        const tag = try tagged(location);
+        if (std.mem.eql(u8, tag.name, "Variable")) return self.assignSymbol(current, try natural(tag.payload), value);
+        if (std.mem.eql(u8, tag.name, "Field")) {
+            const pair = try items(tag.payload);
+            const base = try self.load(current.*, pair[0]);
+            const record = if (base == .uninitialized) blk: {
+                const parent = try tagged(base.uninitialized);
+                if (!std.mem.eql(u8, parent.name, "Struct")) return error.InvalidModel;
+                const ty = try natural(parent.payload);
+                const types = try items(try self.program.get("structs", ty));
+                const fields = try self.work.allocator().alloc(values.Field, types.len);
+                for (types, fields) |entry, *field| {
+                    const parts = try items(entry);
+                    field.* = .{ .symbol = try natural(parts[0]), .value = .{ .uninitialized = parts[1] } };
+                }
+                break :blk values.Record{ .ty = ty, .fields = fields };
+            } else if (base == .record) base.record else return error.InvalidModel;
+            const fields = try self.work.allocator().dupe(values.Field, record.fields);
+            const symbol = try natural(pair[1]);
+            var found = false;
+            for (fields) |*field| if (field.symbol == symbol) {
+                field.value = value;
+                found = true;
+                break;
+            };
+            if (!found) return error.InvalidModel;
+            return self.assign(current, pair[0], .{ .record = .{ .ty = record.ty, .fields = fields } });
+        }
+        if (std.mem.eql(u8, tag.name, "Dereference")) {
+            const base = try self.load(current.*, tag.payload);
+            if (base != .reference) return error.InvalidModel;
+            const ty = try self.program.auxiliary("global_types", base.reference);
+            for (self.globals.items) |*entry| if (entry.symbol == base.reference) {
+                entry.value = try self.program.coerce(self.work.allocator(), value, ty);
+                return;
+            };
+        }
+        return error.InvalidModel;
+    }
+
+    fn native(self: *Machine, function: u32, arguments: []const Value, result: Json) Error!Value {
+        if (self.program.get("externals", function)) |external| {
+            const abstract = try object(external, "abstract_");
+            if (abstract != .bool) return error.InvalidModel;
+            if (abstract.bool) return error.Capability;
+        } else |_| {}
+        if (self.program.auxiliary("constructors", function)) |constructor| {
+            if (arguments.len != 1) return error.InvalidModel;
+            const payload = try self.work.allocator().create(Value);
+            payload.* = try self.program.coerce(self.work.allocator(), arguments[0], try object(constructor, "payload"));
+            return .{ .variant = .{ .ty = try natural(try object(constructor, "ty")), .constructor = function, .payload = payload } };
+        } else |_| {}
+        const primitive = try values.text(try self.program.auxiliary("primitives", function));
+        return self.program.coerce(self.work.allocator(), try primitives.execute(self, primitive, arguments, result), result);
+    }
+};
+
+fn isGlobalBinding(current: Frame, symbol: u32) Error!bool {
+    for (current.global_bindings) |entry| if (try natural((try items(entry))[0]) == symbol) return true;
+    return false;
+}

@@ -1,0 +1,181 @@
+const std = @import("std");
+pub const values = @import("value.zig");
+const Value = values.Value;
+const Json = values.Json;
+const Error = values.Error;
+const Allocator = values.Allocator;
+const object = values.object;
+const items = values.items;
+const natural = values.natural;
+const tagged = values.tagged;
+
+pub const Program = struct {
+    parsed: std.json.Parsed(Json),
+    archive: Json,
+    model: Json,
+
+    pub fn init(allocator: Allocator, data: []const u8) !Program {
+        const parsed = try std.json.parseFromSlice(Json, allocator, data, .{ .allocate = .alloc_always });
+        errdefer parsed.deinit();
+        if (try natural(try object(parsed.value, "schema")) != 1) return error.InvalidModel;
+        return .{ .parsed = parsed, .archive = parsed.value, .model = try object(parsed.value, "program") };
+    }
+
+    pub fn deinit(self: *Program) void {
+        self.parsed.deinit();
+    }
+
+    pub fn get(self: Program, table: []const u8, symbol: u32) Error!Json {
+        return values.indexed(try object(self.model, table), symbol);
+    }
+
+    pub fn auxiliary(self: Program, table: []const u8, symbol: u32) Error!Json {
+        return values.indexed(try object(self.archive, table), symbol);
+    }
+
+    pub fn name(self: Program, symbol: u32) Error![]const u8 {
+        const names = try items(try object(self.archive, "decoded_names"));
+        if (symbol >= names.len) return error.InvalidModel;
+        return values.text(names[symbol]);
+    }
+
+    pub fn find(self: Program, wanted: []const u8) Error!u32 {
+        const names = try items(try object(self.archive, "decoded_names"));
+        for (names, 0..) |name_, index| if (std.mem.eql(u8, try values.text(name_), wanted)) return @intCast(index);
+        return error.Capability;
+    }
+
+    pub fn zero(self: Program, allocator: Allocator, ty: Json) Error!Value {
+        const tag = try tagged(ty);
+        const Kind = enum { Integer, MachineInteger, Bits, DynamicBits, Unit, Bool, String, Struct, Union, Enum, Vector, FixedVector, List };
+        const kind = std.meta.stringToEnum(Kind, tag.name) orelse return error.Capability;
+        return switch (kind) {
+            .Integer, .MachineInteger => .{ .integer = try values.scalar(allocator, 0) },
+            .Bits => try values.bitvector(allocator, try natural(tag.payload), try values.scalar(allocator, 0)),
+            .DynamicBits => try values.bitvector(allocator, 0, try values.scalar(allocator, 0)),
+            .Unit => .unit,
+            .Bool => .{ .boolean = false },
+            .String => .{ .string = "" },
+            .Struct => blk: {
+                const id = try natural(tag.payload);
+                const types = try items(try self.get("structs", id));
+                const fields = try allocator.alloc(values.Field, types.len);
+                for (types, fields) |entry, *field| {
+                    const pair = try items(entry);
+                    field.* = .{ .symbol = try natural(pair[0]), .value = try self.zero(allocator, pair[1]) };
+                }
+                break :blk .{ .record = .{ .ty = id, .fields = fields } };
+            },
+            .Union => blk: {
+                const id = try natural(tag.payload);
+                const constructors = try items(try self.get("unions", id));
+                if (constructors.len == 0) return error.InvalidModel;
+                const first = try items(constructors[0]);
+                const payload = try allocator.create(Value);
+                payload.* = try self.zero(allocator, first[1]);
+                break :blk .{ .variant = .{ .ty = id, .constructor = try natural(first[0]), .payload = payload } };
+            },
+            .Enum => blk: {
+                const id = try natural(tag.payload);
+                const members = try items(try self.get("enums", id));
+                if (members.len == 0) return error.InvalidModel;
+                break :blk .{ .enumeration = .{ .ty = id, .member = try natural(members[0]) } };
+            },
+            .Vector => .{ .vector = &.{} },
+            .FixedVector => blk: {
+                const pair = try items(tag.payload);
+                const length = try natural(pair[0]);
+                if (length > 1_048_576) return error.Limit;
+                const vector = try allocator.alloc(Value, length);
+                for (vector) |*entry| entry.* = try self.zero(allocator, pair[1]);
+                break :blk .{ .vector = vector };
+            },
+            .List => .{ .list = &.{} },
+        };
+    }
+
+    pub fn coerce(self: Program, allocator: Allocator, value: Value, ty: Json) Error!Value {
+        const tag = try tagged(ty);
+        if (value == .uninitialized) {
+            if (!sameType(value.uninitialized, ty)) return error.InvalidModel;
+            return value;
+        }
+        const Kind = enum { Integer, MachineInteger, Bits, DynamicBits, Unit, Bool, String, Struct, Union, Enum, Vector, FixedVector, List, Reference };
+        const kind = std.meta.stringToEnum(Kind, tag.name) orelse return error.Capability;
+        switch (kind) {
+            .Integer => _ = try value.int(),
+            .MachineInteger => _ = (try value.int()).toInt(i64) catch return error.InvalidModel,
+            .Bits => if ((try value.bv()).width != try natural(tag.payload)) return error.InvalidModel,
+            .DynamicBits => _ = try value.bv(),
+            .Unit => if (value != .unit) return error.InvalidModel,
+            .Bool => _ = try value.boolValue(),
+            .String => _ = try value.text(),
+            .Reference => if (value != .reference) return error.InvalidModel,
+            .Enum => if (value != .enumeration or value.enumeration.ty != try natural(tag.payload)) return error.InvalidModel,
+            .Union => if (value != .variant or value.variant.ty != try natural(tag.payload)) return error.InvalidModel,
+            .Struct => {
+                if (value != .record) return error.InvalidModel;
+                const destination = try natural(tag.payload);
+                if (value.record.ty == destination) return value;
+                const from = try items(try self.get("tuple_fields", value.record.ty));
+                const to = try items(try self.get("tuple_fields", destination));
+                if (from.len != to.len) return error.InvalidModel;
+                const fields = try allocator.alloc(values.Field, to.len);
+                for (from, to, fields) |source, target, *field| {
+                    const symbol = try natural(target);
+                    field.* = .{ .symbol = symbol, .value = try self.coerce(allocator, try value.field(try natural(source)), try self.fieldType(destination, symbol)) };
+                }
+                return .{ .record = .{ .ty = destination, .fields = fields } };
+            },
+            .Vector, .FixedVector, .List => {
+                const list = if (kind == .List) blk: {
+                    if (value != .list) return error.InvalidModel;
+                    break :blk value.list;
+                } else blk: {
+                    if (value != .vector) return error.InvalidModel;
+                    break :blk value.vector;
+                };
+                const element = if (kind == .FixedVector) blk: {
+                    const pair = try items(tag.payload);
+                    if (list.len != try natural(pair[0])) return error.InvalidModel;
+                    break :blk pair[1];
+                } else tag.payload;
+                const result = try allocator.alloc(Value, list.len);
+                for (list, result) |from, *to| to.* = try self.coerce(allocator, from, element);
+                return if (kind == .List) .{ .list = result } else .{ .vector = result };
+            },
+        }
+        return value;
+    }
+
+    pub fn fieldType(self: Program, record: u32, field: u32) Error!Json {
+        for (try items(try self.get("structs", record))) |entry| {
+            const pair = try items(entry);
+            if (try natural(pair[0]) == field) return pair[1];
+        }
+        return error.InvalidModel;
+    }
+};
+
+fn sameType(left: Json, right: Json) bool {
+    if (std.meta.activeTag(left) != std.meta.activeTag(right)) return false;
+    return switch (left) {
+        .string => |value| std.mem.eql(u8, value, right.string),
+        .integer => |value| value == right.integer,
+        .array => |array| blk: {
+            if (array.items.len != right.array.items.len) break :blk false;
+            for (array.items, right.array.items) |a, b| if (!sameType(a, b)) break :blk false;
+            break :blk true;
+        },
+        .object => |map| blk: {
+            if (map.count() != right.object.count()) break :blk false;
+            var iterator = map.iterator();
+            while (iterator.next()) |entry| {
+                const other = right.object.get(entry.key_ptr.*) orelse break :blk false;
+                if (!sameType(entry.value_ptr.*, other)) break :blk false;
+            }
+            break :blk true;
+        },
+        else => false,
+    };
+}

@@ -1,0 +1,10 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+const module = await WebAssembly.compile(await readFile(process.argv[2]));
+assert.deepEqual(WebAssembly.Module.imports(module), []);
+const { exports } = await WebAssembly.instantiate(module);
+for (let iteration = 0; iteration < 2; iteration++) {
+    assert.equal(exports.wani_main(), Number(process.argv[3]));
+    assert.equal(exports.translation_failure(), 0);
+}
+console.log(`PE-to-Zig-to-wasm32: returned ${process.argv[3]} twice`);

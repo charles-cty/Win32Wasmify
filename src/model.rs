@@ -14,6 +14,21 @@ use isla_lib::source_loc::SourceLoc;
 use num_bigint::BigInt;
 use serde::{Deserialize, Serialize};
 
+mod decimal_integer {
+    use num_bigint::BigInt;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &BigInt, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&value.to_string())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BigInt, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Symbol(pub u32);
 
@@ -52,7 +67,7 @@ pub enum Expression {
     Bits { width: u32, value: u64 },
     String(String),
     Unit,
-    Integer(BigInt),
+    Integer(#[serde(with = "decimal_integer")] BigInt),
     Undefined(Type),
     Struct(Symbol, Vec<(Symbol, Expression)>),
     ConstructorMismatch(Symbol, Box<Expression>),

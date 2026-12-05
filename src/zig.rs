@@ -34,10 +34,13 @@ pub enum Binary {
 #[derive(Clone, Debug)]
 pub enum Expression {
     Identifier(String),
+    String(String),
     Integer(BigInt),
     Bool(bool),
     Type(Type),
     Builtin(&'static str, Vec<Expression>),
+    Call(Box<Expression>, Vec<Expression>),
+    Member(Box<Expression>, String),
     Binary(Binary, Box<Expression>, Box<Expression>),
     BoolNot(Box<Expression>),
     BitNot(Box<Expression>),
@@ -78,11 +81,29 @@ pub struct Function {
 
 #[derive(Clone, Debug, Default)]
 pub struct Module {
+    pub bindings: Vec<Binding>,
     pub functions: Vec<Function>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Binding {
+    pub name: String,
+    pub public: bool,
+    pub value: Expression,
 }
 
 impl fmt::Display for Module {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for binding in &self.bindings {
+            if binding.public {
+                f.write_str("pub ")?;
+            }
+            f.write_str("const ")?;
+            identifier(f, &binding.name)?;
+            f.write_str(" = ")?;
+            expression(f, &binding.value)?;
+            f.write_str(";\n")?;
+        }
         for function in &self.functions {
             if function.exported {
                 f.write_str("export ")?;
@@ -153,6 +174,18 @@ fn type_(f: &mut fmt::Formatter<'_>, ty: &Type) -> fmt::Result {
 fn expression(f: &mut fmt::Formatter<'_>, value: &Expression) -> fmt::Result {
     match value {
         Expression::Identifier(name) => identifier(f, name),
+        Expression::String(string) => {
+            f.write_char('"')?;
+            for byte in string.bytes() {
+                match byte {
+                    b'"' => f.write_str("\\\"")?,
+                    b'\\' => f.write_str("\\\\")?,
+                    32..=126 => f.write_char(char::from(byte))?,
+                    byte => write!(f, "\\x{byte:02x}")?,
+                }
+            }
+            f.write_char('"')
+        }
         Expression::Integer(value) => write!(f, "{value}"),
         Expression::Bool(value) => f.write_str(if *value { "true" } else { "false" }),
         Expression::Type(ty) => type_(f, ty),
@@ -167,6 +200,22 @@ fn expression(f: &mut fmt::Formatter<'_>, value: &Expression) -> fmt::Result {
                 expression(f, argument)?;
             }
             f.write_char(')')
+        }
+        Expression::Call(function, arguments) => {
+            expression(f, function)?;
+            f.write_char('(')?;
+            for (index, argument) in arguments.iter().enumerate() {
+                if index > 0 {
+                    f.write_str(", ")?;
+                }
+                expression(f, argument)?;
+            }
+            f.write_char(')')
+        }
+        Expression::Member(base, name) => {
+            expression(f, base)?;
+            f.write_char('.')?;
+            identifier(f, name)
         }
         Expression::Binary(op, left, right) => {
             f.write_char('(')?;

@@ -1,6 +1,6 @@
 //! Model-independent Sail external operations.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum Primitive {
     Coerce,
     LessEqual,

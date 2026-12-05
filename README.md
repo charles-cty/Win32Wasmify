@@ -18,8 +18,11 @@ imports, including exported forwarders. Real PE fixtures execute through the
 host model, including calls into a loaded DLL. The partial evaluator emits pure
 Sail functions as structured Zig syntax. Generated addition, subtraction, and
 static-count shifts run as freestanding wasm32 and compile for wasm64.
-Instruction-byte specialization, generic Zig execution, Windows process startup,
-and WANI execution remain in development. See the
+The generic Zig runtime also executes the model's decoder. Import-free PE32 and
+PE32+ fixtures compile to standalone Zig projects and run in the `standard32`
+Wasm profile, including positive and negative relocations. Instruction-byte
+specialization, Windows process startup, and WANI native64 execution remain in
+development. See the
 [implementation status](docs/implementation.md).
 
 - [Design proposal](docs/design.md)
@@ -62,8 +65,22 @@ zig build-exe build/shift.zig -target wasm32-freestanding \
 
 Each output scalar has a `result_N` export. A JSON manifest records the flattened
 parameter and result paths, static values, and specialization work. This command
-is the semantic-function validation interface. PE translation needs the remaining
-stateful backend.
+is the semantic-function validation interface.
+
+Generate and build an import-free PE for the `standard32` validation profile:
+
+```sh
+zig build fixtures
+cargo run --locked -- emit-pe build/model/x86.ir build/fixtures/image64.exe build/example
+zig build --build-file build/example/build.zig -Doptimize=ReleaseSafe
+node tests/runtime/run-pe.mjs build/example/zig-out/bin/program.wasm 13
+```
+
+The output directory contains the generated entry source, model archive, Zig
+runtime, relocated image bytes, image metadata, and `build.zig`. The build uses
+Zig directly and needs no host translator at runtime. `emit-runtime MODEL.ir DIR`
+exports the generic semantic runtime without a PE entry. The pure specializer
+and generic runtime still need a common instruction specialization backend.
 
 ## Requirements
 

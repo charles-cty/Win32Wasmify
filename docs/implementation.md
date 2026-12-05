@@ -100,16 +100,16 @@ and resource limits separately.
 | --- | --- |
 | Semantic validation | Type verification, complete external preconditions, execution profile, broader independent comparisons |
 | PE runtime | Loader validation beyond the current fixtures, delayed imports, startup, TLS setup, and DLL lifecycle |
-| Zig backend | Stateful syntax and control flow, exact generic runtime, full model-to-Zig lowering |
-| Partial evaluation | Static decoder specialization, residual execution, invalidation guards |
+| Zig backend | Direct stateful model lowering, typed control flow, generic-runtime coverage and optimization |
+| Partial evaluation | Static decoder specialization, integration with generic execution, invalidation guards |
 | Control-flow optimization | Block tail calls, labelled-switch regions, annotation validation, state materialization |
 | WANI integration | Joint module ABI, stack and initialization contract, machine ABI adapters, callbacks and re-entry |
 | Width profiles | Standard wasm32 and native-address wasm64 memory contracts; PE32 pointer and layout conversion |
 | Faults and concurrency | Native permission enforcement, precise state, SEH, mutation through aliases, selected atomic and memory-order behavior |
 | End-to-end validation | Windows PE-to-WANI execution, unknown targets, long transfer chains, semantic and performance measurements |
 
-The host evaluator supplies the concrete semantic path for the compiler work.
-It does not substitute for the requested generated Zig runtime.
+The host evaluator supplies an independent implementation for comparisons with
+the generated Zig runtime. Both implementations consume the same model.
 
 ## Pure-function specialization and Zig emission
 
@@ -132,7 +132,8 @@ The current path supports pure integer and bitvector operations needed by the
 tested arithmetic functions. It rejects state and memory effects, undefined-value
 selection, unproved assertions, unsafe `%i64` narrowing, unsupported residual
 operations, and budget exhaustion. Rejection currently ends `emit-function` with
-an error. Automatic selection of a generic generated executor remains open.
+an error. Automatic selection between specialized functions and the generic
+generated executor remains open.
 
 Integration tests compile generated Zig with runtime safety enabled for both
 freestanding Wasm widths and validate both outputs. Standard wasm32 execution
@@ -147,3 +148,51 @@ Optimized 64-bit addition result code reduces to a Wasm `i64.add`. The module ha
 no model runtime imports. These observations establish the tested pure lowering;
 native WANI memory semantics and complete instruction execution need separate
 acceptance work.
+
+## Generic Zig runtime and generated PE projects
+
+`emit-runtime` exports the executable model as a versioned JSON archive and
+structured Zig module bindings. The archive includes the model's typed
+instructions, globals, records, unions, enumerations, and primitive catalog.
+Source locations stay in the host IR; they are omitted from the execution
+archive. Mathematical integer literals use decimal strings to preserve their
+values across serialization.
+
+The shared Zig runtime interprets those model instructions with an explicit
+stack of model frames. Guest calls and returns continue to use guest memory.
+Immutable values include arbitrary-precision integers, fixed-width dynamic
+bitvectors, records, tagged unions, vectors, lists, strings, and register
+references. Defined coercions preserve widths and check machine-integer bounds.
+Unsupported value families produce capability errors.
+
+Each public model call retains its result and current global state in a new
+arena, then resets temporary storage. A returned value is borrowed until the
+next call. This also retains committed state when a call fails. Software memory
+uses independent mappings and shared backing bytes for aliases, checks read and
+execute permission separately, and records write progress at a protection fault.
+
+`emit-pe` produces a standalone Zig project with a relocated image, protection
+metadata, model archive, shared runtime, and generated entry functions. The
+current entry profile supports import-free executable images. Imports, TLS,
+delayed imports, and CLR startup are explicit capability errors. Its guest stack
+and return boundary are synthetic entry state; Windows process startup remains
+required work.
+
+The generated build selects the `standard32` software-address profile. It can
+execute either guest width, including PE32+ addresses above 4 GiB. The launcher
+rejects another output architecture at compile time. WANI native64 requires a
+separate allocator, mapping, stack, and API contract. Generic runtime compilation
+for wasm64 validates encoding only.
+
+Integration tests execute the Zig runtime natively and in standard wasm32. They
+cover wide integers, model resource limits, aliases and partial writes,
+overlapping instruction streams, guest stack transfers, arithmetic flags, and
+distinct architectural faults and model capability errors. Six generated PE
+projects cover both input widths at preferred, lower, and higher load bases;
+each built Wasm module returns the expected result on two invocations and has
+no imports.
+
+The generic module still contains the model interpreter. Its current archive is
+about 15 MB. The pure specialized functions remain a separate generation path;
+connecting static instruction specialization, guarded entries, and generic
+execution is the next compiler stage.
