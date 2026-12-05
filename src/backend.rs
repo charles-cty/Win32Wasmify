@@ -80,14 +80,36 @@ pub fn emit_runtime(
     directory: &Path,
     profile: Profile,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    emit_runtime_with_entries(program, directory, profile, BTreeMap::new())
+}
+
+pub fn emit_runtime_with_entries(
+    program: &Program,
+    directory: &Path,
+    profile: Profile,
+    mut entries: BTreeMap<u64, crate::stage::Entry>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let analysis = crate::effects::Analysis::compute(program);
     let mut evaluator = crate::execute::Machine::new(program)?;
     evaluator.limits.instructions = 50_000;
     let mut reports = BTreeMap::new();
     let mut functions = BTreeMap::new();
     for (symbol, function) in &program.functions {
+        let preserved = entries
+            .values()
+            .flat_map(|entry| &entry.frames)
+            .filter(|frame| frame.function == *symbol)
+            .map(|frame| frame.pc)
+            .collect();
         let (body, report) =
-            crate::residual::function(program, function, &analysis, &mut evaluator)?;
+            crate::residual::function(program, function, &analysis, &mut evaluator, &preserved)?;
+        for entry in entries.values_mut() {
+            for frame in &mut entry.frames {
+                if frame.function == *symbol {
+                    frame.pc = report.positions[frame.pc];
+                }
+            }
+        }
         functions.insert(
             *symbol,
             CodeFunction {
@@ -166,6 +188,8 @@ pub fn emit_runtime(
     for (name, builtin, path) in [
         ("data", "embedFile", "model.bin"),
         ("runtime", "import", "machine.zig"),
+        ("cpu", "import", "x86.zig"),
+        ("stages", "embedFile", "stages.bin"),
     ] {
         module.bindings.push(Binding {
             name: name.into(),
@@ -174,6 +198,34 @@ pub fn emit_runtime(
         });
     }
     fs::create_dir_all(directory)?;
+    fs::write(
+        directory.join("flow.zig"),
+        include_str!("../runtime/flow.zig"),
+    )?;
+    fs::write(
+        directory.join("blocks.zig"),
+        crate::flow::blocks(entries.keys().copied()).to_string(),
+    )?;
+    fs::write(
+        directory.join("regions.zig"),
+        crate::flow::regions(entries.keys().copied()).to_string(),
+    )?;
+    fs::write(
+        directory.join("stages.bin"),
+        crate::archive::encode(&serde_json::json!({"schema": 1, "entries": entries}))?,
+    )?;
+    fs::write(
+        directory.join("stages.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "entries": entries.values().map(|entry| serde_json::json!({
+                "address": entry.address, "model_steps": entry.model_steps,
+            "fetches": entry.fetches, "frames": entry.frames.len(),
+            "dynamic_input": entry.dynamic_input.map(|symbol| program.decoded_name(symbol)),
+            "operation": entry.operation,
+            "continuation": entry.frames.last().map(|frame| (program.decoded_name(frame.function), frame.pc)),
+            })).collect::<Vec<_>>()
+        }))?,
+    )?;
     fs::write(
         directory.join("optimization.json"),
         serde_json::to_vec_pretty(&reports)?,
@@ -239,6 +291,25 @@ pub fn emit_pe(
     directory: &Path,
     profile: Profile,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    emit_pe_with_hints(
+        program,
+        image,
+        base,
+        directory,
+        profile,
+        &crate::hints::Hints::default(),
+    )
+}
+
+pub fn emit_pe_with_hints(
+    program: &Program,
+    image: &crate::pe::Image,
+    base: u64,
+    directory: &Path,
+    profile: Profile,
+    hints: &crate::hints::Hints,
+) -> Result<(), Box<dyn std::error::Error>> {
+    hints.validate()?;
     use crate::pe::{Architecture, PeError};
     let loaded = image.load(base)?;
     if image.is_dll {
@@ -298,7 +369,22 @@ pub fn emit_pe(
             })
             .collect(),
     };
-    emit_runtime(program, directory, profile)?;
+    let entries = crate::stage::image_with_hints(
+        program,
+        &loaded,
+        image.architecture == Architecture::X64,
+        hints,
+    )?;
+    let groups = hints.groups(base, entries.keys().copied())?;
+    emit_runtime_with_entries(program, directory, profile, entries)?;
+    fs::write(
+        directory.join("regions.zig"),
+        crate::flow::grouped_regions(groups).to_string(),
+    )?;
+    fs::write(
+        directory.join("hints.json"),
+        serde_json::to_vec_pretty(hints)?,
+    )?;
     fs::write(directory.join("image.mem"), &loaded.bytes)?;
     fs::write(directory.join("image.json"), serde_json::to_vec(&manifest)?)?;
     fs::write(
@@ -323,12 +409,14 @@ pub fn emit_pe(
     module.functions.push(Function {
         name: "wani_main".into(),
         exported: true,
+        c_calling_convention: false,
         parameters: vec![],
         result: crate::zig::Type::Signed(32),
         body: vec![Statement::Return(Expression::Call(
             Box::new(member("launcher", "run")),
             vec![
                 member("model", "data"),
+                Expression::Builtin("embedFile", vec![Expression::String("stages.bin".into())]),
                 Expression::Builtin("embedFile", vec![Expression::String("image.json".into())]),
                 Expression::Builtin("embedFile", vec![Expression::String("image.mem".into())]),
             ],
@@ -337,10 +425,24 @@ pub fn emit_pe(
     module.functions.push(Function {
         name: "translation_failure".into(),
         exported: true,
+        c_calling_convention: false,
         parameters: vec![],
         result: crate::zig::Type::Unsigned(32),
         body: vec![Statement::Return(member("launcher", "last_error"))],
     });
+    for (export, field) in [
+        ("translation_staged", "last_staged"),
+        ("translation_fallback", "last_fallback"),
+    ] {
+        module.functions.push(Function {
+            name: export.into(),
+            exported: true,
+            c_calling_convention: false,
+            parameters: vec![],
+            result: crate::zig::Type::Unsigned(64),
+            body: vec![Statement::Return(member("launcher", field))],
+        });
+    }
     fs::write(directory.join("main.zig"), module.to_string())?;
     Ok(())
 }

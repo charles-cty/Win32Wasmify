@@ -17,6 +17,7 @@ use crate::value::{Bits, Value, ValueError};
 
 #[derive(Clone, Debug)]
 pub enum FailureKind {
+    Suspended,
     InvalidModel(String),
     Capability(String),
     ArchitecturalFault(String),
@@ -35,6 +36,7 @@ pub struct Failure {
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.kind {
+            FailureKind::Suspended => write!(f, "model evaluation reached a dynamic input"),
             FailureKind::InvalidModel(message) => write!(f, "invalid model IR: {message}"),
             FailureKind::Capability(message) => write!(f, "model capability: {message}"),
             FailureKind::ArchitecturalFault(message) => write!(f, "guest fault: {message}"),
@@ -94,6 +96,8 @@ pub struct Machine<'a> {
     pub limits: Limits,
     pub instructions_executed: u64,
     global_types: BTreeMap<Symbol, Type>,
+    pub(crate) staging: Option<std::cell::RefCell<crate::stage::State>>,
+    pub(crate) suspended: Option<Vec<crate::stage::Frame>>,
 }
 
 struct Frame<'a> {
@@ -125,6 +129,8 @@ impl<'a> Machine<'a> {
             program,
             globals,
             global_types,
+            staging: None,
+            suspended: None,
             memory: Memory::default(),
             events: vec![],
             limits: Limits::default(),
@@ -321,6 +327,42 @@ impl<'a> Machine<'a> {
                 Ok(Some(value)) => return Ok(value),
                 Ok(None) => {}
                 Err(kind) => {
+                    if self.staging.is_some()
+                        && matches!(kind, FailureKind::Suspended | FailureKind::Limit(_))
+                    {
+                        self.suspended = Some(
+                            frames
+                                .iter()
+                                .map(|frame| crate::stage::Frame {
+                                    function: frame
+                                        .name
+                                        .expect("instruction staging starts at a function"),
+                                    pc: frame.pc,
+                                    locals: frame
+                                        .types
+                                        .iter()
+                                        .map(|(symbol, ty)| crate::stage::Local {
+                                            symbol: *symbol,
+                                            ty: ty.clone(),
+                                            value: crate::residual::Literal::from(
+                                                &frame
+                                                    .variables
+                                                    .get(symbol)
+                                                    .cloned()
+                                                    .unwrap_or_else(|| {
+                                                        Value::Uninitialized(ty.clone())
+                                                    }),
+                                            ),
+                                        })
+                                        .map(|local| (local.symbol, local))
+                                        .collect::<BTreeMap<_, _>>()
+                                        .into_values()
+                                        .collect(),
+                                    destination: frame.destination.clone(),
+                                })
+                                .collect(),
+                        );
+                    }
                     return Err(Failure {
                         kind,
                         trace: frames
@@ -423,6 +465,11 @@ impl<'a> Machine<'a> {
                     self.read(frame, RETURN)?
                         .coerce(&frame.result, self.program)?
                 };
+                if self.staging.is_some() && frames.len() > 1 {
+                    let current = frames.last().unwrap();
+                    let parent = &frames[frames.len() - 2];
+                    self.stage_destination(parent, current.destination.as_ref().unwrap())?;
+                }
                 let completed = frames.pop().unwrap();
                 match frames.last_mut() {
                     Some(parent) => {
@@ -440,6 +487,12 @@ impl<'a> Machine<'a> {
     }
 
     fn read(&self, frame: &Frame<'_>, symbol: Symbol) -> Result<Value, FailureKind> {
+        if symbol == NULL && !frame.variables.contains_key(&symbol) {
+            return Ok(Value::List(vec![]));
+        }
+        if !frame.variables.contains_key(&symbol) && self.globals.contains_key(&symbol) {
+            return self.read_global(symbol);
+        }
         let value = frame
             .variables
             .get(&symbol)
@@ -464,6 +517,37 @@ impl<'a> Machine<'a> {
                     self.program.name(symbol)
                 )))
             }
+        }
+    }
+
+    fn read_global(&self, symbol: Symbol) -> Result<Value, FailureKind> {
+        let value = self
+            .globals
+            .get(&symbol)
+            .ok_or_else(|| FailureKind::InvalidModel("unknown global".into()))?;
+        if matches!(value, Value::Uninitialized(_)) {
+            return Err(FailureKind::InvalidModel("uninitialized global".into()));
+        }
+        if let Some(staging) = &self.staging {
+            staging.borrow_mut().read(symbol, value)?;
+        }
+        Ok(value.clone())
+    }
+
+    fn stage_write(&self, symbol: Symbol) {
+        if let Some(staging) = &self.staging {
+            staging.borrow_mut().write(symbol);
+        }
+    }
+
+    fn stage_destination(&self, frame: &Frame<'_>, location: &Location) -> Result<(), FailureKind> {
+        match location {
+            Location::Variable(_) => Ok(()),
+            Location::Field(base, _) => {
+                self.load_location(frame, base)?;
+                self.stage_destination(frame, base)
+            }
+            Location::Dereference(base) => self.load_location(frame, base).map(|_| ()),
         }
     }
 
@@ -590,14 +674,10 @@ impl<'a> Machine<'a> {
                     "field on a non-record location".into(),
                 )),
             },
-            Location::Dereference(base) => {
-                match self.load_location(frame, base)? {
-                    Value::Reference(id) => self.globals.get(&id).cloned().ok_or_else(|| {
-                        FailureKind::InvalidModel("invalid register reference".into())
-                    }),
-                    _ => Err(FailureKind::InvalidModel("non-reference location".into())),
-                }
-            }
+            Location::Dereference(base) => match self.load_location(frame, base)? {
+                Value::Reference(id) => self.read_global(id),
+                _ => Err(FailureKind::InvalidModel("non-reference location".into())),
+            },
         }
     }
 
@@ -619,6 +699,7 @@ impl<'a> Machine<'a> {
                     ));
                 }
                 self.globals.insert(*id, value);
+                self.stage_write(*id);
             }
             Location::Variable(id) => {
                 frame.variables.insert(*id, value);
@@ -660,6 +741,7 @@ impl<'a> Machine<'a> {
                 })?;
                 self.globals
                     .insert(register, value.coerce(register_ty, self.program)?);
+                self.stage_write(register);
             }
         }
         Ok(())
@@ -744,6 +826,12 @@ impl<'a> Machine<'a> {
         result: &Type,
     ) -> Result<Value, FailureKind> {
         use Primitive::*;
+        if let Some(staging) = &self.staging {
+            if matches!(primitive, WriteMemory | AnnounceWrite) {
+                staging.borrow_mut().operation = Some(format!("{primitive:?}"));
+                return Err(FailureKind::Suspended);
+            }
+        }
         let invalid = |message: &str| FailureKind::InvalidModel(message.into());
         Ok(match primitive {
             Coerce => args[0].clone().coerce(result, self.program)?,
@@ -971,6 +1059,15 @@ impl<'a> Machine<'a> {
                         let Value::Enum { member, .. } = args[0] else {
                             return Err(invalid("memory read kind is not an enum"));
                         };
+                        if let Some(staging) = &self.staging {
+                            if self.program.decoded_name(member) != "Read_ifetch" {
+                                staging.borrow_mut().operation = Some(format!(
+                                    "ReadMemory {}",
+                                    self.program.decoded_name(member)
+                                ));
+                                return Err(FailureKind::Suspended);
+                            }
+                        }
                         let bytes = match self.program.decoded_name(member).as_str() {
                             "Read_plain" => self.memory.read(address, length)?,
                             "Read_ifetch" => self.memory.fetch(address, length)?,
@@ -1031,10 +1128,7 @@ impl<'a> Machine<'a> {
                 let Value::Reference(register) = args[0] else {
                     return Err(invalid("dereference argument is not a reference"));
                 };
-                self.globals
-                    .get(&register)
-                    .cloned()
-                    .ok_or_else(|| invalid("unknown register reference"))?
+                self.read_global(register)?
             }
         })
     }

@@ -17,9 +17,21 @@ fn main() {
 fn run() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     match arguments.as_slice() {
-        [command, model, image, output, options @ ..]
-            if command == "emit-pe" && options.len() <= 2 =>
-        {
+        [command, model, image, output, options @ ..] if command == "emit-pe" => {
+            let (options, hints) = if options.len() >= 2 && options[options.len() - 2] == "--hints"
+            {
+                (
+                    &options[..options.len() - 2],
+                    serde_json::from_slice::<win32wasmify::hints::Hints>(&fs::read(
+                        &options[options.len() - 1],
+                    )?)?,
+                )
+            } else {
+                (options, win32wasmify::hints::Hints::default())
+            };
+            if options.len() > 2 {
+                return Err("expected [PROFILE] [LOAD_BASE] [--hints FILE]".into());
+            }
             let program = Program::parse(&fs::read_to_string(model)?)?;
             let image = win32wasmify::pe::Image::parse(fs::read(image)?)?;
             let (profile, base_option) = if options
@@ -50,12 +62,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                     image.preferred_base
                 }
             };
-            win32wasmify::backend::emit_pe(
+            win32wasmify::backend::emit_pe_with_hints(
                 &program,
                 &image,
                 base,
                 std::path::Path::new(output),
                 profile,
+                &hints,
             )?;
         }
         [command, path, output, options @ ..]
@@ -178,7 +191,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 "       win32wasmify eval-model MODEL.ir FUNCTION [VALUE ...]\n",
                 "       win32wasmify emit-function MODEL.ir FUNCTION OUTPUT.zig [ARGUMENT ...]\n",
                 "       win32wasmify emit-runtime MODEL.ir OUTPUT_DIRECTORY [PROFILE]\n",
-                "       win32wasmify emit-pe MODEL.ir IMAGE.exe OUTPUT_DIRECTORY [PROFILE] [LOAD_BASE]\n",
+                "       win32wasmify emit-pe MODEL.ir IMAGE.exe OUTPUT_DIRECTORY [PROFILE] [LOAD_BASE] [--hints FILE]\n",
                 "values: (), true, false, 0xHEX, decimal integer, flags:0xHEX\n",
                 "specialization arguments: ? for dynamic input, a value for static input\n",
                 "profiles: standard32, wani-native64",

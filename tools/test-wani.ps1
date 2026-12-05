@@ -23,6 +23,8 @@ $outputDirectory = Join-Path $runDirectory 'output'
 New-Item -ItemType Directory -Path $inputDirectory, $outputDirectory | Out-Null
 # A WSL source path is used only for this boundary copy.
 Copy-Item -LiteralPath $SourceModule -Destination $module
+$previousLocation = Get-Location
+$previousDirectory = [Environment]::CurrentDirectory
 Set-Location -LiteralPath $runDirectory
 [Environment]::CurrentDirectory = $runDirectory
 try {
@@ -44,4 +46,6 @@ try {
     Set-Location -LiteralPath $WorkDirectory
     [Environment]::CurrentDirectory = $WorkDirectory
     Remove-Item -LiteralPath $runDirectory -Recurse -Force
+    Set-Location -LiteralPath $previousLocation.Path
+    [Environment]::CurrentDirectory = $previousDirectory
 }

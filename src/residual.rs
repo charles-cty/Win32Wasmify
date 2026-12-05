@@ -102,6 +102,8 @@ pub struct Report {
     pub folded_calls: usize,
     pub removed_instructions: usize,
     pub model_steps: u64,
+    #[serde(skip)]
+    pub positions: Vec<usize>,
 }
 
 fn independent(effect: &Effects) -> bool {
@@ -135,6 +137,7 @@ pub fn function(
     function: &Function,
     analysis: &Analysis,
     evaluator: &mut Machine<'_>,
+    preserved: &BTreeSet<usize>,
 ) -> Result<(Vec<Instruction>, Report), crate::model::ModelError> {
     let cfg = ControlFlow::build(&function.body)?;
     if analysis.effects[&function.name].takes_state_reference {
@@ -146,7 +149,10 @@ pub fn function(
                     kind: Kind::Model(instruction.kind.clone()),
                 })
                 .collect(),
-            Report::default(),
+            Report {
+                positions: (0..=function.body.len()).collect(),
+                ..Report::default()
+            },
         ));
     }
     let mut types = BTreeMap::from([(RETURN, function.result.clone())]);
@@ -186,6 +192,12 @@ pub fn function(
             .take(block.end)
             .skip(block.start)
         {
+            if preserved.contains(&index) {
+                // Active snapshot frames must return through their original
+                // operation, including when its ordinary result is static.
+                bindings.clear();
+                continue;
+            }
             let (destination, result) = match &original.kind {
                 InstructionKind::Declare(symbol, _) => {
                     bindings.remove(symbol);
@@ -269,7 +281,8 @@ pub fn function(
         }
     }
     report.model_steps = evaluator.instructions_executed - start;
-    let code = eliminate(code, &cfg, &types, &function.result);
+    let (code, positions) = eliminate(code, &cfg, &types, &function.result);
+    report.positions = positions;
     report.removed_instructions = function.body.len() - code.len();
     Ok((code, report))
 }
@@ -357,7 +370,7 @@ fn eliminate(
     cfg: &ControlFlow,
     locals: &BTreeMap<Symbol, Type>,
     result: &Type,
-) -> Vec<Instruction> {
+) -> (Vec<Instruction>, Vec<usize>) {
     let dependencies: Vec<_> = code
         .iter()
         .map(|instruction| uses_and_definitions(instruction, result))
@@ -441,8 +454,10 @@ fn eliminate(
             *target = offsets[*target];
         }
     }
-    code.into_iter()
+    let retained = code
+        .into_iter()
         .zip(keep)
         .filter_map(|(instruction, retained)| retained.then_some(instruction))
-        .collect()
+        .collect();
+    (retained, offsets)
 }

@@ -5,6 +5,9 @@ const v = vm.values;
 pub const X86 = struct {
     machine: vm.Machine,
     guest_instructions: u64 = 0,
+    stages: ?v.Node = null,
+    staged_instructions: u64 = 0,
+    fallback_instructions: u64 = 0,
 
     pub fn init(allocator: std.mem.Allocator, data: []const u8, guest64: bool) !X86 {
         var self: X86 = .{ .machine = try vm.Machine.init(allocator, data) };
@@ -46,7 +49,27 @@ pub const X86 = struct {
     }
 
     pub fn step(self: *X86) v.Error!void {
+        return self.stepAt(try self.pc());
+    }
+
+    pub fn stepAt(self: *X86, address: u64) v.Error!void {
+        var resumed = false;
+        if (self.stages) |entries| {
+            var key: [24]u8 = undefined;
+            const name = std.fmt.bufPrint(&key, "{d}", .{address}) catch unreachable;
+            if (entries.object.get(name)) |entry| resumed = try self.machine.resumeStage(entry);
+        }
+        if (resumed) {
+            self.staged_instructions += 1;
+            self.guest_instructions += 1;
+        } else {
+            try self.stepGeneric();
+        }
+    }
+
+    pub fn stepGeneric(self: *X86) v.Error!void {
         _ = try self.machine.call("x86_fetch_decode_execute", &.{.unit});
+        self.fallback_instructions += 1;
         self.guest_instructions = std.math.add(u64, self.guest_instructions, 1) catch return error.Limit;
     }
 

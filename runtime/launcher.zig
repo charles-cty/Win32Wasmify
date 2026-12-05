@@ -4,6 +4,8 @@ const builtin = @import("builtin");
 const X86 = @import("x86.zig").X86;
 const memory = @import("memory.zig");
 pub var last_error: u32 = 0;
+pub var last_staged: u64 = 0;
+pub var last_fallback: u64 = 0;
 const Protection = struct { start: u32, length: u32, read: bool, write: bool, execute: bool };
 const Image = struct {
     profile: enum { standard32, wani_native64 },
@@ -16,18 +18,20 @@ const Image = struct {
     protections: []const Protection,
 };
 
-pub fn run(model: []const u8, image: []const u8, bytes: []const u8) i32 {
+pub fn run(model: []const u8, stages: []const u8, image: []const u8, bytes: []const u8) i32 {
     if (memory.native64) {
         if (builtin.cpu.arch != .wasm64) @compileError("wani_native64 requires wasm64");
     } else if (builtin.cpu.arch != .wasm32) @compileError("standard32 requires wasm32");
     last_error = 0;
-    return execute(model, image, bytes) catch |err| {
+    last_staged = 0;
+    last_fallback = 0;
+    return execute(model, stages, image, bytes) catch |err| {
         last_error = @intFromError(err);
         return -1;
     };
 }
 
-fn execute(model: []const u8, image: []const u8, bytes: []const u8) !i32 {
+fn execute(model: []const u8, stages: []const u8, image: []const u8, bytes: []const u8) !i32 {
     const allocator = std.heap.wasm_allocator;
     const parsed = try std.json.parseFromSlice(Image, allocator, image, .{});
     defer parsed.deinit();
@@ -35,6 +39,14 @@ fn execute(model: []const u8, image: []const u8, bytes: []const u8) !i32 {
     if ((config.profile == .wani_native64) != memory.native64) return error.InvalidModel;
     var cpu = try X86.init(allocator, model, config.guest64);
     defer cpu.deinit();
+    defer {
+        last_staged = cpu.staged_instructions;
+        last_fallback = cpu.fallback_instructions;
+    }
+    const data = @import("value.zig");
+    const archive = try @import("data.zig").root(stages);
+    if (try data.natural(try data.object(archive, "schema")) != 1) return error.InvalidModel;
+    cpu.stages = try data.object(archive, "entries");
     try cpu.machine.memory.map(config.base, bytes, .read_write);
     for (config.protections) |protection| {
         try cpu.machine.memory.protect(config.base + protection.start, protection.length, .{
@@ -53,7 +65,13 @@ fn execute(model: []const u8, image: []const u8, bytes: []const u8) !i32 {
     try cpu.machine.memory.write(pointer, return_address[0..if (config.guest64) @as(usize, 8) else 4]);
     try cpu.configure("rip", config.entry);
     try cpu.configure("rsp", pointer);
-    try cpu.runUntil(config.stop, 10_000_000);
+    var context: @import("flow.zig").Context = .{ .cpu = &cpu, .stop = config.stop, .remaining = 10_000_000 };
+    if (@import("execution_options").regions) {
+        @import("regions.zig").run(&context);
+    } else {
+        @import("blocks.zig").run(&context);
+    }
+    if (context.failure) |failure| return failure;
     const result = (try (try cpu.machine.register("rax")).bv()).data.toInt(u64) catch return error.InvalidModel;
     return @bitCast(@as(u32, @truncate(result)));
 }

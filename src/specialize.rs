@@ -302,6 +302,7 @@ pub fn function_with_arguments(
         module.functions.push(zig::Function {
             name: port.name.clone(),
             exported: true,
+            c_calling_convention: false,
             parameters: parameters.clone(),
             result: ty,
             body,
@@ -326,6 +327,7 @@ fn port(name: String, path: Vec<String>, ty: &zig::Type) -> Port {
         zig::Type::Bool => (1, false, true),
         zig::Type::Signed(bits) => (*bits, true, false),
         zig::Type::Unsigned(bits) => (*bits, false, false),
+        _ => unreachable!("specialization ports have scalar types"),
     };
     Port {
         name,

@@ -90,6 +90,14 @@ pub fn natural(value: Node) Error!u32 {
     return std.math.cast(u32, result) orelse error.InvalidModel;
 }
 
+pub fn address(value: Node) Error!u64 {
+    return switch (value) {
+        .integer => |integer| std.math.cast(u64, integer) orelse error.InvalidModel,
+        .number_string => |string| std.fmt.parseInt(u64, string, 10) catch error.InvalidModel,
+        else => error.InvalidModel,
+    };
+}
+
 pub const Tagged = struct { name: []const u8, payload: Node };
 pub fn tagged(value: Node) Error!Tagged {
     if (value == .string) return .{ .name = value.string, .payload = .null };

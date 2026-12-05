@@ -101,12 +101,12 @@ and resource limits separately.
 | Semantic validation | Type verification, complete external preconditions, execution profile, broader independent comparisons |
 | PE runtime | Loader validation beyond the current fixtures, delayed imports, startup, TLS setup, and DLL lifecycle |
 | Zig backend | Direct stateful model lowering, typed control flow, generic-runtime coverage and optimization |
-| Partial evaluation | Static decoder specialization, integration with generic execution, invalidation guards |
-| Control-flow optimization | Block tail calls, labelled-switch regions, annotation validation, state materialization |
+| Partial evaluation | Direct dynamic lowering after guarded instruction prefixes, automatic pure-function integration, code-size policy |
+| Control-flow optimization | Larger block formation, typed register promotion, richer annotation validation, precise state materialization |
 | WANI integration | Joint module ABI, stack and initialization contract, machine ABI adapters, callbacks and re-entry |
-| Width profiles | Standard wasm32 and native-address wasm64 memory contracts; PE32 pointer and layout conversion |
+| Width profiles | Native alias lifecycle, PE32 API pointer and layout conversion, broader memory-contract validation |
 | Faults and concurrency | Native permission enforcement, precise state, SEH, mutation through aliases, selected atomic and memory-order behavior |
-| End-to-end validation | Windows PE-to-WANI execution, unknown targets, long transfer chains, semantic and performance measurements |
+| End-to-end validation | Windows API programs, wider native relocation and fault coverage, independent semantic and performance measurements |
 
 The host evaluator supplies an independent implementation for comparisons with
 the generated Zig runtime. Both implementations consume the same model.
@@ -217,9 +217,10 @@ of wasm32 memory at startup. The binary format reduced measured startup memory
 to about 10.6 MiB. Execution scratch storage grows after initialization, so this
 startup measurement is not an execution peak. Immutable aggregate coercions
 reuse existing storage unless a tuple field conversion is required.
-The pure specialized functions remain a separate generation path;
-connecting static instruction specialization, guarded entries, and generic
-execution is the next compiler stage.
+The pure scalar specializer remains a separate generation path. Instruction
+prefix staging now connects known bytes to guarded entries and generic model
+continuations. Direct typed lowering of the remaining dynamic operations is
+still required to remove the model interpreter from common instruction paths.
 
 ## Constant evaluation of the model
 
@@ -243,3 +244,48 @@ each guest instruction. `optimization.json` records per-function work. Tests
 compare branch alternatives, loops, state writes, and an unused overflowing
 conversion against original host evaluation. Full generic Zig and relocated
 PE tests exercise the optimized archive.
+
+## Guarded instruction staging and generated control flow
+
+`emit-pe` evaluates each discovered instruction through the original Sail model.
+It treats the PC and selected CPU configuration as guarded inputs. Ordinary
+register values, data-memory reads and memory writes stop constant evaluation.
+The model's concrete zero choice for undefined values stays the same as generic
+execution. Buffered model log events are saved in order.
+
+Each entry records exactly the instruction bytes fetched before suspension,
+configuration inputs, constant global writes, and the complete model call stack
+with typed locals. A failed guard leaves guest state and fault metadata intact.
+The generic decoder then executes at the current PC. A matching guard restores
+the suspended frames and continues at the first dynamic operation. Dead-code
+elimination produces a PC mapping and preserves active snapshot instructions,
+including the call through which a suspended child must return.
+
+Discovery has a bounded attempt budget. It uses the PE entry and optional RVA
+hints, then tries the end of consumed instruction bytes as another candidate.
+These candidates do not define legal runtime destinations. Missing or interior
+addresses continue through the generic model. Each entry validates bytes on
+every use, including after writes through software aliases.
+
+The structured Zig backend emits one entry function per known address with
+mandatory tail transfers and a generic escape. It also emits bounded groups as
+labelled switches, with canonical PC dispatch inside each group. Both forms use
+the same caller-owned execution context. `-Dregions=true` selects labelled
+switches; `-Dregions=false` selects entry functions. Neither representation
+assumes balanced guest calls or recovered source functions. Optional hints
+control grouping and add discovery candidates; they never remove the generic
+escape.
+
+Integration checks compare complete model register state and stack writes after
+staged and original execution. They cover partial register writes, arithmetic
+boundaries, both conditional-branch outcomes, calls, code changes through aliases,
+decode-mode changes, execute protection and a shorter replacement instruction.
+Nested suspended calls have a separate return-continuation test. Generated
+entry and region dispatch both execute more than one million transfers with
+known and unknown destinations and a bounded stack.
+
+Windows WANI v5 runs of the staged fixtures returned 13 twice per guest width.
+PE32 workers took 9.10/9.14 seconds. PE32+ workers took 14.61/14.51 seconds;
+the earlier borrowed generic runtime took 23.37/24.09 seconds for PE32+.
+All runs disabled the AOT cache. These are baseline fixtures, with API startup
+and broader performance acceptance still open.

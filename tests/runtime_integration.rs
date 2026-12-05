@@ -120,6 +120,8 @@ fn zchoose(zcondition) {
     return = zresult;
     end;
 }
+
+
 val zwrite : (%unit) -> %i
 fn zwrite(zu) {
     zvalue : %i;
@@ -257,6 +259,104 @@ fn native_profile_compiles_pe32_and_pe64_with_wani_memory_imports() {
 }
 
 #[test]
+fn staged_instruction_prefixes_resume_exact_state_and_validate_guards() {
+    use std::collections::BTreeMap;
+    use win32wasmify::memory::Permissions;
+    use win32wasmify::residual::Literal;
+    use win32wasmify::runtime::X86;
+    let program = model();
+    let cases: &[(&str, &[u8], u64)] = &[
+        ("add64", &[0x48, 0x83, 0xc0, 1], u64::MAX),
+        ("mov8", &[0xb0, 0x5a], 0x1122334455667788),
+        ("mov64", &[0xb8, 0x5a, 0xa5, 0x3c, 0xc3], u64::MAX),
+        ("branch", &[0x75, 3], 0x1234),
+        ("call", &[0xe8, 0, 0, 0, 0], 0x1234),
+    ];
+    let mut entries = BTreeMap::new();
+    let mut expected = BTreeMap::new();
+    for (index, (name, code, rax)) in cases.iter().enumerate() {
+        let address = 0x10000 + (index as u64) * 0x1000;
+        let mut cpu = X86::user64(program).unwrap();
+        cpu.machine
+            .memory
+            .map(address, code.to_vec(), Permissions::READ_EXECUTE)
+            .unwrap();
+        let entry = win32wasmify::stage::instruction(cpu, address)
+            .unwrap()
+            .unwrap();
+        assert!(entry.model_steps > 1000, "{name}: {}", entry.model_steps);
+        entries.insert(address, entry);
+        for (suffix, flags) in [("clear", 2u64), ("set", 0x42)] {
+            let mut reference = X86::user64(program).unwrap();
+            reference
+                .machine
+                .memory
+                .map(address, code.to_vec(), Permissions::READ_EXECUTE)
+                .unwrap();
+            reference
+                .machine
+                .memory
+                .map(0x20000, vec![0; 256], Permissions::READ_WRITE)
+                .unwrap();
+            reference.configure("rip", address.into()).unwrap();
+            reference.configure("rax", (*rax).into()).unwrap();
+            reference.configure("rsp", 0x20100.into()).unwrap();
+            reference.configure("rflags", flags.into()).unwrap();
+            reference.step().unwrap();
+            let globals: BTreeMap<_, _> = reference
+                .machine
+                .globals
+                .iter()
+                .filter(|(symbol, _)| program.registers.contains_key(symbol))
+                .map(|(symbol, value)| (*symbol, Literal::from(value)))
+                .collect();
+            expected.insert(
+                format!("{name}_{suffix}"),
+                serde_json::json!({
+                    "address": address, "code": code, "rax": rax.to_string(), "rflags": flags,
+                    "globals": globals, "stack": reference.machine.memory.read(0x200f8,8).unwrap(),
+                }),
+            );
+        }
+    }
+    let directory = directory("staged");
+    backend::emit_runtime_with_entries(program, &directory, backend::Profile::Standard32, entries)
+        .unwrap();
+    fs::write(
+        directory.join("expected.bin"),
+        win32wasmify::archive::encode(&serde_json::to_value(expected).unwrap()).unwrap(),
+    )
+    .unwrap();
+    use win32wasmify::zig::{Binding, Expression, Module};
+    let fixture = Module {
+        bindings: vec![Binding {
+            name: "data".into(),
+            public: true,
+            value: Expression::Builtin(
+                "embedFile",
+                vec![Expression::String("expected.bin".into())],
+            ),
+        }],
+        ..Module::default()
+    };
+    fs::write(directory.join("fixture.zig"), fixture.to_string()).unwrap();
+    command(
+        Command::new("zig")
+            .args(["test", "--dep", "model", "--dep", "fixture"])
+            .arg(format!(
+                "-Mroot={}",
+                root().join("tests/runtime/staged.zig").display()
+            ))
+            .arg(format!("-Mmodel={}", directory.join("model.zig").display()))
+            .arg(format!(
+                "-Mfixture={}",
+                directory.join("fixture.zig").display()
+            )),
+    );
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn generic_zig_runtime_executes_the_full_model_on_native_and_standard_wasm() {
     let directory = directory("model");
     backend::emit_runtime(model(), &directory, backend::Profile::Standard32).unwrap();
@@ -324,13 +424,25 @@ fn pe32_and_pe64_compile_to_zig_and_execute_after_relocation_in_wasm() {
         {
             let output = directory.join(format!("pe{width}-{index}"));
             if width == 32 && index == 0 {
+                let hints = directory.join("hints.json");
+                fs::write(
+                    &hints,
+                    serde_json::to_vec(&serde_json::json!({
+                        "entries":[image.entry_rva+1],
+                        "regions":[[image.entry_rva,image.entry_rva+1],[u32::MAX]],
+                    }))
+                    .unwrap(),
+                )
+                .unwrap();
                 command(
                     Command::new(env!("CARGO_BIN_EXE_win32wasmify"))
                         .arg("emit-pe")
                         .arg(root().join("build/model/x86.ir"))
                         .arg(root().join("build/fixtures/image32.exe"))
                         .arg(&output)
-                        .arg(format!("0x{base:x}")),
+                        .arg(format!("0x{base:x}"))
+                        .arg("--hints")
+                        .arg(hints),
                 );
             } else {
                 backend::emit_pe(model(), &image, base, &output, backend::Profile::Standard32)
@@ -350,6 +462,19 @@ fn pe32_and_pe64_compile_to_zig_and_execute_after_relocation_in_wasm() {
                     .arg(wasm)
                     .arg("13"),
             );
+            if index == 0 {
+                command(
+                    Command::new("zig")
+                        .args(["build", "-Doptimize=ReleaseSafe", "-Dregions=false"])
+                        .current_dir(&output),
+                );
+                command(
+                    Command::new("node")
+                        .arg(root().join("tests/runtime/run-pe.mjs"))
+                        .arg(output.join("zig-out/bin/program.wasm"))
+                        .arg("13"),
+                );
+            }
         }
     }
     let imports =
@@ -363,6 +488,85 @@ fn pe32_and_pe64_compile_to_zig_and_execute_after_relocation_in_wasm() {
             backend::Profile::Standard32
         )
         .is_err()
+    );
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn suspended_pure_calls_retain_their_parent_return_instruction() {
+    use std::collections::BTreeMap;
+    use win32wasmify::model::{Location, RETURN, Type};
+    use win32wasmify::residual::Literal;
+    use win32wasmify::stage::{Entry, Frame, Local};
+    let program = Program::parse(
+        r#"
+register zstate : %i
+val zleaf : (%unit) -> %i
+fn zleaf(zu) {
+    zvalue : %i;
+    zvalue = 17;
+    return = @iadd(zvalue, 5);
+    end;
+}
+val zouter : (%unit) -> %i
+fn zouter(zu) {
+    zvalue : %i;
+    zvalue = zleaf(());
+    zstate = 25;
+    return = zstate;
+    end;
+}
+"#,
+    )
+    .unwrap();
+    let value = program.find("value").unwrap();
+    let unit = program.find("u").unwrap();
+    let local = |symbol, ty: Type, value| Local { symbol, ty, value };
+    let frame = |name: &str, pc, destination, value_: Literal| Frame {
+        function: program.find(name).unwrap(),
+        pc,
+        destination,
+        locals: vec![
+            local(RETURN, Type::Integer, Literal::Uninitialized(Type::Integer)),
+            local(unit, Type::Unit, Literal::Unit),
+            local(value, Type::Integer, value_),
+        ],
+    };
+    let entry = Entry {
+        address: 0,
+        model_steps: 2,
+        inputs: BTreeMap::new(),
+        fetches: vec![],
+        writes: BTreeMap::new(),
+        frames: vec![
+            frame("outer", 1, None, Literal::Uninitialized(Type::Integer)),
+            frame(
+                "leaf",
+                2,
+                Some(Location::Variable(value)),
+                Literal::Integer("17".into()),
+            ),
+        ],
+        dynamic_input: None,
+        operation: None,
+        events: vec![],
+    };
+    let directory = directory("nested");
+    backend::emit_runtime_with_entries(
+        &program,
+        &directory,
+        backend::Profile::Standard32,
+        BTreeMap::from([(0, entry)]),
+    )
+    .unwrap();
+    command(
+        Command::new("zig")
+            .args(["test", "--dep", "model"])
+            .arg(format!(
+                "-Mroot={}",
+                root().join("tests/runtime/nested.zig").display()
+            ))
+            .arg(format!("-Mmodel={}", directory.join("model.zig").display())),
     );
     fs::remove_dir_all(directory).unwrap();
 }

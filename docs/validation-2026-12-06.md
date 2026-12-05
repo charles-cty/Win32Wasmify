@@ -57,3 +57,51 @@ zig build-exe -target wasm64-freestanding -O ReleaseSafe -fno-entry -rdynamic \
 Temporary diagnostic sources and failed integration directories were removed.
 Build logs remain under the ignored `build/logs` directory. WANI source and all
 upstream submodule worktrees remain unchanged.
+
+## Instruction staging and control-flow follow-up
+
+The next implementation evaluates static instruction prefixes through the
+original Sail model, then resumes typed model frames at dynamic inputs. Generated
+Zig now provides tail-call entry functions and labelled-switch regions. Both
+retain generic dispatch. Optional RVA hints change discovery and grouping.
+
+The checks compare complete register state and stack bytes for partial register
+writes, arithmetic, conditional branches, and guest calls. Guard checks cover
+alias writes, changed decode mode, execute protection, and a shorter replacement
+instruction. A nested-call test checks remapped continuation PCs. Generated
+entry and region dispatch run one million transfers with unknown-target escapes.
+
+Windows staged PE32 workers returned 13 in 9.10/9.14 seconds. Staged PE32+
+workers returned 13 in 14.61/14.51 seconds. AOT compilation remained below
+0.5 seconds. The native profile retains the same WANI v5 contract.
+
+The final Windows rerun used PE32 tail-call entries and PE32+ labelled-switch
+regions. Both modules returned 13 twice. Worker times were 9.15/9.25 seconds
+and 14.62/14.60 seconds, respectively. The full suite passed 36 Rust integration
+tests; the CLI hint and nested-return checks were repeated after their final
+test changes.
+
+Additional issues resolved:
+
+- Zig reserves `resume`; the runtime interface is `resumeStage`.
+- The first snapshot serializer collected values without map keys. It now sorts
+  locals explicitly by symbol.
+- LLVM merged a mandatory tail-call cycle into a loop. The validation accepts
+  that equivalent bounded-stack form and still runs the million-transfer case.
+- An exhaustive scalar-type match placed its fallback too early after adding
+  pointer and named types. The fallback now follows all scalar cases.
+- A test was inserted into an embedded IR literal. It was moved to a separate
+  Rust test function.
+- An older Wasm artifact lacked a newly added validation export while a live
+  test driver had already changed. Verification was repeated with stable source
+  and matching artifacts.
+- The Windows test runner changed its caller's directory. It now restores both
+  PowerShell location and .NET current directory. The failing invocation was:
+
+  ```powershell
+  & '.\test-wani.ps1' -Runtime 'C:\Temp\Win32Wasmify\wani-v5\build\wani.exe' -SourceModule $module -TimeoutMs 60000
+  ```
+
+- Clippy rejected two redundant `unwrap` calls. Both sites use pattern matching.
+- Several patches used stale formatting context. Current files were read and
+  the patches were reapplied at the intended locations.

@@ -180,10 +180,33 @@ cargo run --locked -- emit-pe build/model/x86.ir IMAGE.exe build/generated
 zig build --build-file build/generated/build.zig -Doptimize=ReleaseSafe
 ```
 
-Use `emit-pe MODEL IMAGE DIRECTORY [PROFILE] [LOAD_BASE]`. The profile defaults
+Use `emit-pe MODEL IMAGE DIRECTORY [PROFILE] [LOAD_BASE] [--hints FILE]`. The profile defaults
 to `standard32`; `wani-native64` selects the WANI v5 memory64 contract. A load
 base can be decimal or hexadecimal. The output is
 `build/generated/zig-out/bin/program.wasm`.
+
+The generated project contains `stages.bin` for guarded model continuations,
+`stages.json` for their addresses and evaluation work, `blocks.zig` for tail-call
+entries, and `regions.zig` for labelled-switch groups. Build either control-flow
+representation:
+
+```sh
+zig build --build-file build/generated/build.zig -Dregions=true
+zig build --build-file build/generated/build.zig -Dregions=false
+```
+
+Hints use image-relative RVAs in decimal JSON integers. For example:
+
+```json
+{"entries": [4096, 4100], "regions": [[4096, 4100, 4112]]}
+```
+
+An RVA can suggest another decoding entry, including an overlapping instruction
+stream. Region membership selects generated grouping. The runtime still uses
+the canonical guest PC, byte and configuration guards, and generic fallback.
+Empty, oversized or ambiguous regions report a hint error. Repeated automatic
+discovery is bounded; supplied entries beyond that budget retain generic
+execution. Hints can improve the output without becoming a correctness input.
 
 The native profile compiles with the same `zig build` command. Run Windows
 checks from a Windows-local directory with PowerShell 7.4 or later. Copy

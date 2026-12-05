@@ -55,6 +55,17 @@ pub const Memory = struct {
         return null;
     }
 
+    pub fn matches(self: *const Memory, address: u64, expected: []const u8) bool {
+        for (expected, 0..) |byte, index| {
+            const current = std.math.add(u64, address, index) catch return false;
+            const entry = self.mapping(current) orelse return false;
+            if (!entry.permissions.execute) return false;
+            const source: *allowzero align(1) const volatile u8 = @ptrFromInt(current);
+            if (source.* != byte) return false;
+        }
+        return true;
+    }
+
     pub fn map(self: *Memory, address: u64, bytes: []const u8, permissions: Permissions) Error!void {
         if (@bitSizeOf(usize) != 64) @compileError("WANI native memory requires a 64-bit Wasm address type");
         if (bytes.len == 0) return error.InvalidModel;

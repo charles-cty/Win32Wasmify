@@ -6,5 +6,6 @@ const { exports } = await WebAssembly.instantiate(module);
 for (let iteration = 0; iteration < 2; iteration++) {
     assert.equal(exports.wani_main(), Number(process.argv[3]));
     assert.equal(exports.translation_failure(), 0);
+    assert.ok(exports.translation_staged() > 0n, "PE entry did not use instruction staging");
 }
 console.log(`PE-to-Zig-to-wasm32: returned ${process.argv[3]} twice`);

@@ -23,7 +23,10 @@ PE32+ fixtures compile to standalone Zig projects and run in the `standard32`
 Wasm profile, including positive and negative relocations. The `wani-native64`
 profile also runs both import-free PE widths on Windows through WANI v5 and its
 Wasmtime fork. Model constant evaluation removes repeated table construction.
-Instruction-byte specialization, Windows process startup, and API adapters
+Guarded instruction staging removes static decoder prefixes and resumes the
+model at dynamic inputs. Generated Zig supports mandatory tail-call entries and
+labelled-switch regions, with optional RVA hints and a generic escape.
+Direct dynamic semantic lowering, Windows process startup, and API adapters
 remain in development. See the
 [implementation status](docs/implementation.md).
 

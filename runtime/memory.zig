@@ -102,6 +102,17 @@ pub const Memory = struct {
         return null;
     }
 
+    /// A failed guard has no guest-visible fault or committed memory effect.
+    pub fn matches(self: *const Memory, address: u64, expected: []const u8) bool {
+        for (expected, 0..) |byte, index| {
+            const current = std.math.add(u64, address, index) catch return false;
+            const entry = self.mapping(current) orelse return false;
+            if (!entry.permissions.execute) return false;
+            if (self.backings.items[entry.backing].bytes[entry.offset + @as(usize, @intCast(current - entry.start))] != byte) return false;
+        }
+        return true;
+    }
+
     fn access(self: *Memory, address: u64, kind: Access, completed: usize) Error!Mapping {
         const current = std.math.add(u64, address, completed) catch {
             self.fault = .{ .address = address, .access = kind, .completed = completed };

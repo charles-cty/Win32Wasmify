@@ -7,6 +7,9 @@ use num_bigint::BigInt;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
+    Void,
+    Named(Vec<String>),
+    Pointer(Box<Type>),
     Bool,
     Unsigned(u32),
     Signed(u32),
@@ -33,6 +36,7 @@ pub enum Binary {
 
 #[derive(Clone, Debug)]
 pub enum Expression {
+    Tuple(Vec<Expression>),
     Identifier(String),
     String(String),
     Integer(BigInt),
@@ -68,12 +72,36 @@ pub enum Statement {
     },
     Discard(Expression),
     Return(Expression),
+    ReturnVoid,
+    Evaluate(Expression),
+    If {
+        condition: Expression,
+        body: Vec<Statement>,
+    },
+    Switch {
+        value: Expression,
+        arms: Vec<(Option<Expression>, Vec<Statement>)>,
+    },
+    LabelledSwitch {
+        label: String,
+        value: Expression,
+        arms: Vec<(Option<Expression>, Vec<Statement>)>,
+    },
+    Continue {
+        label: String,
+        value: Expression,
+    },
+    TailCall {
+        function: String,
+        arguments: Vec<Expression>,
+    },
 }
 
 #[derive(Clone, Debug)]
 pub struct Function {
     pub name: String,
     pub exported: bool,
+    pub c_calling_convention: bool,
     pub parameters: Vec<(String, Type)>,
     pub result: Type,
     pub body: Vec<Statement>,
@@ -120,34 +148,103 @@ impl fmt::Display for Module {
                 type_(f, ty)?;
             }
             f.write_str(") ")?;
+            if function.c_calling_convention {
+                f.write_str("callconv(.c) ")?;
+            }
             type_(f, &function.result)?;
             f.write_str(" {\n")?;
-            for statement in &function.body {
-                f.write_str("    ")?;
-                match statement {
-                    Statement::Constant { name, ty, value } => {
-                        f.write_str("const ")?;
-                        identifier(f, name)?;
-                        f.write_str(": ")?;
-                        type_(f, ty)?;
-                        f.write_str(" = ")?;
-                        expression(f, value)?;
-                    }
-                    Statement::Discard(value) => {
-                        f.write_str("_ = ")?;
-                        expression(f, value)?;
-                    }
-                    Statement::Return(value) => {
-                        f.write_str("return ")?;
-                        expression(f, value)?;
-                    }
-                }
-                f.write_str(";\n")?;
-            }
+            statements(f, &function.body, 1)?;
             f.write_str("}\n\n")?;
         }
         Ok(())
     }
+}
+
+fn statements(f: &mut fmt::Formatter<'_>, body: &[Statement], level: usize) -> fmt::Result {
+    for statement in body {
+        for _ in 0..level {
+            f.write_str("    ")?;
+        }
+        match statement {
+            Statement::Constant { name, ty, value } => {
+                f.write_str("const ")?;
+                identifier(f, name)?;
+                f.write_str(": ")?;
+                type_(f, ty)?;
+                f.write_str(" = ")?;
+                expression(f, value)?;
+            }
+            Statement::Discard(value) => {
+                f.write_str("_ = ")?;
+                expression(f, value)?;
+            }
+            Statement::Return(value) => {
+                f.write_str("return ")?;
+                expression(f, value)?;
+            }
+            Statement::ReturnVoid => f.write_str("return")?,
+            Statement::Evaluate(value) => expression(f, value)?,
+            Statement::If { condition, body } => {
+                f.write_str("if (")?;
+                expression(f, condition)?;
+                f.write_str(") {\n")?;
+                statements(f, body, level + 1)?;
+                for _ in 0..level {
+                    f.write_str("    ")?;
+                }
+                f.write_str("}\n")?;
+                continue;
+            }
+            Statement::Switch { value, arms } | Statement::LabelledSwitch { value, arms, .. } => {
+                if let Statement::LabelledSwitch { label, .. } = statement {
+                    identifier(f, label)?;
+                    f.write_str(": ")?;
+                }
+                f.write_str("switch (")?;
+                expression(f, value)?;
+                f.write_str(") {\n")?;
+                for (key, body) in arms {
+                    for _ in 0..level + 1 {
+                        f.write_str("    ")?;
+                    }
+                    if let Some(key) = key {
+                        expression(f, key)?;
+                    } else {
+                        f.write_str("else")?;
+                    }
+                    f.write_str(" => {\n")?;
+                    statements(f, body, level + 2)?;
+                    for _ in 0..level + 1 {
+                        f.write_str("    ")?;
+                    }
+                    f.write_str("},\n")?;
+                }
+                for _ in 0..level {
+                    f.write_str("    ")?;
+                }
+                f.write_str("}\n")?;
+                continue;
+            }
+            Statement::Continue { label, value } => {
+                f.write_str("continue :")?;
+                identifier(f, label)?;
+                f.write_char(' ')?;
+                expression(f, value)?;
+            }
+            Statement::TailCall {
+                function,
+                arguments,
+            } => {
+                f.write_str("return @call(.always_tail, ")?;
+                identifier(f, function)?;
+                f.write_str(", ")?;
+                expression(f, &Expression::Tuple(arguments.clone()))?;
+                f.write_char(')')?;
+            }
+        }
+        f.write_str(";\n")?;
+    }
+    Ok(())
 }
 
 fn identifier(f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
@@ -165,6 +262,20 @@ fn identifier(f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
 
 fn type_(f: &mut fmt::Formatter<'_>, ty: &Type) -> fmt::Result {
     match ty {
+        Type::Void => f.write_str("void"),
+        Type::Named(path) => {
+            for (index, part) in path.iter().enumerate() {
+                if index != 0 {
+                    f.write_char('.')?;
+                }
+                identifier(f, part)?;
+            }
+            Ok(())
+        }
+        Type::Pointer(child) => {
+            f.write_char('*')?;
+            type_(f, child)
+        }
         Type::Bool => f.write_str("bool"),
         Type::Unsigned(width) => write!(f, "u{width}"),
         Type::Signed(width) => write!(f, "i{width}"),
@@ -173,6 +284,16 @@ fn type_(f: &mut fmt::Formatter<'_>, ty: &Type) -> fmt::Result {
 
 fn expression(f: &mut fmt::Formatter<'_>, value: &Expression) -> fmt::Result {
     match value {
+        Expression::Tuple(values) => {
+            f.write_str(".{")?;
+            for (index, value) in values.iter().enumerate() {
+                if index != 0 {
+                    f.write_str(", ")?;
+                }
+                expression(f, value)?;
+            }
+            f.write_char('}')
+        }
         Expression::Identifier(name) => identifier(f, name),
         Expression::String(string) => {
             f.write_char('"')?;

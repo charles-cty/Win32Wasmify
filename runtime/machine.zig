@@ -102,6 +102,82 @@ pub const Machine = struct {
         return self.finish(result);
     }
 
+    /// Resume only after all static inputs match. Mismatches leave architectural
+    /// state intact and select full model execution at the original guest PC.
+    pub fn resumeStage(self: *Machine, entry: Node) Error!bool {
+        const inputs = try object(entry, "inputs");
+        var iterator = inputs.object.iterator();
+        while (iterator.next()) |input| {
+            const symbol = std.fmt.parseInt(u32, input.key_ptr.*, 10) catch return error.InvalidModel;
+            const expected = try values.literal(self.work.allocator(), input.value_ptr.*);
+            if (!values.equal(try self.global(symbol), expected)) return false;
+        }
+        const fetches = try items(try object(entry, "fetches"));
+        for (0..fetches.len) |index| {
+            const fetch = try fetches.at(index);
+            const address = try values.address(try object(fetch, "address"));
+            const bytes = try items(try object(fetch, "bytes"));
+            const expected = try self.work.allocator().alloc(u8, bytes.len);
+            for (expected, 0..) |*byte, offset| byte.* = @intCast(try natural(try bytes.at(offset)));
+            if (!self.memory.matches(address, expected)) return false;
+        }
+        self.restore(entry) catch |failure| {
+            _ = try self.finish(.unit);
+            return failure;
+        };
+        return true;
+    }
+
+    fn restore(self: *Machine, entry: Node) Error!void {
+        self.last_message = "";
+        self.frames.clearRetainingCapacity();
+        const events = try items(try object(entry, "events"));
+        for (0..events.len) |index| try self.log(try values.text(try events.at(index)));
+        const frames = try items(try object(entry, "frames"));
+        if (frames.len > self.limits.frames) return error.Limit;
+        for (0..frames.len) |index| {
+            const source = try frames.at(index);
+            const function = try natural(try object(source, "function"));
+            const definition = try self.program.get("functions", function);
+            const destination = try object(source, "destination");
+            var frame_: Frame = .{
+                .function = function,
+                .body = try items(try object(definition, "body")),
+                .result = try object(definition, "result"),
+                .pc = try natural(try object(source, "pc")),
+                .destination = if (destination == .null) null else destination,
+            };
+            const locals = try items(try object(source, "locals"));
+            for (0..locals.len) |offset| {
+                const local = try locals.at(offset);
+                const ty = try object(local, "ty");
+                try frame_.locals.append(self.work.allocator(), .{
+                    .symbol = try natural(try object(local, "symbol")),
+                    .ty = ty,
+                    .value = try self.program.coerce(self.work.allocator(), try values.literal(self.work.allocator(), try object(local, "value")), ty),
+                });
+            }
+            try self.frames.append(self.allocator, frame_);
+        }
+        const writes = try object(entry, "writes");
+        var iterator = writes.object.iterator();
+        while (iterator.next()) |write_| {
+            const symbol = std.fmt.parseInt(u32, write_.key_ptr.*, 10) catch return error.InvalidModel;
+            const ty = try self.program.auxiliary("global_types", symbol);
+            const value = try self.program.coerce(self.work.allocator(), try values.literal(self.work.allocator(), write_.value_ptr.*), ty);
+            var found = false;
+            for (self.globals.items) |*global_| if (global_.symbol == symbol) {
+                global_.value = value;
+                found = true;
+                break;
+            };
+            if (!found) return error.InvalidModel;
+        }
+        const result = if (frames.len == 0) Value.unit else try self.runFrames();
+        try self.checkException();
+        _ = try self.finish(result);
+    }
+
     fn invoke(self: *Machine, function: u32, arguments: []const Value) Error!Value {
         const definition = self.program.get("functions", function) catch {
             const signature = try self.program.get("signatures", function);
@@ -204,6 +280,10 @@ pub const Machine = struct {
 
     fn run(self: *Machine, root: Frame) Error!Value {
         try self.frames.append(self.allocator, root);
+        return self.runFrames();
+    }
+
+    fn runFrames(self: *Machine) Error!Value {
         const start = self.instructions_executed;
         while (self.frames.items.len != 0) {
             if (self.instructions_executed - start >= self.limits.instructions) return error.Limit;

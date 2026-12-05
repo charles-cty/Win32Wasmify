@@ -39,3 +39,11 @@ The integration tests check both signed i64 extremes, unsigned u64 maximum,
 Unicode and escapes, lexical key order, repeated children, invalid indices,
 truncated headers, and unsupported versions. The runtime owns the embedded
 archive for the lifetime of all borrowed nodes.
+
+`stages.bin` uses the same binary container with its own schema, currently 1.
+Its entries are keyed by decimal guest addresses. Each entry holds configuration
+guards, instruction fetches, constant global writes, buffered log events, and
+model frames with typed locals. Frame PCs are remapped to the optimized model
+archive. Active frame instructions are preserved during constant evaluation so
+a child call returns through the correct parent operation. The generated project
+ships the model and staging archives as one build output.
