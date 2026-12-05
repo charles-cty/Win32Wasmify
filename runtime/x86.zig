@@ -41,7 +41,7 @@ pub const X86 = struct {
         _ = try self.machine.call("__SetConfig", &.{ .{ .string = name }, .{ .integer = try v.scalar(arena.allocator(), value) } });
     }
 
-    pub fn pc(self: X86) v.Error!u64 {
+    pub fn pc(self: *const X86) v.Error!u64 {
         return (try (try self.machine.register("rip")).bv()).data.toInt(u64) catch error.InvalidModel;
     }
 

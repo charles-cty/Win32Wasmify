@@ -50,7 +50,7 @@ pub const Memory = struct {
         self.mappings.deinit(self.allocator);
     }
 
-    pub fn mapping(self: Memory, address: u64) ?Mapping {
+    pub fn mapping(self: *const Memory, address: u64) ?Mapping {
         for (self.mappings.items) |entry| if (entry.start <= address and address < entry.end) return entry;
         return null;
     }

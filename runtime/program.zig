@@ -16,31 +16,31 @@ pub const Program = struct {
     pub fn init(allocator: Allocator, data: []const u8) !Program {
         _ = allocator;
         const archive = try @import("data.zig").root(data);
-        if (try natural(try object(archive, "schema")) != 1) return error.InvalidModel;
+        if (try natural(try object(archive, "schema")) != 2) return error.InvalidModel;
         return .{ .archive = archive, .model = try object(archive, "program") };
     }
 
-    pub fn get(self: Program, table: []const u8, symbol: u32) Error!Node {
+    pub fn get(self: *const Program, table: []const u8, symbol: u32) Error!Node {
         return values.indexed(try object(self.model, table), symbol);
     }
 
-    pub fn auxiliary(self: Program, table: []const u8, symbol: u32) Error!Node {
+    pub fn auxiliary(self: *const Program, table: []const u8, symbol: u32) Error!Node {
         return values.indexed(try object(self.archive, table), symbol);
     }
 
-    pub fn name(self: Program, symbol: u32) Error![]const u8 {
+    pub fn name(self: *const Program, symbol: u32) Error![]const u8 {
         const names = try items(try object(self.archive, "decoded_names"));
         if (symbol >= names.len) return error.InvalidModel;
         return values.text(try names.at(symbol));
     }
 
-    pub fn find(self: Program, wanted: []const u8) Error!u32 {
+    pub fn find(self: *const Program, wanted: []const u8) Error!u32 {
         const names = try items(try object(self.archive, "decoded_names"));
         for (0..names.len) |index| if (std.mem.eql(u8, try values.text(try names.at(index)), wanted)) return @intCast(index);
         return error.Capability;
     }
 
-    pub fn zero(self: Program, allocator: Allocator, ty: Node) Error!Value {
+    pub fn zero(self: *const Program, allocator: Allocator, ty: Node) Error!Value {
         const tag = try tagged(ty);
         const Kind = enum { Integer, MachineInteger, Bits, DynamicBits, Unit, Bool, String, Struct, Union, Enum, Vector, FixedVector, List };
         const kind = std.meta.stringToEnum(Kind, tag.name) orelse return error.Capability;
@@ -89,7 +89,7 @@ pub const Program = struct {
         };
     }
 
-    pub fn coerce(self: Program, allocator: Allocator, value: Value, ty: Node) Error!Value {
+    pub fn coerce(self: *const Program, allocator: Allocator, value: Value, ty: Node) Error!Value {
         if (try self.accepts(&value, ty)) return value;
         const tag = try tagged(ty);
         const Kind = enum { Struct, Vector, FixedVector, List };
@@ -131,7 +131,7 @@ pub const Program = struct {
 
     // Most coercions only check a type. Keep immutable aggregates in their
     // existing storage; allocate only when tuple field identities must change.
-    fn accepts(self: Program, value: *const Value, ty: Node) Error!bool {
+    fn accepts(self: *const Program, value: *const Value, ty: Node) Error!bool {
         if (value.* == .uninitialized) {
             if (!sameType(value.uninitialized, ty)) return error.InvalidModel;
             return true;
@@ -177,7 +177,7 @@ pub const Program = struct {
         return true;
     }
 
-    pub fn fieldType(self: Program, record: u32, field: u32) Error!Node {
+    pub fn fieldType(self: *const Program, record: u32, field: u32) Error!Node {
         const fields = try items(try self.get("structs", record));
         for (0..fields.len) |index| {
             const pair = try items(try fields.at(index));

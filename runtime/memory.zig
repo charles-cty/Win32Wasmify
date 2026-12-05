@@ -30,7 +30,7 @@ pub const Memory = struct {
         self.mappings.deinit(self.allocator);
     }
 
-    fn extent(self: Memory, address: u64, length: usize) Error!u64 {
+    fn extent(self: *const Memory, address: u64, length: usize) Error!u64 {
         if (length == 0) return error.InvalidModel;
         const end = std.math.add(u64, address, length) catch return error.InvalidModel;
         for (self.mappings.items) |entry| {
@@ -95,7 +95,7 @@ pub const Memory = struct {
         self.mappings = updated;
     }
 
-    pub fn mapping(self: Memory, address: u64) ?Mapping {
+    pub fn mapping(self: *const Memory, address: u64) ?Mapping {
         for (self.mappings.items) |candidate| {
             if (candidate.start <= address and address < candidate.end) return candidate;
         }

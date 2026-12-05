@@ -236,6 +236,47 @@ impl<'a> Machine<'a> {
         Ok(result)
     }
 
+    pub(crate) fn evaluate_expression(
+        &self,
+        expression: &Expression,
+        bindings: &HashMap<Symbol, Value>,
+    ) -> Result<Value, FailureKind> {
+        let frame = Frame {
+            name: None,
+            body: &[],
+            result: Type::Unit,
+            variables: bindings.clone(),
+            types: HashMap::new(),
+            global_bindings: HashSet::new(),
+            pc: 0,
+            destination: None,
+        };
+        self.expression(&frame, expression)
+    }
+
+    pub(crate) fn evaluate_call(
+        &mut self,
+        function: Symbol,
+        arguments: Vec<Value>,
+        result_type: &Type,
+    ) -> Result<Value, Failure> {
+        let result = if self.program.functions.contains_key(&function) {
+            self.call(&self.program.decoded_name(function), arguments)?
+        } else {
+            self.external(function, arguments, result_type)
+                .map_err(|kind| Failure {
+                    kind,
+                    trace: vec![],
+                })?
+        };
+        result
+            .coerce(result_type, self.program)
+            .map_err(|error| Failure {
+                kind: error.into(),
+                trace: vec![],
+            })
+    }
+
     fn frame(
         &self,
         symbol: Symbol,

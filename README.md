@@ -20,9 +20,11 @@ Sail functions as structured Zig syntax. Generated addition, subtraction, and
 static-count shifts run as freestanding wasm32 and compile for wasm64.
 The generic Zig runtime also executes the model's decoder. Import-free PE32 and
 PE32+ fixtures compile to standalone Zig projects and run in the `standard32`
-Wasm profile, including positive and negative relocations. Instruction-byte
-specialization, Windows process startup, and WANI native64 execution remain in
-development. See the
+Wasm profile, including positive and negative relocations. The `wani-native64`
+profile also runs both import-free PE widths on Windows through WANI v5 and its
+Wasmtime fork. Model constant evaluation removes repeated table construction.
+Instruction-byte specialization, Windows process startup, and API adapters
+remain in development. See the
 [implementation status](docs/implementation.md).
 
 - [Design proposal](docs/design.md)
@@ -81,6 +83,19 @@ runtime, relocated image bytes, image metadata, and `build.zig`. The build uses
 Zig directly and needs no host translator at runtime. `emit-runtime MODEL.ir DIR`
 exports the generic semantic runtime without a PE entry. The pure specializer
 and generic runtime still need a common instruction specialization backend.
+
+Select WANI native addresses with the same toolchain:
+
+```sh
+cargo run --locked -- emit-pe build/model/x86.ir build/fixtures/image64.exe \
+    build/native wani-native64
+zig build --build-file build/native/build.zig -Doptimize=ReleaseSafe
+```
+
+Run the resulting module with WANI on Windows. The generated project uses the
+WANI v5 imports and the wasm64 target. PE32 defaults to a relocated 1 GiB image
+base so its guest pointers stay below 4 GiB and outside the runtime's linear
+window. The runtime keeps guest width separate from output pointer width.
 
 ## Requirements
 

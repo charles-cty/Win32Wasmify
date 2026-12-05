@@ -57,7 +57,7 @@ fn binary_archive_retains_values_without_a_runtime_object_graph() {
         "unicode": "Å⚙\n\"\\",
         "object": {"z": 26, "a": 1, "2": 2, "10": 10},
         "repeat_a": repeated, "repeat_b": repeated,
-        "schema": 1, "global_types": {},
+        "schema": 2, "global_types": {},
         "program": {
             "initializers": [],
             "structs": {
@@ -94,6 +94,106 @@ fn binary_archive_retains_values_without_a_runtime_object_graph() {
                 "-Mfixture={}",
                 directory.join("fixture.zig").display()
             )),
+    );
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn residual_model_preserves_branches_failures_and_state_effects() {
+    use win32wasmify::execute::Machine;
+    use win32wasmify::value::Value;
+    let program = Program::parse(
+        r#"
+val zcoerce = "%i->%i64" : (%i) -> %i64
+val zadd = "add_int" : (%i, %i) -> %i
+val zmultiply = "mult_int" : (%i, %i) -> %i
+register zstate : %i
+val zchoose : (%bool) -> %i
+fn zchoose(zcondition) {
+    zvalue : %i;
+    jump zcondition goto 4;
+    zvalue = 41;
+    goto 5;
+    zvalue = 17;
+    zresult : %i;
+    zresult = zadd(zvalue, 5);
+    return = zresult;
+    end;
+}
+val zwrite : (%unit) -> %i
+fn zwrite(zu) {
+    zvalue : %i;
+    zvalue = zadd(17, 5);
+    zstate = zvalue;
+    return = zstate;
+    end;
+}
+val zbad : (%unit) -> %i64
+fn zbad(zu) {
+    zwide : %i;
+    zwide = zadd(9223372036854775807, 1);
+    zunused : %i64;
+    zunused = zcoerce(zwide);
+    return = 7;
+    end;
+}
+val zloop : (%i) -> %i
+fn zloop(zcount) {
+    zcount = zadd(zcount, -1);
+    jump @eq(zcount, 0) goto 3;
+    goto 0;
+    return = zcount;
+    end;
+}
+val zwide : (%unit) -> %i
+fn zwide(zu) {
+    zvalue : %i;
+    zvalue = zmultiply(9223372036854775807, 9223372036854775807);
+    return = zmultiply(zvalue, zvalue);
+    end;
+}
+val zspin : (%unit) -> %unit
+fn zspin(zu) {
+    goto 0;
+}
+val zbudget : (%unit) -> %i
+fn zbudget(zu) {
+    zignored : %unit;
+    zignored = zspin(());
+    return = 3;
+    end;
+}
+"#,
+    )
+    .unwrap();
+    let mut reference = Machine::new(&program).unwrap();
+    for (input, output) in [(false, 46), (true, 22)] {
+        assert_eq!(
+            reference.call("choose", vec![Value::Bool(input)]).unwrap(),
+            Value::Integer(output.into())
+        );
+    }
+    assert_eq!(
+        reference.call("write", vec![Value::Unit]).unwrap(),
+        Value::Integer(22.into())
+    );
+    assert!(reference.call("bad", vec![Value::Unit]).is_err());
+    assert_eq!(
+        reference
+            .call("loop", vec![Value::Integer(3.into())])
+            .unwrap(),
+        Value::Integer(0.into())
+    );
+    let directory = directory("residual");
+    backend::emit_runtime(&program, &directory, backend::Profile::Standard32).unwrap();
+    command(
+        Command::new("zig")
+            .args(["test", "--dep", "model"])
+            .arg(format!(
+                "-Mroot={}",
+                root().join("tests/runtime/residual.zig").display()
+            ))
+            .arg(format!("-Mmodel={}", directory.join("model.zig").display())),
     );
     fs::remove_dir_all(directory).unwrap();
 }

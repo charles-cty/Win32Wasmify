@@ -307,3 +307,38 @@ the WANI runtime acceptance tests in the design.
 - Cargo reported a yanked `crossbeam-channel` version in Isla's upstream lockfile
   and Rust lint warnings. The pinned build and selected SMT tests passed with
   that lockfile. Dependency updates remain a separate reviewable change.
+
+## Windows native-address execution
+
+The 2026-12-06 validation used WANI commit
+`fe57262` and Wasmtime-WANI commit
+`a2af2eb44f623a8eee04b2b398e433475a4e18fe`. WANI uses the `wani_v5`
+namespace. Sources were copied as committed snapshots into a separate
+Windows-local workspace. The runtime-only Release build used MSVC 2022 and the
+existing Rust 1.97.1 toolchain. The WSL source checkouts stayed unchanged.
+
+| Check | Observation |
+| --- | --- |
+| Own memory32 and memory64 modules | Both returned 13 on two Windows runs |
+| Zig wasm64 allocator | Allocation and access succeeded |
+| WANI native allocation at 5 GiB | Volatile store/load and release succeeded |
+| Full model initialization | Binary archive initialized within the quota |
+| Import-free PE32 | Relocated to 1 GiB; returned 13 on two runs |
+| Import-free PE32+ | Preferred 5 GiB base; returned 13 on two runs |
+| Model calls and branches | Original host and residual Zig results agreed |
+
+The first generic PE64 implementation exceeded a 120-second session deadline.
+Borrowed archive views and aggregate coercions reduced copying. Model constant
+execution then removed repeated Sail prefix-table construction, allowing both
+PE widths to finish under the tested 60-second per-run deadline. A recorded
+PE64 pair spent 339/395 ms in AOT compilation and 56.0/56.2 seconds in workers.
+Changing readonly machine, model and frame access to borrowed pointers reduced
+the measured worker time to about 23 seconds per run. These measurements
+establish baseline execution, with performance work still
+open. They cover synthetic import-free entry state, not Windows process startup
+or API adaptation.
+
+Node 22 rejected Zig's table64 encoding even with memory64 enabled. A separate
+standard memory64 check used upstream Wasmtime and completed one decoder step.
+The Windows acceptance checks used WANI's fork, because standard memory64 has a
+different address-space contract.

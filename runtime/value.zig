@@ -99,6 +99,42 @@ pub fn tagged(value: Node) Error!Tagged {
     return .{ .name = entry.key_ptr.*, .payload = entry.value_ptr.* };
 }
 
+/// Decode a value that the translator evaluated through the original model.
+pub fn literal(allocator: Allocator, node: Node) Error!Value {
+    const tag = try tagged(node);
+    const Kind = enum { Uninitialized, Unit, Bool, Integer, Bits, String, Enum, Struct, Union, Vector, List, Reference };
+    return switch (std.meta.stringToEnum(Kind, tag.name) orelse return error.InvalidModel) {
+        .Uninitialized => .{ .uninitialized = tag.payload },
+        .Unit => .unit,
+        .Bool => if (tag.payload == .bool) .{ .boolean = tag.payload.bool } else error.InvalidModel,
+        .Integer => .{ .integer = try decimal(allocator, try text(tag.payload)) },
+        .Bits => try bitvector(allocator, try natural(try object(tag.payload, "width")), try decimal(allocator, try text(try object(tag.payload, "value")))),
+        .String => .{ .string = try text(tag.payload) },
+        .Enum => .{ .enumeration = .{ .ty = try natural(try object(tag.payload, "ty")), .member = try natural(try object(tag.payload, "member")) } },
+        .Struct => blk: {
+            const sources = try items(try object(tag.payload, "fields"));
+            const fields = try allocator.alloc(Field, sources.len);
+            for (fields, 0..) |*field, index| {
+                const pair = try items(try sources.at(index));
+                field.* = .{ .symbol = try natural(try pair.at(0)), .value = try literal(allocator, try pair.at(1)) };
+            }
+            break :blk .{ .record = .{ .ty = try natural(try object(tag.payload, "ty")), .fields = fields } };
+        },
+        .Union => blk: {
+            const payload = try allocator.create(Value);
+            payload.* = try literal(allocator, try object(tag.payload, "payload"));
+            break :blk .{ .variant = .{ .ty = try natural(try object(tag.payload, "ty")), .constructor = try natural(try object(tag.payload, "constructor")), .payload = payload } };
+        },
+        .Vector, .List => |kind| blk: {
+            const sources = try items(tag.payload);
+            const entries = try allocator.alloc(Value, sources.len);
+            for (entries, 0..) |*entry, index| entry.* = try literal(allocator, try sources.at(index));
+            break :blk if (kind == .Vector) .{ .vector = entries } else .{ .list = entries };
+        },
+        .Reference => .{ .reference = try natural(tag.payload) },
+    };
+}
+
 pub fn scalar(allocator: Allocator, number: anytype) Error!Integer {
     const managed = try Managed.initSet(allocator, number);
     return managed.toConst();

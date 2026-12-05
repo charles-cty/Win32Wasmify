@@ -27,14 +27,17 @@ Set-Location -LiteralPath $runDirectory
 [Environment]::CurrentDirectory = $runDirectory
 try {
     for ($iteration = 0; $iteration -lt 2; $iteration++) {
+        $metricsPath = Join-Path $runDirectory "metrics-$iteration.json"
         $PSNativeCommandUseErrorActionPreference = $false
-        & $Runtime run $module $inputDirectory $outputDirectory --memory-mib $MemoryMiB --gas 50000000000 --timeout-ms $TimeoutMs --cache off
+        & $Runtime run $module $inputDirectory $outputDirectory --memory-mib $MemoryMiB --gas 50000000000 --timeout-ms $TimeoutMs --cache off --metrics $metricsPath
         $actualExit = [long]$LASTEXITCODE
         $PSNativeCommandUseErrorActionPreference = $true
         if ($actualExit -lt 0) { $actualExit += 4294967296 }
         if ($actualExit -ne $ExpectedExitCode) {
             throw "WANI returned $actualExit; expected $ExpectedExitCode."
         }
+        $metrics = Get-Content -LiteralPath $metricsPath -Raw | ConvertFrom-Json
+        "Run $iteration`: address_bits=$($metrics.address_bits) compile_ms=$($metrics.compile_ms) worker_ms=$($metrics.worker_ms)"
     }
     "WANI integration: two runs returned $ExpectedExitCode."
 } finally {

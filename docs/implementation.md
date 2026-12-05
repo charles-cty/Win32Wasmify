@@ -190,9 +190,17 @@ base. PE32+ retains its preferred base. Native aliases still require section
 views and currently report a capability error.
 
 A Windows-local WANI v5 build runs basic memory64, Zig allocator, high native
-address mapping, and single Sail decoder-step checks. Full generated PE entry
-execution still exceeds the tested 120-second deadline. Native execution
-performance and complete entry acceptance remain open.
+address mapping, and single Sail decoder-step checks. With model constant
+evaluation, generated import-free PE32 and PE32+ fixtures each return 13 on two
+separate Windows runs. Each run uses the native64 profile and a 256 MiB quota.
+The PE32 image is relocated to 1 GiB and the PE32+ image uses its preferred
+5 GiB base. The recorded PE32 pair took about 106 seconds with AOT caching
+disabled. Full process startup, API imports, relocation coverage under WANI,
+and performance acceptance remain open.
+
+The runtime passes readonly machine, model and frame state through pointers.
+This avoids copies of large interpreter objects. The recorded PE64 worker time
+fell from about 56 seconds to about 23 seconds per run after this change.
 
 Integration tests execute the Zig runtime natively and in standard wasm32. They
 cover wide integers, model resource limits, aliases and partial writes,
@@ -203,7 +211,8 @@ each built Wasm module returns the expected result on two invocations and has
 no imports.
 
 The generic module still contains the model interpreter. Its current binary
-archive is about 9.2 MiB. Before binary encoding, JSON parsing used about 272 MiB
+archive is about 8.8 MiB after constant evaluation. Before binary encoding,
+JSON parsing used about 272 MiB
 of wasm32 memory at startup. The binary format reduced measured startup memory
 to about 10.6 MiB. Execution scratch storage grows after initialization, so this
 startup measurement is not an execution peak. Immutable aggregate coercions
@@ -211,3 +220,26 @@ reuse existing storage unless a tuple field conversion is required.
 The pure specialized functions remain a separate generation path;
 connecting static instruction specialization, guarded entries, and generic
 execution is the next compiler stage.
+
+## Constant evaluation of the model
+
+The archive backend evaluates known expressions and state-independent calls
+within explicit model basic blocks. It uses the concrete host evaluator and
+retains the original operation when evaluation fails or exceeds its budget.
+It rejects state references, undefined choices, events, state and memory effects,
+and unresolved operations. Values are forgotten at each block entry. Typed
+constants retain unbounded integers, bitvector widths, vectors, records, and
+tagged unions. The execution schema is version 2.
+
+A backward liveness pass removes constant assignments whose local results are
+unused and then removes unused declarations. Remaining branch targets are
+remapped to retained instructions. Effectful and failed calls remain in the
+archive even when their return values are unused. Functions that take state
+references keep their original model instructions.
+
+The pinned export currently folds 12,884 calls and removes 8,599 instructions.
+Its Sail prefix and ModR/M tables become constants instead of being rebuilt on
+each guest instruction. `optimization.json` records per-function work. Tests
+compare branch alternatives, loops, state writes, and an unused overflowing
+conversion against original host evaluation. Full generic Zig and relocated
+PE tests exercise the optimized archive.

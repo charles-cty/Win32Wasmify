@@ -31,7 +31,8 @@ keys use string IDs and follow the same order, permitting binary search.
 
 Children precede their parents. The reader rejects forward child offsets,
 unsupported tags, invalid bounds, and unsupported versions. The root object
-has an independent execution schema version. Sail mathematical integer
+has an independent execution schema version, currently 2. The schema includes
+constant model values produced during translation. Sail mathematical integer
 literals use decimal strings within that schema and retain unbounded values.
 
 The integration tests check both signed i64 extremes, unsigned u64 maximum,

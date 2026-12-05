@@ -144,12 +144,12 @@ pub const Machine = struct {
         return retained;
     }
 
-    pub fn global(self: Machine, symbol: u32) Error!Value {
+    pub fn global(self: *const Machine, symbol: u32) Error!Value {
         for (self.globals.items) |entry| if (entry.symbol == symbol) return entry.value;
         return error.InvalidModel;
     }
 
-    pub fn register(self: Machine, name: []const u8) Error!Value {
+    pub fn register(self: *const Machine, name: []const u8) Error!Value {
         return self.global(try self.program.find(name));
     }
 
@@ -163,13 +163,13 @@ pub const Machine = struct {
         return error.InvalidModel;
     }
 
-    pub fn width(self: Machine, value: Value) Error!u32 {
+    pub fn width(self: *const Machine, value: Value) Error!u32 {
         const result = (try value.int()).toInt(u32) catch return error.InvalidModel;
         if (result > self.limits.bit_width) return error.Limit;
         return result;
     }
 
-    pub fn length(self: Machine, value: Value) Error!usize {
+    pub fn length(self: *const Machine, value: Value) Error!usize {
         const result = (try value.int()).toInt(usize) catch return error.InvalidModel;
         if (result > self.limits.vector_length) return error.Limit;
         return result;
@@ -213,14 +213,14 @@ pub const Machine = struct {
             self.last_pc = current.pc;
             if (current.pc >= current.body.len) return error.InvalidModel;
             const instruction = try tagged(try object(try current.body.at(current.pc), "kind"));
-            const Kind = enum { Declare, Initialize, Copy, Branch, Jump, Monomorphize, Call, Return, Arbitrary, Exit };
+            const Kind = enum { Declare, Initialize, Copy, Constant, Branch, Jump, Monomorphize, Call, Return, Arbitrary, Exit };
             switch (std.meta.stringToEnum(Kind, instruction.name) orelse return error.InvalidModel) {
                 .Declare, .Initialize => |kind| {
                     const operands = try items(instruction.payload);
                     const symbol = try natural(try operands.at(0));
                     const ty = try operands.at(1);
                     const value: Value = if (kind == .Initialize) try self.expression(current, try operands.at(2)) else .{ .uninitialized = ty };
-                    if (!try isGlobalBinding(current.*, symbol)) {
+                    if (!try isGlobalBinding(current, symbol)) {
                         var replaced = false;
                         for (current.locals.items) |*local| {
                             if (local.symbol == symbol) {
@@ -240,6 +240,11 @@ pub const Machine = struct {
                     try self.assign(current, (try pair.at(0)), try self.expression(current, (try pair.at(1))));
                     current.pc += 1;
                 },
+                .Constant => {
+                    const pair = try items(instruction.payload);
+                    try self.assign(current, try pair.at(0), try values.literal(self.work.allocator(), try pair.at(1)));
+                    current.pc += 1;
+                },
                 .Branch => {
                     const pair = try items(instruction.payload);
                     current.pc = if (try (try self.expression(current, (try pair.at(0)))).boolValue()) try natural((try pair.at(1))) else current.pc + 1;
@@ -257,14 +262,14 @@ pub const Machine = struct {
                         if (self.frames.items.len >= self.limits.frames) return error.Limit;
                         try self.frames.append(self.allocator, next);
                     } else |_| {
-                        const result_type = try self.locationType(current.*, destination);
+                        const result_type = try self.locationType(current, destination);
                         try self.assign(current, destination, try self.native(function, arguments, result_type));
                         current.pc += 1;
                     }
                 },
                 .Return, .Arbitrary => |kind| {
                     const result_type = try tagged(current.result);
-                    const value = if (kind == .Arbitrary) try self.program.zero(self.work.allocator(), current.result) else if (std.mem.eql(u8, result_type.name, "Unit")) Value.unit else try self.program.coerce(self.work.allocator(), try self.read(current.*, 0), current.result);
+                    const value = if (kind == .Arbitrary) try self.program.zero(self.work.allocator(), current.result) else if (std.mem.eql(u8, result_type.name, "Unit")) Value.unit else try self.program.coerce(self.work.allocator(), try self.read(current, 0), current.result);
                     const completed = self.frames.pop().?;
                     if (self.frames.items.len == 0) return value;
                     const parent = &self.frames.items[self.frames.items.len - 1];
@@ -277,13 +282,13 @@ pub const Machine = struct {
         return error.InvalidModel;
     }
 
-    fn read(self: Machine, current: Frame, symbol: u32) Error!Value {
+    fn read(self: *const Machine, current: *const Frame, symbol: u32) Error!Value {
         const value = try self.raw(current, symbol);
         if (value == .uninitialized) return error.InvalidModel;
         return value;
     }
 
-    fn raw(self: Machine, current: Frame, symbol: u32) Error!Value {
+    fn raw(self: *const Machine, current: *const Frame, symbol: u32) Error!Value {
         for (current.locals.items) |entry| if (entry.symbol == symbol) return entry.value;
         if (symbol == 9) return .{ .list = &.{} };
         if (self.global(symbol)) |value| return value else |_| {}
@@ -295,7 +300,7 @@ pub const Machine = struct {
         const tag = try tagged(source);
         const Kind = enum { Read, Reference, Bool, Bits, String, Unit, Integer, Undefined, Struct, Field, ConstructorMismatch, Unwrap, Operation };
         return switch (std.meta.stringToEnum(Kind, tag.name) orelse return error.InvalidModel) {
-            .Read => try self.read(current.*, try natural(tag.payload)),
+            .Read => try self.read(current, try natural(tag.payload)),
             .Reference => .{ .reference = try natural(tag.payload) },
             .Bool => if (tag.payload == .bool) .{ .boolean = tag.payload.bool } else error.InvalidModel,
             .Unit => .unit,
@@ -350,7 +355,7 @@ pub const Machine = struct {
         };
     }
 
-    fn locationType(self: Machine, current: Frame, location: Node) Error!Node {
+    fn locationType(self: *const Machine, current: *const Frame, location: Node) Error!Node {
         const tag = try tagged(location);
         if (std.mem.eql(u8, tag.name, "Variable")) {
             const symbol = try natural(tag.payload);
@@ -371,7 +376,7 @@ pub const Machine = struct {
         return error.InvalidModel;
     }
 
-    fn load(self: Machine, current: Frame, location: Node) Error!Value {
+    fn load(self: *const Machine, current: *const Frame, location: Node) Error!Value {
         const tag = try tagged(location);
         if (std.mem.eql(u8, tag.name, "Variable")) return self.raw(current, try natural(tag.payload));
         if (std.mem.eql(u8, tag.name, "Field")) {
@@ -387,7 +392,7 @@ pub const Machine = struct {
     }
 
     fn assignSymbol(self: *Machine, current: *Frame, symbol: u32, value: Value) Error!void {
-        if (!try isGlobalBinding(current.*, symbol)) {
+        if (!try isGlobalBinding(current, symbol)) {
             for (current.locals.items) |*entry| if (entry.symbol == symbol) {
                 entry.value = value;
                 return;
@@ -401,12 +406,12 @@ pub const Machine = struct {
     }
 
     fn assign(self: *Machine, current: *Frame, location: Node, source: Value) Error!void {
-        const value = try self.program.coerce(self.work.allocator(), source, try self.locationType(current.*, location));
+        const value = try self.program.coerce(self.work.allocator(), source, try self.locationType(current, location));
         const tag = try tagged(location);
         if (std.mem.eql(u8, tag.name, "Variable")) return self.assignSymbol(current, try natural(tag.payload), value);
         if (std.mem.eql(u8, tag.name, "Field")) {
             const pair = try items(tag.payload);
-            const base = try self.load(current.*, (try pair.at(0)));
+            const base = try self.load(current, (try pair.at(0)));
             const record = if (base == .uninitialized) blk: {
                 const parent = try tagged(base.uninitialized);
                 if (!std.mem.eql(u8, parent.name, "Struct")) return error.InvalidModel;
@@ -431,7 +436,7 @@ pub const Machine = struct {
             return self.assign(current, (try pair.at(0)), .{ .record = .{ .ty = record.ty, .fields = fields } });
         }
         if (std.mem.eql(u8, tag.name, "Dereference")) {
-            const base = try self.load(current.*, tag.payload);
+            const base = try self.load(current, tag.payload);
             if (base != .reference) return error.InvalidModel;
             const ty = try self.program.auxiliary("global_types", base.reference);
             for (self.globals.items) |*entry| if (entry.symbol == base.reference) {
@@ -459,7 +464,7 @@ pub const Machine = struct {
     }
 };
 
-fn isGlobalBinding(current: Frame, symbol: u32) Error!bool {
+fn isGlobalBinding(current: *const Frame, symbol: u32) Error!bool {
     const bindings = current.global_bindings orelse return false;
     for (0..bindings.len) |index| {
         const pair = try items(try bindings.at(index));

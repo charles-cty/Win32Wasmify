@@ -43,7 +43,7 @@ struct CodeFunction<'a> {
     name: Symbol,
     parameters: &'a [(Symbol, Type)],
     result: &'a Type,
-    body: Vec<CodeInstruction<'a>>,
+    body: Vec<crate::residual::Instruction>,
 }
 
 #[derive(Serialize)]
@@ -80,6 +80,27 @@ pub fn emit_runtime(
     directory: &Path,
     profile: Profile,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let analysis = crate::effects::Analysis::compute(program);
+    let mut evaluator = crate::execute::Machine::new(program)?;
+    evaluator.limits.instructions = 50_000;
+    let mut reports = BTreeMap::new();
+    let mut functions = BTreeMap::new();
+    for (symbol, function) in &program.functions {
+        let (body, report) =
+            crate::residual::function(program, function, &analysis, &mut evaluator)?;
+        functions.insert(
+            *symbol,
+            CodeFunction {
+                name: *symbol,
+                parameters: &function.parameters,
+                result: &function.result,
+                body,
+            },
+        );
+        if report.folded_calls != 0 || report.removed_instructions != 0 {
+            reports.insert(program.decoded_name(*symbol), report);
+        }
+    }
     let primitives = program
         .symbols
         .iter()
@@ -109,31 +130,11 @@ pub fn emit_runtime(
         .flat_map(|(ty, members)| members.iter().map(|member| (*member, *ty)))
         .collect();
     let archive = Archive {
-        schema: 1,
+        schema: 2,
         program: ExecutableModel {
             signatures: &program.signatures,
             externals: &program.externals,
-            functions: program
-                .functions
-                .iter()
-                .map(|(symbol, function)| {
-                    (
-                        *symbol,
-                        CodeFunction {
-                            name: *symbol,
-                            parameters: &function.parameters,
-                            result: &function.result,
-                            body: function
-                                .body
-                                .iter()
-                                .map(|instruction| CodeInstruction {
-                                    kind: &instruction.kind,
-                                })
-                                .collect(),
-                        },
-                    )
-                })
-                .collect(),
+            functions,
             initializers: program
                 .initializers
                 .iter()
@@ -173,6 +174,10 @@ pub fn emit_runtime(
         });
     }
     fs::create_dir_all(directory)?;
+    fs::write(
+        directory.join("optimization.json"),
+        serde_json::to_vec_pretty(&reports)?,
+    )?;
     fs::write(
         directory.join("model.bin"),
         crate::archive::encode(&serde_json::to_value(&archive)?)?,
