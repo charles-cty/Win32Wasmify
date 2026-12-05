@@ -1,3 +1,4 @@
+pub mod archive;
 pub mod backend;
 pub mod cfg;
 pub mod effects;

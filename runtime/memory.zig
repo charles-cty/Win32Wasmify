@@ -3,6 +3,7 @@ const std = @import("std");
 const values = @import("value.zig");
 const Error = values.Error;
 const Allocator = values.Allocator;
+pub const native64 = false;
 
 pub const Access = enum { read, write, execute };
 pub const Permissions = packed struct(u8) {

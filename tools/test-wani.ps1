@@ -1,0 +1,44 @@
+param(
+    [Parameter(Mandatory)][string]$Runtime,
+    [Parameter(Mandatory)][string]$SourceModule,
+    [uint32]$ExpectedExitCode = 13,
+    [ValidateRange(16, 256)][uint32]$MemoryMiB = 256,
+    [ValidateRange(1000, 3600000)][uint32]$TimeoutMs = 120000,
+    [string]$WorkDirectory = (Join-Path $env:TEMP 'Win32Wasmify-wani-tests')
+)
+Set-StrictMode -Version 3.0
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandArgumentPassing = 'Standard'
+$PSNativeCommandUseErrorActionPreference = $true
+foreach ($path in @($Runtime, $WorkDirectory)) {
+    if (![IO.Path]::IsPathFullyQualified($path) -or $path.StartsWith('\\')) {
+        throw 'Runtime and work paths must be Windows-local absolute paths.'
+    }
+}
+$runDirectory = Join-Path $WorkDirectory ([guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $runDirectory | Out-Null
+$module = Join-Path $runDirectory 'program.wasm'
+$inputDirectory = Join-Path $runDirectory 'input'
+$outputDirectory = Join-Path $runDirectory 'output'
+New-Item -ItemType Directory -Path $inputDirectory, $outputDirectory | Out-Null
+# A WSL source path is used only for this boundary copy.
+Copy-Item -LiteralPath $SourceModule -Destination $module
+Set-Location -LiteralPath $runDirectory
+[Environment]::CurrentDirectory = $runDirectory
+try {
+    for ($iteration = 0; $iteration -lt 2; $iteration++) {
+        $PSNativeCommandUseErrorActionPreference = $false
+        & $Runtime run $module $inputDirectory $outputDirectory --memory-mib $MemoryMiB --gas 50000000000 --timeout-ms $TimeoutMs --cache off
+        $actualExit = [long]$LASTEXITCODE
+        $PSNativeCommandUseErrorActionPreference = $true
+        if ($actualExit -lt 0) { $actualExit += 4294967296 }
+        if ($actualExit -ne $ExpectedExitCode) {
+            throw "WANI returned $actualExit; expected $ExpectedExitCode."
+        }
+    }
+    "WANI integration: two runs returned $ExpectedExitCode."
+} finally {
+    Set-Location -LiteralPath $WorkDirectory
+    [Environment]::CurrentDirectory = $WorkDirectory
+    Remove-Item -LiteralPath $runDirectory -Recurse -Force
+}

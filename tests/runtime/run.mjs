@@ -4,8 +4,13 @@ import { readFile } from "node:fs/promises";
 const module = await WebAssembly.compile(await readFile(process.argv[2]));
 assert.deepEqual(WebAssembly.Module.imports(module), []);
 const { exports } = await WebAssembly.instantiate(module);
+let checkedStartupBudget = false;
 function prepare(code, rax = 0n) {
     assert.equal(exports.initialize(), 0);
+    if (!checkedStartupBudget) {
+        assert.ok(exports.memory.buffer.byteLength <= 32 * 1024 * 1024, "model startup exceeds the validation memory budget");
+        checkedStartupBudget = true;
+    }
     assert.equal(exports.configure(0, 1n), 0);
     assert.equal(exports.configure(1, 1n), 0);
     assert.equal(exports.configure(2, 0x10000n), 0);

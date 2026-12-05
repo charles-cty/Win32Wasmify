@@ -10,6 +10,23 @@ use crate::model::{External, InstructionKind, Program, Signature, Symbol, Type};
 use crate::primitive::Primitive;
 use crate::zig::{Binding, Expression, Function, Module, Statement};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Profile {
+    Standard32,
+    WaniNative64,
+}
+
+impl Profile {
+    pub fn parse(text: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        match text {
+            "standard32" => Ok(Self::Standard32),
+            "wani-native64" => Ok(Self::WaniNative64),
+            _ => Err("unknown execution profile".into()),
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct Constructor<'a> {
     ty: Symbol,
@@ -58,7 +75,11 @@ struct Archive<'a> {
     decoded_names: Vec<String>,
 }
 
-pub fn emit_runtime(program: &Program, directory: &Path) -> Result<(), Box<dyn std::error::Error>> {
+pub fn emit_runtime(
+    program: &Program,
+    directory: &Path,
+    profile: Profile,
+) -> Result<(), Box<dyn std::error::Error>> {
     let primitives = program
         .symbols
         .iter()
@@ -142,7 +163,7 @@ pub fn emit_runtime(program: &Program, directory: &Path) -> Result<(), Box<dyn s
     };
     let mut module = Module::default();
     for (name, builtin, path) in [
-        ("data", "embedFile", "model.json"),
+        ("data", "embedFile", "model.bin"),
         ("runtime", "import", "machine.zig"),
     ] {
         module.bindings.push(Binding {
@@ -152,18 +173,36 @@ pub fn emit_runtime(program: &Program, directory: &Path) -> Result<(), Box<dyn s
         });
     }
     fs::create_dir_all(directory)?;
-    fs::write(directory.join("model.json"), serde_json::to_vec(&archive)?)?;
+    fs::write(
+        directory.join("model.bin"),
+        crate::archive::encode(&serde_json::to_value(&archive)?)?,
+    )?;
     fs::write(directory.join("model.zig"), module.to_string())?;
     for (name, source) in [
         ("value.zig", include_str!("../runtime/value.zig")),
+        ("data.zig", include_str!("../runtime/data.zig")),
         ("program.zig", include_str!("../runtime/program.zig")),
-        ("memory.zig", include_str!("../runtime/memory.zig")),
+        (
+            "memory.zig",
+            if profile == Profile::WaniNative64 {
+                include_str!("../runtime/native_memory.zig")
+            } else {
+                include_str!("../runtime/memory.zig")
+            },
+        ),
         ("primitive.zig", include_str!("../runtime/primitive.zig")),
         ("machine.zig", include_str!("../runtime/machine.zig")),
         ("x86.zig", include_str!("../runtime/x86.zig")),
     ] {
         fs::write(directory.join(name), source)?;
     }
+    let mut configuration = Module::default();
+    configuration.bindings.push(Binding {
+        name: "native64".into(),
+        public: true,
+        value: Expression::Bool(profile == Profile::WaniNative64),
+    });
+    fs::write(directory.join("profile.zig"), configuration.to_string())?;
     Ok(())
 }
 
@@ -178,7 +217,7 @@ struct Protection {
 
 #[derive(Serialize)]
 struct ImageManifest {
-    profile: &'static str,
+    profile: Profile,
     guest64: bool,
     base: u64,
     entry: u64,
@@ -193,6 +232,7 @@ pub fn emit_pe(
     image: &crate::pe::Image,
     base: u64,
     directory: &Path,
+    profile: Profile,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use crate::pe::{Architecture, PeError};
     let loaded = image.load(base)?;
@@ -234,7 +274,7 @@ pub fn emit_pe(
         return Err(PeError::Unsupported("PE32 stack placement above 4 GiB".into()).into());
     }
     let manifest = ImageManifest {
-        profile: "standard32",
+        profile,
         guest64: image.architecture == Architecture::X64,
         base,
         entry: loaded.entry,
@@ -253,7 +293,7 @@ pub fn emit_pe(
             })
             .collect(),
     };
-    emit_runtime(program, directory)?;
+    emit_runtime(program, directory, profile)?;
     fs::write(directory.join("image.mem"), &loaded.bytes)?;
     fs::write(directory.join("image.json"), serde_json::to_vec(&manifest)?)?;
     fs::write(

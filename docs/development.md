@@ -180,8 +180,24 @@ cargo run --locked -- emit-pe build/model/x86.ir IMAGE.exe build/generated
 zig build --build-file build/generated/build.zig -Doptimize=ReleaseSafe
 ```
 
-An optional final `emit-pe` argument selects the guest load base in decimal or
-hexadecimal. The output is `build/generated/zig-out/bin/program.wasm`.
+Use `emit-pe MODEL IMAGE DIRECTORY [PROFILE] [LOAD_BASE]`. The profile defaults
+to `standard32`; `wani-native64` selects the WANI v5 memory64 contract. A load
+base can be decimal or hexadecimal. The output is
+`build/generated/zig-out/bin/program.wasm`.
+
+The native profile compiles with the same `zig build` command. Run Windows
+checks from a Windows-local directory with PowerShell 7.4 or later. Copy
+`tools/test-wani.ps1` to that directory, then use:
+
+```powershell
+.\test-wani.ps1 -Runtime 'C:\Projects\WANI\build\wani.exe' `
+    -SourceModule 'C:\Artifacts\program.wasm' -ExpectedExitCode 13
+```
+
+The runner copies its input to a unique Windows-local directory and executes
+it twice. A WSL UNC source is permitted only for that boundary copy. Runtime
+and working-directory paths must be Windows-local. Full generic PE execution
+is still subject to the performance limitation in the implementation record.
 
 The [environment validation record](feasibility.md#environment-preparation)
 lists the checks performed and the remaining external primitive gaps.

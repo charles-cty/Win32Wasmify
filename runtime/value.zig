@@ -3,7 +3,8 @@ const std = @import("std");
 pub const Allocator = std.mem.Allocator;
 pub const Integer = std.math.big.int.Const;
 const Managed = std.math.big.int.Managed;
-pub const Json = std.json.Value;
+pub const Node = @import("data.zig").Value;
+pub const Array = @import("data.zig").Array;
 pub const Error = error{ InvalidModel, Capability, Limit, Assertion, ModelExit, ArchitecturalFault, MemoryFault, OutOfMemory };
 
 pub const Field = struct { symbol: u32, value: Value };
@@ -12,7 +13,7 @@ pub const Variant = struct { ty: u32, constructor: u32, payload: *const Value };
 pub const Enumeration = struct { ty: u32, member: u32 };
 pub const Bits = struct { width: u32, data: Integer };
 pub const Value = union(enum) {
-    uninitialized: Json,
+    uninitialized: Node,
     unit,
     boolean: bool,
     integer: Integer,
@@ -56,32 +57,32 @@ pub const Value = union(enum) {
     }
 };
 
-pub fn object(value: Json, key: []const u8) Error!Json {
+pub fn object(value: Node, key: []const u8) Error!Node {
     if (value != .object) return error.InvalidModel;
     return value.object.get(key) orelse error.InvalidModel;
 }
 
-pub fn indexed(value: Json, symbol: u32) Error!Json {
+pub fn indexed(value: Node, symbol: u32) Error!Node {
     var buffer: [16]u8 = undefined;
     const name = std.fmt.bufPrint(&buffer, "{d}", .{symbol}) catch unreachable;
     return object(value, name);
 }
 
-pub fn items(value: Json) Error![]const Json {
+pub fn items(value: Node) Error!Array {
     return switch (value) {
-        .array => |array| array.items,
+        .array => |array| array,
         else => error.InvalidModel,
     };
 }
 
-pub fn text(value: Json) Error![]const u8 {
+pub fn text(value: Node) Error![]const u8 {
     return switch (value) {
         .string => |string| string,
         else => error.InvalidModel,
     };
 }
 
-pub fn natural(value: Json) Error!u32 {
+pub fn natural(value: Node) Error!u32 {
     const result = switch (value) {
         .integer => |integer| integer,
         else => return error.InvalidModel,
@@ -89,8 +90,8 @@ pub fn natural(value: Json) Error!u32 {
     return std.math.cast(u32, result) orelse error.InvalidModel;
 }
 
-pub const Tagged = struct { name: []const u8, payload: Json };
-pub fn tagged(value: Json) Error!Tagged {
+pub const Tagged = struct { name: []const u8, payload: Node };
+pub fn tagged(value: Node) Error!Tagged {
     if (value == .string) return .{ .name = value.string, .payload = .null };
     if (value != .object or value.object.count() != 1) return error.InvalidModel;
     var iterator = value.object.iterator();

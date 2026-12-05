@@ -47,9 +47,119 @@ fn validate(path: &Path) {
 }
 
 #[test]
+fn binary_archive_retains_values_without_a_runtime_object_graph() {
+    use win32wasmify::zig::{Binding, Expression, Module};
+    let directory = directory("archive");
+    backend::emit_runtime(model(), &directory, backend::Profile::Standard32).unwrap();
+    let repeated = serde_json::json!([true, null, "same"]);
+    let value = serde_json::json!({
+        "numbers": [i64::MIN, i64::MAX, u64::MAX, -1, 0],
+        "unicode": "Å⚙\n\"\\",
+        "object": {"z": 26, "a": 1, "2": 2, "10": 10},
+        "repeat_a": repeated, "repeat_b": repeated,
+        "schema": 1, "global_types": {},
+        "program": {
+            "initializers": [],
+            "structs": {
+                "1": [[11, "String"], [12, {"Vector": "Integer"}]],
+                "2": [[21, "String"], [22, {"FixedVector": [2, "MachineInteger"]}]],
+            },
+            "tuple_fields": {"1": [11, 12], "2": [21, 22]},
+        },
+        "destination_vector": {"FixedVector": [2, {"Struct": 2}]},
+    });
+    fs::write(
+        directory.join("archive.bin"),
+        win32wasmify::archive::encode(&value).unwrap(),
+    )
+    .unwrap();
+    let fixture = Module {
+        bindings: vec![Binding {
+            name: "data".into(),
+            public: true,
+            value: Expression::Builtin("embedFile", vec![Expression::String("archive.bin".into())]),
+        }],
+        ..Module::default()
+    };
+    fs::write(directory.join("fixture.zig"), fixture.to_string()).unwrap();
+    command(
+        Command::new("zig")
+            .args(["test", "--dep", "model", "--dep", "fixture"])
+            .arg(format!(
+                "-Mroot={}",
+                root().join("tests/runtime/archive.zig").display()
+            ))
+            .arg(format!("-Mmodel={}", directory.join("model.zig").display()))
+            .arg(format!(
+                "-Mfixture={}",
+                directory.join("fixture.zig").display()
+            )),
+    );
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn native_profile_compiles_pe32_and_pe64_with_wani_memory_imports() {
+    let directory = directory("wani");
+    for width in [32, 64] {
+        let image = Image::parse(
+            fs::read(root().join(format!("build/fixtures/image{width}.exe"))).unwrap(),
+        )
+        .unwrap();
+        let output = directory.join(format!("pe{width}"));
+        command(
+            Command::new(env!("CARGO_BIN_EXE_win32wasmify"))
+                .arg("emit-pe")
+                .arg(root().join("build/model/x86.ir"))
+                .arg(root().join(format!("build/fixtures/image{width}.exe")))
+                .arg(&output)
+                .arg("wani-native64"),
+        );
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(output.join("image.json")).unwrap()).unwrap();
+        assert_eq!(manifest["profile"], "wani_native64");
+        let expected_base = if width == 32 {
+            0x40000000
+        } else {
+            image.preferred_base
+        };
+        assert_eq!(manifest["base"], expected_base);
+        command(Command::new("zig").arg("build").current_dir(&output));
+        let wasm = output.join("zig-out/bin/program.wasm");
+        validate(&wasm);
+        let skeleton = Command::new("wasm-tools")
+            .args(["print", "--skeleton"])
+            .arg(wasm)
+            .output()
+            .unwrap();
+        assert!(skeleton.status.success());
+        let skeleton = String::from_utf8(skeleton.stdout).unwrap();
+        let imports: Vec<_> = skeleton
+            .lines()
+            .filter(|line| line.trim_start().starts_with("(import "))
+            .collect();
+        assert_eq!(imports.len(), 3);
+        for name in ["vm_allocate", "vm_free", "vm_protect"] {
+            let declaration = format!("(import \"wani_v5\" \"{name}\"");
+            assert!(
+                imports
+                    .iter()
+                    .any(|line| line.trim_start().starts_with(&declaration))
+            );
+        }
+        assert!(
+            skeleton
+                .lines()
+                .any(|line| line.trim_start().starts_with("(memory (;0;) i64 "))
+        );
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn generic_zig_runtime_executes_the_full_model_on_native_and_standard_wasm() {
     let directory = directory("model");
-    backend::emit_runtime(model(), &directory).unwrap();
+    backend::emit_runtime(model(), &directory, backend::Profile::Standard32).unwrap();
     command(
         Command::new("zig")
             .arg("test")
@@ -123,7 +233,8 @@ fn pe32_and_pe64_compile_to_zig_and_execute_after_relocation_in_wasm() {
                         .arg(format!("0x{base:x}")),
                 );
             } else {
-                backend::emit_pe(model(), &image, base, &output).unwrap();
+                backend::emit_pe(model(), &image, base, &output, backend::Profile::Standard32)
+                    .unwrap();
             }
             command(
                 Command::new("zig")
@@ -148,7 +259,8 @@ fn pe32_and_pe64_compile_to_zig_and_execute_after_relocation_in_wasm() {
             model(),
             &imports,
             imports.preferred_base,
-            &directory.join("imports")
+            &directory.join("imports"),
+            backend::Profile::Standard32
         )
         .is_err()
     );

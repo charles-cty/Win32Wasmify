@@ -151,12 +151,14 @@ acceptance work.
 
 ## Generic Zig runtime and generated PE projects
 
-`emit-runtime` exports the executable model as a versioned JSON archive and
+`emit-runtime` exports the executable model as a versioned binary archive and
 structured Zig module bindings. The archive includes the model's typed
 instructions, globals, records, unions, enumerations, and primitive catalog.
 Source locations stay in the host IR; they are omitted from the execution
 archive. Mathematical integer literals use decimal strings to preserve their
-values across serialization.
+values across serialization. The binary archive interns strings and repeated
+nodes. Zig reads borrowed views directly from the embedded bytes. It constructs
+no model object graph at startup. See [model-archive.md](model-archive.md).
 
 The shared Zig runtime interprets those model instructions with an explicit
 stack of model frames. Guest calls and returns continue to use guest memory.
@@ -178,11 +180,19 @@ delayed imports, and CLR startup are explicit capability errors. Its guest stack
 and return boundary are synthetic entry state; Windows process startup remains
 required work.
 
-The generated build selects the `standard32` software-address profile. It can
+The generated build defaults to the `standard32` software-address profile. It can
 execute either guest width, including PE32+ addresses above 4 GiB. The launcher
-rejects another output architecture at compile time. WANI native64 requires a
-separate allocator, mapping, stack, and API contract. Generic runtime compilation
-for wasm64 validates encoding only.
+rejects another output architecture at compile time. `wani-native64` selects
+wasm64 and WANI v5 native-address mappings. It uses `vm_allocate`, `vm_protect`,
+and `vm_free`, retains logical guest permissions, and performs volatile byte
+accesses through integer guest addresses. PE32 defaults to a relocated 1 GiB
+base. PE32+ retains its preferred base. Native aliases still require section
+views and currently report a capability error.
+
+A Windows-local WANI v5 build runs basic memory64, Zig allocator, high native
+address mapping, and single Sail decoder-step checks. Full generated PE entry
+execution still exceeds the tested 120-second deadline. Native execution
+performance and complete entry acceptance remain open.
 
 Integration tests execute the Zig runtime natively and in standard wasm32. They
 cover wide integers, model resource limits, aliases and partial writes,
@@ -192,7 +202,12 @@ projects cover both input widths at preferred, lower, and higher load bases;
 each built Wasm module returns the expected result on two invocations and has
 no imports.
 
-The generic module still contains the model interpreter. Its current archive is
-about 15 MB. The pure specialized functions remain a separate generation path;
+The generic module still contains the model interpreter. Its current binary
+archive is about 9.2 MiB. Before binary encoding, JSON parsing used about 272 MiB
+of wasm32 memory at startup. The binary format reduced measured startup memory
+to about 10.6 MiB. Execution scratch storage grows after initialization, so this
+startup measurement is not an execution peak. Immutable aggregate coercions
+reuse existing storage unless a tuple field conversion is required.
+The pure specialized functions remain a separate generation path;
 connecting static instruction specialization, guarded entries, and generic
 execution is the next compiler stage.

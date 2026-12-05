@@ -1,27 +1,28 @@
 //! Explicit model frames keep guest control transfers off the Wasm call stack.
 const std = @import("std");
 pub const values = @import("value.zig");
+pub const model_data = @import("data.zig");
 pub const memory = @import("memory.zig");
 const Program = @import("program.zig").Program;
 const primitives = @import("primitive.zig");
 pub const Value = values.Value;
 pub const Error = values.Error;
 const Allocator = values.Allocator;
-const Json = values.Json;
+const Node = values.Node;
 const object = values.object;
 const indexed = values.indexed;
 const items = values.items;
 const natural = values.natural;
 const tagged = values.tagged;
-const Local = struct { symbol: u32, ty: Json, value: Value };
+const Local = struct { symbol: u32, ty: Node, value: Value };
 const Frame = struct {
     function: ?u32,
-    body: []const Json,
-    result: Json,
+    body: values.Array,
+    result: Node,
     locals: std.ArrayList(Local) = .empty,
-    global_bindings: []const Json = &.{},
+    global_bindings: ?values.Array = null,
     pc: usize = 0,
-    destination: ?Json = null,
+    destination: ?Node = null,
 };
 pub const Event = union(enum) {
     announce_write: struct { address: u64, length: usize },
@@ -60,7 +61,9 @@ pub const Machine = struct {
             const value = try self.program.zero(self.state.allocator(), entry.value_ptr.*);
             try self.globals.append(allocator, .{ .symbol = symbol, .ty = entry.value_ptr.*, .value = value });
         }
-        for (try items(try object(self.program.model, "initializers"))) |initializer| {
+        const initializers = try items(try object(self.program.model, "initializers"));
+        for (0..initializers.len) |index| {
+            const initializer = try initializers.at(index);
             const initial_frame: Frame = .{
                 .function = null,
                 .body = try items(try object(initializer, "body")),
@@ -81,7 +84,6 @@ pub const Machine = struct {
         self.memory.deinit();
         self.state.deinit();
         self.work.deinit();
-        self.program.deinit();
     }
 
     /// The returned value remains valid until the next call or deinit.
@@ -106,7 +108,7 @@ pub const Machine = struct {
             const types = try items(try object(signature, "parameters"));
             if (types.len != arguments.len) return error.InvalidModel;
             const converted = try self.work.allocator().alloc(Value, arguments.len);
-            for (arguments, types, converted) |argument, ty, *destination| destination.* = try self.program.coerce(self.work.allocator(), argument, ty);
+            for (arguments, converted, 0..) |argument, *destination, index| destination.* = try self.program.coerce(self.work.allocator(), argument, try types.at(index));
             return self.native(function, converted, try object(signature, "result"));
         };
         return self.run(try self.frame(function, definition, arguments, null));
@@ -179,7 +181,7 @@ pub const Machine = struct {
         try self.events.append(self.allocator, .{ .log = copy });
     }
 
-    fn frame(self: *Machine, function: u32, definition: Json, arguments: []const Value, destination: ?Json) Error!Frame {
+    fn frame(self: *Machine, function: u32, definition: Node, arguments: []const Value, destination: ?Node) Error!Frame {
         const parameters = try items(try object(definition, "parameters"));
         if (parameters.len != arguments.len) return error.InvalidModel;
         var result: Frame = .{
@@ -189,12 +191,12 @@ pub const Machine = struct {
             .destination = destination,
         };
         try result.locals.append(self.work.allocator(), .{ .symbol = 0, .ty = result.result, .value = .{ .uninitialized = result.result } });
-        for (parameters, arguments) |parameter, argument| {
-            const pair = try items(parameter);
+        for (arguments, 0..) |argument, index| {
+            const pair = try items(try parameters.at(index));
             try result.locals.append(self.work.allocator(), .{
-                .symbol = try natural(pair[0]),
-                .ty = pair[1],
-                .value = try self.program.coerce(self.work.allocator(), argument, pair[1]),
+                .symbol = try natural((try pair.at(0))),
+                .ty = (try pair.at(1)),
+                .value = try self.program.coerce(self.work.allocator(), argument, (try pair.at(1))),
             });
         }
         return result;
@@ -210,14 +212,14 @@ pub const Machine = struct {
             self.last_function = current.function;
             self.last_pc = current.pc;
             if (current.pc >= current.body.len) return error.InvalidModel;
-            const instruction = try tagged(try object(current.body[current.pc], "kind"));
+            const instruction = try tagged(try object(try current.body.at(current.pc), "kind"));
             const Kind = enum { Declare, Initialize, Copy, Branch, Jump, Monomorphize, Call, Return, Arbitrary, Exit };
             switch (std.meta.stringToEnum(Kind, instruction.name) orelse return error.InvalidModel) {
                 .Declare, .Initialize => |kind| {
-                    const arguments = try items(instruction.payload);
-                    const symbol = try natural(arguments[0]);
-                    const ty = arguments[1];
-                    const value: Value = if (kind == .Initialize) try self.expression(current, arguments[2]) else .{ .uninitialized = ty };
+                    const operands = try items(instruction.payload);
+                    const symbol = try natural(try operands.at(0));
+                    const ty = try operands.at(1);
+                    const value: Value = if (kind == .Initialize) try self.expression(current, try operands.at(2)) else .{ .uninitialized = ty };
                     if (!try isGlobalBinding(current.*, symbol)) {
                         var replaced = false;
                         for (current.locals.items) |*local| {
@@ -235,12 +237,12 @@ pub const Machine = struct {
                 },
                 .Copy => {
                     const pair = try items(instruction.payload);
-                    try self.assign(current, pair[0], try self.expression(current, pair[1]));
+                    try self.assign(current, (try pair.at(0)), try self.expression(current, (try pair.at(1))));
                     current.pc += 1;
                 },
                 .Branch => {
                     const pair = try items(instruction.payload);
-                    current.pc = if (try (try self.expression(current, pair[0])).boolValue()) try natural(pair[1]) else current.pc + 1;
+                    current.pc = if (try (try self.expression(current, (try pair.at(0)))).boolValue()) try natural((try pair.at(1))) else current.pc + 1;
                 },
                 .Jump => current.pc = try natural(instruction.payload),
                 .Monomorphize => current.pc += 1,
@@ -248,7 +250,7 @@ pub const Machine = struct {
                     const function = try natural(try object(instruction.payload, "function"));
                     const expressions = try items(try object(instruction.payload, "arguments"));
                     const arguments = try self.work.allocator().alloc(Value, expressions.len);
-                    for (expressions, arguments) |source, *argument| argument.* = try self.expression(current, source);
+                    for (arguments, 0..) |*argument, index| argument.* = try self.expression(current, try expressions.at(index));
                     const destination = try object(instruction.payload, "destination");
                     if (self.program.get("functions", function)) |definition| {
                         const next = try self.frame(function, definition, arguments, destination);
@@ -289,7 +291,7 @@ pub const Machine = struct {
         return .{ .enumeration = .{ .ty = ty, .member = symbol } };
     }
 
-    fn expression(self: *Machine, current: *Frame, source: Json) Error!Value {
+    fn expression(self: *Machine, current: *Frame, source: Node) Error!Value {
         const tag = try tagged(source);
         const Kind = enum { Read, Reference, Bool, Bits, String, Unit, Integer, Undefined, Struct, Field, ConstructorMismatch, Unwrap, Operation };
         return switch (std.meta.stringToEnum(Kind, tag.name) orelse return error.InvalidModel) {
@@ -312,26 +314,26 @@ pub const Machine = struct {
             .Undefined => try self.program.zero(self.work.allocator(), tag.payload),
             .Struct => blk: {
                 const pair = try items(tag.payload);
-                const ty = try natural(pair[0]);
-                const sources = try items(pair[1]);
+                const ty = try natural((try pair.at(0)));
+                const sources = try items((try pair.at(1)));
                 const types = try items(try self.program.get("structs", ty));
                 if (sources.len != types.len) return error.InvalidModel;
                 const fields = try self.work.allocator().alloc(values.Field, sources.len);
-                for (sources, fields) |entry, *field| {
-                    const parts = try items(entry);
-                    const symbol = try natural(parts[0]);
-                    field.* = .{ .symbol = symbol, .value = try self.program.coerce(self.work.allocator(), try self.expression(current, parts[1]), try self.program.fieldType(ty, symbol)) };
+                for (fields, 0..) |*field, index| {
+                    const parts = try items(try sources.at(index));
+                    const symbol = try natural((try parts.at(0)));
+                    field.* = .{ .symbol = symbol, .value = try self.program.coerce(self.work.allocator(), try self.expression(current, (try parts.at(1))), try self.program.fieldType(ty, symbol)) };
                 }
                 break :blk .{ .record = .{ .ty = ty, .fields = fields } };
             },
             .Field => blk: {
                 const pair = try items(tag.payload);
-                break :blk try (try self.expression(current, pair[0])).field(try natural(pair[1]));
+                break :blk try (try self.expression(current, (try pair.at(0)))).field(try natural((try pair.at(1))));
             },
             .ConstructorMismatch, .Unwrap => |kind| blk: {
                 const pair = try items(tag.payload);
-                const constructor = try natural(pair[0]);
-                const value = try self.expression(current, pair[1]);
+                const constructor = try natural((try pair.at(0)));
+                const value = try self.expression(current, (try pair.at(1)));
                 if (value != .variant) return error.InvalidModel;
                 if (kind == .ConstructorMismatch) break :blk .{ .boolean = constructor != value.variant.constructor };
                 if (constructor != value.variant.constructor) return error.InvalidModel;
@@ -339,16 +341,16 @@ pub const Machine = struct {
             },
             .Operation => blk: {
                 const pair = try items(tag.payload);
-                const operation = try tagged(pair[0]);
-                const sources = try items(pair[1]);
+                const operation = try tagged((try pair.at(0)));
+                const sources = try items((try pair.at(1)));
                 const arguments = try self.work.allocator().alloc(Value, sources.len);
-                for (sources, arguments) |entry, *argument| argument.* = try self.expression(current, entry);
+                for (arguments, 0..) |*argument, index| argument.* = try self.expression(current, try sources.at(index));
                 break :blk try primitives.operation(self, operation, arguments);
             },
         };
     }
 
-    fn locationType(self: Machine, current: Frame, location: Json) Error!Json {
+    fn locationType(self: Machine, current: Frame, location: Node) Error!Node {
         const tag = try tagged(location);
         if (std.mem.eql(u8, tag.name, "Variable")) {
             const symbol = try natural(tag.payload);
@@ -357,9 +359,9 @@ pub const Machine = struct {
         }
         if (std.mem.eql(u8, tag.name, "Field")) {
             const pair = try items(tag.payload);
-            const parent = try tagged(try self.locationType(current, pair[0]));
+            const parent = try tagged(try self.locationType(current, (try pair.at(0))));
             if (!std.mem.eql(u8, parent.name, "Struct")) return error.InvalidModel;
-            return self.program.fieldType(try natural(parent.payload), try natural(pair[1]));
+            return self.program.fieldType(try natural(parent.payload), try natural((try pair.at(1))));
         }
         if (std.mem.eql(u8, tag.name, "Dereference")) {
             const parent = try tagged(try self.locationType(current, tag.payload));
@@ -369,12 +371,12 @@ pub const Machine = struct {
         return error.InvalidModel;
     }
 
-    fn load(self: Machine, current: Frame, location: Json) Error!Value {
+    fn load(self: Machine, current: Frame, location: Node) Error!Value {
         const tag = try tagged(location);
         if (std.mem.eql(u8, tag.name, "Variable")) return self.raw(current, try natural(tag.payload));
         if (std.mem.eql(u8, tag.name, "Field")) {
             const pair = try items(tag.payload);
-            return (try self.load(current, pair[0])).field(try natural(pair[1]));
+            return (try self.load(current, (try pair.at(0)))).field(try natural((try pair.at(1))));
         }
         if (std.mem.eql(u8, tag.name, "Dereference")) {
             const base = try self.load(current, tag.payload);
@@ -398,27 +400,27 @@ pub const Machine = struct {
         return error.InvalidModel;
     }
 
-    fn assign(self: *Machine, current: *Frame, location: Json, source: Value) Error!void {
+    fn assign(self: *Machine, current: *Frame, location: Node, source: Value) Error!void {
         const value = try self.program.coerce(self.work.allocator(), source, try self.locationType(current.*, location));
         const tag = try tagged(location);
         if (std.mem.eql(u8, tag.name, "Variable")) return self.assignSymbol(current, try natural(tag.payload), value);
         if (std.mem.eql(u8, tag.name, "Field")) {
             const pair = try items(tag.payload);
-            const base = try self.load(current.*, pair[0]);
+            const base = try self.load(current.*, (try pair.at(0)));
             const record = if (base == .uninitialized) blk: {
                 const parent = try tagged(base.uninitialized);
                 if (!std.mem.eql(u8, parent.name, "Struct")) return error.InvalidModel;
                 const ty = try natural(parent.payload);
                 const types = try items(try self.program.get("structs", ty));
                 const fields = try self.work.allocator().alloc(values.Field, types.len);
-                for (types, fields) |entry, *field| {
-                    const parts = try items(entry);
-                    field.* = .{ .symbol = try natural(parts[0]), .value = .{ .uninitialized = parts[1] } };
+                for (fields, 0..) |*field, index| {
+                    const parts = try items(try types.at(index));
+                    field.* = .{ .symbol = try natural((try parts.at(0))), .value = .{ .uninitialized = (try parts.at(1)) } };
                 }
                 break :blk values.Record{ .ty = ty, .fields = fields };
             } else if (base == .record) base.record else return error.InvalidModel;
             const fields = try self.work.allocator().dupe(values.Field, record.fields);
-            const symbol = try natural(pair[1]);
+            const symbol = try natural((try pair.at(1)));
             var found = false;
             for (fields) |*field| if (field.symbol == symbol) {
                 field.value = value;
@@ -426,7 +428,7 @@ pub const Machine = struct {
                 break;
             };
             if (!found) return error.InvalidModel;
-            return self.assign(current, pair[0], .{ .record = .{ .ty = record.ty, .fields = fields } });
+            return self.assign(current, (try pair.at(0)), .{ .record = .{ .ty = record.ty, .fields = fields } });
         }
         if (std.mem.eql(u8, tag.name, "Dereference")) {
             const base = try self.load(current.*, tag.payload);
@@ -440,7 +442,7 @@ pub const Machine = struct {
         return error.InvalidModel;
     }
 
-    fn native(self: *Machine, function: u32, arguments: []const Value, result: Json) Error!Value {
+    fn native(self: *Machine, function: u32, arguments: []const Value, result: Node) Error!Value {
         if (self.program.get("externals", function)) |external| {
             const abstract = try object(external, "abstract_");
             if (abstract != .bool) return error.InvalidModel;
@@ -458,6 +460,10 @@ pub const Machine = struct {
 };
 
 fn isGlobalBinding(current: Frame, symbol: u32) Error!bool {
-    for (current.global_bindings) |entry| if (try natural((try items(entry))[0]) == symbol) return true;
+    const bindings = current.global_bindings orelse return false;
+    for (0..bindings.len) |index| {
+        const pair = try items(try bindings.at(index));
+        if (try natural(try pair.at(0)) == symbol) return true;
+    }
     return false;
 }

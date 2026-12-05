@@ -1,4 +1,4 @@
-//! A direct entry harness for the standard32 validation profile.
+//! A direct entry harness for the selected memory profile.
 const std = @import("std");
 const builtin = @import("builtin");
 const X86 = @import("x86.zig").X86;
@@ -6,7 +6,7 @@ const memory = @import("memory.zig");
 pub var last_error: u32 = 0;
 const Protection = struct { start: u32, length: u32, read: bool, write: bool, execute: bool };
 const Image = struct {
-    profile: enum { standard32 },
+    profile: enum { standard32, wani_native64 },
     guest64: bool,
     base: u64,
     entry: u64,
@@ -17,7 +17,9 @@ const Image = struct {
 };
 
 pub fn run(model: []const u8, image: []const u8, bytes: []const u8) i32 {
-    if (builtin.cpu.arch != .wasm32) @compileError("standard32 requires wasm32; WANI native64 has a separate memory contract");
+    if (memory.native64) {
+        if (builtin.cpu.arch != .wasm64) @compileError("wani_native64 requires wasm64");
+    } else if (builtin.cpu.arch != .wasm32) @compileError("standard32 requires wasm32");
     last_error = 0;
     return execute(model, image, bytes) catch |err| {
         last_error = @intFromError(err);
@@ -30,6 +32,7 @@ fn execute(model: []const u8, image: []const u8, bytes: []const u8) !i32 {
     const parsed = try std.json.parseFromSlice(Image, allocator, image, .{});
     defer parsed.deinit();
     const config = parsed.value;
+    if ((config.profile == .wani_native64) != memory.native64) return error.InvalidModel;
     var cpu = try X86.init(allocator, model, config.guest64);
     defer cpu.deinit();
     try cpu.machine.memory.map(config.base, bytes, .read_write);

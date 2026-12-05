@@ -18,24 +18,56 @@ fn run() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     match arguments.as_slice() {
         [command, model, image, output, options @ ..]
-            if command == "emit-pe" && options.len() <= 1 =>
+            if command == "emit-pe" && options.len() <= 2 =>
         {
             let program = Program::parse(&fs::read_to_string(model)?)?;
             let image = win32wasmify::pe::Image::parse(fs::read(image)?)?;
-            let base = if let Some(value) = options.first() {
+            let (profile, base_option) = if options
+                .first()
+                .is_some_and(|value| value == "standard32" || value == "wani-native64")
+            {
+                (
+                    win32wasmify::backend::Profile::parse(&options[0])?,
+                    options.get(1),
+                )
+            } else if options.len() <= 1 {
+                (win32wasmify::backend::Profile::Standard32, options.first())
+            } else {
+                return Err("expected PROFILE followed by an optional load base".into());
+            };
+            let base = if let Some(value) = base_option {
                 if let Some(hex) = value.strip_prefix("0x") {
                     u64::from_str_radix(hex, 16)?
                 } else {
                     value.parse()?
                 }
             } else {
-                image.preferred_base
+                if profile == win32wasmify::backend::Profile::WaniNative64
+                    && image.architecture == win32wasmify::pe::Architecture::X86
+                {
+                    0x40000000
+                } else {
+                    image.preferred_base
+                }
             };
-            win32wasmify::backend::emit_pe(&program, &image, base, std::path::Path::new(output))?;
+            win32wasmify::backend::emit_pe(
+                &program,
+                &image,
+                base,
+                std::path::Path::new(output),
+                profile,
+            )?;
         }
-        [command, path, output] if command == "emit-runtime" => {
+        [command, path, output, options @ ..]
+            if command == "emit-runtime" && options.len() <= 1 =>
+        {
             let program = Program::parse(&fs::read_to_string(path)?)?;
-            win32wasmify::backend::emit_runtime(&program, std::path::Path::new(output))?;
+            let profile = options
+                .first()
+                .map(|value| win32wasmify::backend::Profile::parse(value))
+                .transpose()?
+                .unwrap_or(win32wasmify::backend::Profile::Standard32);
+            win32wasmify::backend::emit_runtime(&program, std::path::Path::new(output), profile)?;
         }
         [command, path, function, output, values @ ..] if command == "emit-function" => {
             let program = Program::parse(&fs::read_to_string(path)?)?;
@@ -145,11 +177,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                 "       win32wasmify inspect-pe IMAGE.exe\n",
                 "       win32wasmify eval-model MODEL.ir FUNCTION [VALUE ...]\n",
                 "       win32wasmify emit-function MODEL.ir FUNCTION OUTPUT.zig [ARGUMENT ...]\n",
-                "       win32wasmify emit-runtime MODEL.ir OUTPUT_DIRECTORY\n",
-                "       win32wasmify emit-pe MODEL.ir IMAGE.exe OUTPUT_DIRECTORY [LOAD_BASE]\n",
+                "       win32wasmify emit-runtime MODEL.ir OUTPUT_DIRECTORY [PROFILE]\n",
+                "       win32wasmify emit-pe MODEL.ir IMAGE.exe OUTPUT_DIRECTORY [PROFILE] [LOAD_BASE]\n",
                 "values: (), true, false, 0xHEX, decimal integer, flags:0xHEX\n",
                 "specialization arguments: ? for dynamic input, a value for static input\n",
-                "emit-pe profile: standard32",
+                "profiles: standard32, wani-native64",
             )
             .into());
         }

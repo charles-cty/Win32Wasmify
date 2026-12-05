@@ -3,7 +3,7 @@ const std = @import("std");
 const v = @import("value.zig");
 const Value = v.Value;
 const Error = v.Error;
-const Json = v.Json;
+const Node = v.Node;
 
 fn bitsString(allocator: std.mem.Allocator, bits: v.Bits) Error![]const u8 {
     const hexadecimal = bits.width % 4 == 0;
@@ -83,7 +83,7 @@ const Kind = enum {
     RegisterDereference,
 };
 
-pub fn execute(machine: anytype, name: []const u8, args: []const Value, result_type: Json) Error!Value {
+pub fn execute(machine: anytype, name: []const u8, args: []const Value, result_type: Node) Error!Value {
     const kind = std.meta.stringToEnum(Kind, name) orelse return error.Capability;
     const allocator = machine.work.allocator();
     return switch (kind) {
@@ -127,7 +127,7 @@ pub fn execute(machine: anytype, name: []const u8, args: []const Value, result_t
             const initial: Value = if (kind == .UndefinedVector) args[1] else blk2: {
                 const ty = try v.tagged(result_type);
                 if (std.mem.eql(u8, ty.name, "Vector")) break :blk2 .{ .uninitialized = ty.payload };
-                if (std.mem.eql(u8, ty.name, "FixedVector")) break :blk2 .{ .uninitialized = (try v.items(ty.payload))[1] };
+                if (std.mem.eql(u8, ty.name, "FixedVector")) break :blk2 .{ .uninitialized = (try (try v.items(ty.payload)).at(1)) };
                 return error.InvalidModel;
             };
             const vector = try allocator.alloc(Value, length);
