@@ -14,8 +14,8 @@ than 128 bits. No x86 instruction semantics are written in Rust.
 The frontend validates explicit model control transfers. Function effect summaries
 include state access, memory access, write announcements, undefined-value choice,
 events, exceptional state, and unresolved calls. Summaries propagate through
-recursive call graphs. The current x86 export has 669 functions, 36 architectural
-register declarations, 76 external declarations, and 51,541 basic blocks.
+recursive call graphs. The current x86 export has 670 functions, 36 architectural
+register declarations, 76 external declarations, and 51,545 basic blocks.
 The external catalog is closed for this export; that fact alone does not prove
 that every execution path is supported.
 
@@ -34,6 +34,12 @@ The software memory implementation tracks mappings, access permissions, shared
 backing storage, alias writes, and backing generations. Its byte-progress rules
 are a host validation contract. Native WANI memory and precise Windows exception
 delivery require their own runtime implementation.
+
+The [platform patch](../model/patches/README.md) retains the model's instruction
+fetch indication through its lowest memory interface. Host execution checks
+execute permission for instruction bytes and read permission for data bytes.
+Read events identify the access kind. The build applies the same patch to staged
+sources for both exports and keeps all upstream submodules unchanged.
 
 `X86::user64` establishes model configuration through its `__SetConfig` function.
 Every instruction then enters the model's own `x86_fetch_decode_execute` path.
@@ -61,6 +67,8 @@ The host checks currently cover:
 - Full general-register and flag comparisons against Sail C for selected add,
   subtract, and shift boundaries.
 - Aliased storage, split protections, modification generations, and partial writes.
+- Separate read and execute permissions, execute-only mappings, instruction bytes
+  across a protection boundary, and absence of early faults on the next instruction.
 
 These checks establish the tested behavior of the frontend and host evaluator.
 They do not establish complete x86 coverage or equivalence to native Windows.
@@ -97,7 +105,7 @@ and resource limits separately.
 | Control-flow optimization | Block tail calls, labelled-switch regions, annotation validation, state materialization |
 | WANI integration | Joint module ABI, stack and initialization contract, machine ABI adapters, callbacks and re-entry |
 | Width profiles | Standard wasm32 and native-address wasm64 memory contracts; PE32 pointer and layout conversion |
-| Faults and concurrency | Instruction-fetch permission, precise state, SEH, mutation through aliases, selected atomic and memory-order behavior |
+| Faults and concurrency | Native permission enforcement, precise state, SEH, mutation through aliases, selected atomic and memory-order behavior |
 | End-to-end validation | Windows PE-to-WANI execution, unknown targets, long transfer chains, semantic and performance measurements |
 
 The host evaluator supplies the concrete semantic path for the compiler work.

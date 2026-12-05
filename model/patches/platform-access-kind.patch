@@ -1,0 +1,26 @@
+--- a/model/prelude.sail
++++ b/model/prelude.sail
+@@ -601,9 +601,12 @@
+ val log_memory_read : forall 'addr_width 'n, 'addr_width > 0 & 'n > 0. (bits('addr_width), int('n), bits(8 * 'n)) -> unit
+ 
+ // TODO: Rename these
++val memi_kind : forall 'addr_width, 'addr_width > 0. (bits('addr_width), read_kind) -> bits(8)
+ val memi : forall 'addr_width, 'addr_width > 0. (bits('addr_width)) -> bits(8)
+-function memi (addr) = {
+-	result = __read_mem( Read_plain,					// Read type
++function memi (addr) = memi_kind(addr, Read_plain)
++
++function memi_kind (addr, kind) = {
++	result = __read_mem( kind,					// Read type
+ 					64,							// Address size
+ 					sail_mask(64, addr),	// Address to read
+ 					1							// Number of bytes to read
+@@ -684,7 +687,7 @@
+     let phys_addr : bits(52) =
+       if app_view then sail_mask_signed(52, lin_addr) else ia32e_la_to_pa(lin_addr, access_kind)
+     in
+-    result[((8 * offset) + 7) .. (8 * offset)] = memi(phys_addr)
++    result[((8 * offset) + 7) .. (8 * offset)] = memi_kind(phys_addr, if access_kind == ":X" then Read_ifetch else Read_plain)
+   };
+   return result
+ }

@@ -132,9 +132,11 @@ zig build model-c
 zig build model-ir
 ```
 
-Outputs go to `build/model/`. The model build uses the checked-in snapshot.
-It does not apply `test-generation-patches`. Audit any model splice before
-adding it to an execution profile.
+Outputs go to `build/model/`. The build exports the pinned Git snapshot into
+separate staging directories for C and IR. It applies the reviewed
+[platform access-kind patch](../model/patches/README.md) to both staged copies.
+The upstream submodule stays unchanged. The build does not apply the upstream
+`test-generation-patches`.
 
 To check Isla's solver interface with the system shared library:
 

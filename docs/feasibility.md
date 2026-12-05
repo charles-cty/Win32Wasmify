@@ -252,6 +252,12 @@ not establish ISA coverage, model correctness, or a Zig semantic backend.
 The temporary instruction bytes and Isla configuration were removed after the
 checks. Generated model artifacts and build logs remain under ignored `build/`.
 
+The current build also applies the reviewed
+[platform access-kind patch](../model/patches/README.md) in staging. The initial
+unmodified-export observations above remain the environment baseline. Current
+host checks include read and execute permissions; see the
+[implementation status](implementation.md).
+
 Isla reported missing primitives while loading the full unmodified IR:
 
 - `platform_write_mem_ea`.

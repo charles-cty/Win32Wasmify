@@ -2,9 +2,21 @@
 set -euo pipefail
 
 project_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-model_dir="$project_dir/third_party/sail-x86-from-acl2/model"
 output_dir="$project_dir/build/model"
-mkdir -p "$output_dir"
+format=${1:?Usage: build-model.sh c|ir}
+case "$format" in
+    c|ir)
+        ;;
+    *)
+        printf '%s\n' 'Usage: build-model.sh c|ir' >&2
+        exit 2
+        ;;
+esac
+model_stage="$output_dir/source-$format"
+rm -rf -- "$model_stage"
+mkdir -p "$model_stage"
+git -C "$project_dir/third_party/sail-x86-from-acl2" archive HEAD model | tar -x -C "$model_stage"
+git -C "$model_stage" apply --no-index "$project_dir/model/patches/platform-access-kind.patch"
 
 sources=(
     prelude.sail register_types.sail registers.sail register_accessors.sail
@@ -12,8 +24,8 @@ sources=(
     step.sail main.sail
 )
 
-cd -- "$model_dir"
-case "${1:?Usage: build-model.sh c|ir}" in
+cd -- "$model_stage/model"
+case "$format" in
     c)
         sail -c -memo_z3_path "$output_dir/c.smt-cache" -o "$output_dir/x86" "${sources[@]}"
         sail_dir=$(sail -dir)
@@ -23,9 +35,5 @@ case "${1:?Usage: build-model.sh c|ir}" in
         ;;
     ir)
         sail -isla -memo_z3_path "$output_dir/ir.smt-cache" -o "$output_dir/x86" "${sources[@]}"
-        ;;
-    *)
-        printf '%s\n' 'Usage: build-model.sh c|ir' >&2
-        exit 2
         ;;
 esac

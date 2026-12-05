@@ -927,7 +927,18 @@ impl<'a> Machine<'a> {
                 let length = self.vector_length(&args[3])?;
                 match primitive {
                     ReadMemory => {
-                        let bytes = self.memory.read(address, length)?;
+                        let Value::Enum { member, .. } = args[0] else {
+                            return Err(invalid("memory read kind is not an enum"));
+                        };
+                        let bytes = match self.program.decoded_name(member).as_str() {
+                            "Read_plain" => self.memory.read(address, length)?,
+                            "Read_ifetch" => self.memory.fetch(address, length)?,
+                            kind => {
+                                return Err(FailureKind::Capability(format!(
+                                    "memory read kind {kind}"
+                                )));
+                            }
+                        };
                         let width = u32::try_from(length)
                             .ok()
                             .and_then(|length| length.checked_mul(8))

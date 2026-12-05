@@ -9,7 +9,7 @@ use num_traits::{One, ToPrimitive};
 use win32wasmify::cfg::ControlFlow;
 use win32wasmify::effects::Analysis;
 use win32wasmify::execute::{FailureKind, Machine};
-use win32wasmify::memory::Permissions;
+use win32wasmify::memory::{Access, MemoryError, MemoryEvent, Permissions};
 use win32wasmify::model::Program;
 use win32wasmify::runtime::X86;
 use win32wasmify::value::{Bits, Value};
@@ -218,6 +218,147 @@ fn model_gap_and_architectural_fault_are_distinct() {
         runtime.step().unwrap_err().kind,
         FailureKind::Capability(_)
     ));
+}
+
+#[test]
+fn decoder_fetches_only_consumed_bytes_and_requires_execute_permission() {
+    let program = model();
+    for user32 in [false, true] {
+        let runtime = || {
+            if user32 {
+                X86::user32(program)
+            } else {
+                X86::user64(program)
+            }
+            .unwrap()
+        };
+        let mut cpu = runtime();
+        cpu.machine
+            .memory
+            .map(0x10000, vec![0xb0, 0x5a], Permissions::READ_WRITE)
+            .unwrap();
+        cpu.configure("rip", 0x10000.into()).unwrap();
+        assert!(matches!(
+            cpu.step().unwrap_err().kind,
+            FailureKind::Memory(MemoryError::Protection {
+                address: 0x10000,
+                access: Access::Execute,
+                completed: 0,
+            })
+        ));
+        assert_eq!(cpu.guest_instructions, 0);
+        assert_eq!(cpu.register("rax").unwrap(), &bits(0, 64));
+
+        let mut cpu = runtime();
+        cpu.machine
+            .memory
+            .map(0x10000, vec![0xb0], Permissions::READ_EXECUTE)
+            .unwrap();
+        cpu.machine
+            .memory
+            .map(0x10001, vec![0x5a], Permissions::READ_WRITE)
+            .unwrap();
+        cpu.configure("rip", 0x10000.into()).unwrap();
+        assert!(matches!(
+            cpu.step().unwrap_err().kind,
+            FailureKind::Memory(MemoryError::Protection {
+                address: 0x10001,
+                access: Access::Execute,
+                completed: 0,
+            })
+        ));
+        assert_eq!(cpu.pc().unwrap(), 0x10000);
+        assert_eq!(cpu.register("rax").unwrap(), &bits(0, 64));
+
+        let mut cpu = runtime();
+        cpu.machine
+            .memory
+            .map(
+                0x10000,
+                vec![0xb0, 0x5a],
+                Permissions {
+                    read: false,
+                    write: false,
+                    execute: true,
+                },
+            )
+            .unwrap();
+        cpu.configure("rip", 0x10000.into()).unwrap();
+        cpu.step().unwrap();
+        assert_eq!(cpu.register("rax").unwrap(), &bits(0x5a, 64));
+        assert!(cpu.machine.memory.events.iter().all(|event| !matches!(
+            event,
+            MemoryEvent::Read {
+                access: Access::Read,
+                ..
+            }
+        )));
+
+        let mut cpu = runtime();
+        cpu.machine
+            .memory
+            .map(0x10000, vec![0x90], Permissions::READ_EXECUTE)
+            .unwrap();
+        cpu.machine
+            .memory
+            .map(0x10001, vec![0xcc], Permissions::READ_WRITE)
+            .unwrap();
+        cpu.configure("rip", 0x10000.into()).unwrap();
+        cpu.step().unwrap();
+        assert_eq!(cpu.pc().unwrap(), 0x10001);
+        assert!(matches!(
+            cpu.step().unwrap_err().kind,
+            FailureKind::Memory(MemoryError::Protection {
+                access: Access::Execute,
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn ordinary_loads_check_read_permission_independently_of_execution() {
+    let program = model();
+    // MOV RAX, moffs64; the address bytes belong to the instruction stream.
+    let code = vec![0x48, 0xa1, 0x00, 0x00, 0x02, 0, 0, 0, 0, 0];
+    for readable in [true, false] {
+        let mut cpu = X86::user64(program).unwrap();
+        cpu.machine
+            .memory
+            .map(0x10000, code.clone(), Permissions::READ_EXECUTE)
+            .unwrap();
+        cpu.machine
+            .memory
+            .map(
+                0x20000,
+                vec![0x78, 0x56, 0x34, 0x12, 0xa5, 0xb6, 0xc7, 0xd8],
+                Permissions {
+                    read: readable,
+                    write: false,
+                    execute: !readable,
+                },
+            )
+            .unwrap();
+        cpu.configure("rip", 0x10000.into()).unwrap();
+        if readable {
+            cpu.step().unwrap();
+            assert_eq!(cpu.register("rax").unwrap(), &bits(0xd8c7b6a512345678, 64));
+            assert!(cpu.machine.memory.events.contains(&MemoryEvent::Read {
+                address: 0x20000,
+                bytes: vec![0x78],
+                access: Access::Read,
+            }));
+        } else {
+            assert!(matches!(
+                cpu.step().unwrap_err().kind,
+                FailureKind::Memory(MemoryError::Protection {
+                    address: 0x20000,
+                    access: Access::Read,
+                    completed: 0,
+                })
+            ));
+        }
+    }
 }
 
 struct TemporaryInput {

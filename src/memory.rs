@@ -32,6 +32,23 @@ impl Permissions {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Access {
+    Read,
+    Write,
+    Execute,
+}
+
+impl fmt::Display for Access {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Read => "read",
+            Self::Write => "write",
+            Self::Execute => "execute",
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MemoryError {
     InvalidMapping(String),
     Unmapped {
@@ -40,7 +57,7 @@ pub enum MemoryError {
     },
     Protection {
         address: u64,
-        write: bool,
+        access: Access,
         completed: usize,
     },
     AddressOverflow {
@@ -58,12 +75,12 @@ impl fmt::Display for MemoryError {
             }
             Self::Protection {
                 address,
-                write,
+                access,
                 completed,
             } => write!(
                 f,
                 "{} protection at {address:#x} after {completed} bytes",
-                if *write { "write" } else { "read" }
+                access
             ),
             Self::AddressOverflow { address, completed } => write!(
                 f,
@@ -77,9 +94,19 @@ impl std::error::Error for MemoryError {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MemoryEvent {
-    Read { address: u64, bytes: Vec<u8> },
-    AnnounceWrite { address: u64, length: usize },
-    Write { address: u64, bytes: Vec<u8> },
+    Read {
+        address: u64,
+        bytes: Vec<u8>,
+        access: Access,
+    },
+    AnnounceWrite {
+        address: u64,
+        length: usize,
+    },
+    Write {
+        address: u64,
+        bytes: Vec<u8>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -235,6 +262,24 @@ impl Memory {
     }
 
     pub fn read(&mut self, address: u64, length: usize) -> Result<Vec<u8>, MemoryError> {
+        self.read_access(address, length, false)
+    }
+
+    pub fn fetch(&mut self, address: u64, length: usize) -> Result<Vec<u8>, MemoryError> {
+        self.read_access(address, length, true)
+    }
+
+    fn read_access(
+        &mut self,
+        address: u64,
+        length: usize,
+        execute: bool,
+    ) -> Result<Vec<u8>, MemoryError> {
+        let access = if execute {
+            Access::Execute
+        } else {
+            Access::Read
+        };
         let mut bytes = Vec::with_capacity(length);
         for completed in 0..length {
             let current = address
@@ -244,10 +289,14 @@ impl Memory {
                 address: current,
                 completed,
             })?;
-            if !mapping.permissions.read {
+            if !(if execute {
+                mapping.permissions.execute
+            } else {
+                mapping.permissions.read
+            }) {
                 return Err(MemoryError::Protection {
                     address: current,
-                    write: false,
+                    access,
                     completed,
                 });
             }
@@ -259,6 +308,7 @@ impl Memory {
             self.events.push(MemoryEvent::Read {
                 address,
                 bytes: bytes.clone(),
+                access,
             });
         }
         Ok(bytes)
@@ -278,7 +328,7 @@ impl Memory {
                 if !mapping.permissions.write {
                     return Err(MemoryError::Protection {
                         address: current,
-                        write: true,
+                        access: Access::Write,
                         completed,
                     });
                 }
