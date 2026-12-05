@@ -239,6 +239,61 @@ Use `wasm64-freestanding` as the proposed primary output. Current WANI selects
 native-address execution with the module's memory width. Its wasm32 path uses
 ordinary linear memory and has a different VM contract.
 
+Treat `standard32` and `wani_native64` as distinct output contracts. A successful
+memory64 build establishes binary encoding and compilation only. Standard
+memory64 execution cannot validate WANI native addresses, protection faults,
+mapping aliases, or its bulk-memory behavior.
+
+There are two optimization boundaries. Generated Zig or C must preserve the
+required memory effects through LLVM; the WANI Wasmtime fork must then preserve
+them while producing host code. The fork cannot restore accesses that the source
+compiler has removed. Keep guest addresses as fixed-width integers until an
+access primitive. Audit wrapping address calculations, null-address handling,
+alignment, alias assumptions, and fault ordering. Use volatile access where the
+profile requires an observable access, without treating volatile as a complete
+implementation of atomics, fault-state recovery, or memory ordering.
+
+Keep ordinary local register computation available for optimization. Route bulk
+operations through semantics appropriate to the model: zero-length validation,
+physical aliases, overlap, and partial progress can differ from a compiler's
+`memcpy` or standard Wasm assumptions. `memory.size` is the linear-window size in
+native64, not a bound on all valid guest addresses.
+
+### Joint WANI ABI design
+
+WANI is part of this project's design space. Existing import names, startup
+rules, and linker settings are implementation facts, not fixed requirements.
+Choose the producer and runtime contract together and update both sides when a
+change reduces complexity. Keep native address behavior and standard wasm32
+semantics explicit throughout such changes.
+
+Candidate changes for the first implementation are:
+
+- Select a toolchain-friendly canonical memory import, such as `env.memory`.
+  Function imports can retain a versioned WANI namespace. Validate memory kind,
+  address width, sharing, and limits independently of function-import lookup.
+  Update the SDK and worker together rather than adding import-name aliases.
+- Let WANI allocate and initialize the primary execution stack as well as
+  secondary execution stacks. Keep the native64 low-address guard. Install the
+  stack pointer before any guest instruction that can use it, including module
+  start functions and constructors. Setting it after normal Wasmtime
+  instantiation can be too late.
+- Define initialization stages for mappings, globals, stack state, shared data,
+  per-thread TLS, and program entry. Use an explicit initialization entry or a
+  controlled instantiation hook where the selected linker emits automatic start
+  code. Audit static data, heap-base conventions, and TLS placement as part of
+  this contract; changing the stack pointer does not relocate arbitrary data.
+- When an essential native-memory operation cannot be safely expressed through
+  the selected source compiler, define a narrow effectful intrinsic interface.
+  The WANI fork can lower a recognized intrinsic to a direct native operation
+  while preserving its fault and ordering contract. This offers an alternative
+  to maintaining a Zig or LLVM fork. Introduce such operations only for a
+  demonstrated need.
+
+The current external-linker experiment is a feasibility reference. It does not
+establish an architectural dependency on that linker. A shared ABI revision and
+focused end-to-end tests must establish any replacement contract.
+
 Guest ISA width and output memory width are independent:
 
 | Guest | Proposed output | Required work |
@@ -300,9 +355,21 @@ Keep code mutation, guest exception delivery, floating-point completeness, and
 multithread memory semantics as explicit later milestones. Each needs its own
 model and runtime acceptance criteria.
 
-The initial host implementation can use Zig for PE handling, IR processing,
-specialization, and emission. A small OCaml Sail plugin may be necessary. Isla
-can remain an offline tool. These choices do not change the Zig output contract.
+The translator implementation language is independent of the generated Zig
+language and the guest build tools. Select it for PE handling, typed IR,
+specialization, and structured emission. A small OCaml Sail plugin may be
+necessary. Isla can remain an offline tool.
+
+Use `build.zig` to orchestrate guest compilation. Compile generated Zig with Zig
+and C adapters or guest libraries with `zig cc`, then link the objects with the
+selected Wasm linker. Host tools can keep their own build systems and supply
+artifacts to this graph. Prefer a build that uses the distributed Zig tools;
+adjust WANI's module ABI where this gives a simpler supported design. A separately
+invoked `wasm-ld` already works for the inspected WANI contract, but its use is an
+implementation choice. See the
+[toolchain check](feasibility.md#wani-toolchain-boundary) for observed results.
+No compiler fork is required by the binary encoding; correctness still requires
+a validated source-lowering and runtime contract.
 
 ## Validation strategy
 

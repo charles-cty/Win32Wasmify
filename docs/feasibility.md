@@ -147,3 +147,63 @@ untested. Inspecting compiler output is not a substitute for those tests.
 The temporary probe and downloaded research files were removed after recording
 the results. No experimental source files, generated binaries, or new dependency was
 added to the project.
+
+## WANI toolchain boundary
+
+A second temporary experiment compiled a Zig module that calls a C adapter.
+The adapter declares `wani_v4.close`; the module also exports volatile,
+unaligned 32-bit access primitives and a wrapping address calculation.
+The experiment used `build.zig`, Zig `0.17.0-dev.261+3d1fb4fac`, its Clang
+22.1.4 frontend, and a separately available LLD 21.0.0.
+
+The Zig access primitive used `*align(1) allowzero volatile` after integer
+address calculation. Its LLVM IR retained volatile loads and stores, alignment
+one, and `null_pointer_is_valid`. Dynamic displacement remained an integer add
+followed by a load. This verifies those specific lowering forms, not the whole
+WANI memory contract or arbitrary source code.
+
+Separate Zig and C object compilation succeeded. A `build.zig` link step that
+invoked `zig cc` also produced a memory64 module. Artifact inspection found a
+stack pointer of 65,536 and an initial memory size of one Wasm page. This default
+stack placement enters WANI's inaccessible low-address range and is unsuitable
+for normal native64 stack use.
+
+Using a `build.zig` step that calls the separate `wasm-ld` produced:
+
+- A shared memory64 import named `wani_v4.memory`.
+- A function import named `wani_v4.close`.
+- Exports for `memory`, `wani_main`, and the access primitives.
+- An initial memory size of two Wasm pages and a stack pointer of 131,072.
+- No WASI imports.
+
+The link used `--global-base=65536`, a 65,536-byte stack, and the separate LLD's
+default data-before-stack layout. No Windows execution or complete WANI SDK
+link was performed. The production linker remains a design choice to make
+together with the WANI module ABI.
+
+The experiment also exposed these tool-specific limits:
+
+- The Zig driver rejected `--import-memory=wani_v4,memory`, including when
+  supplied with `-Xlinker`.
+- The Zig driver and the separately installed LLD 21 rejected
+  `--no-stack-first`. The latter's default layout was checked in the output.
+- A combined Zig/C relocatable-object build did not retain the expected Zig
+  export symbols in this experiment. Separate object compilation resolved it;
+  the underlying cause was not investigated.
+- `zig objdump -t` rejected `-t`; LLVM output and direct module-section inspection
+  supplied the required evidence.
+
+Thus `build.zig` can own the build without requiring the translator to be
+implemented in Zig. A claim that the current Zig executable alone implements
+all WANI link options is not supported by this experiment.
+
+WANI can change its module ABI. Toolchain-friendly memory naming and runtime
+stack initialization are candidates to remove the current linker-specific
+requirements. Neither change was implemented in this experiment. Startup must
+be addressed before any automatically invoked Wasm start function can use the
+stack. The checked WANI revision sets secondary stack pointers after instance
+creation, which is insufficient evidence for arbitrary module start code.
+
+During the audit, the live WANI worktree briefly contained merge-conflict
+markers. Follow-up startup checks used the recorded WANI commit instead.
+No WANI files were changed. The temporary compiler experiment was removed.
