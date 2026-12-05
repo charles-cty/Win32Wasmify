@@ -5,7 +5,7 @@ use num_traits::ToPrimitive;
 
 use crate::execute::{Failure, FailureKind, Machine};
 use crate::model::Program;
-use crate::value::Value;
+use crate::value::{Bits, Value};
 
 pub struct X86<'a> {
     pub machine: Machine<'a>,
@@ -13,6 +13,51 @@ pub struct X86<'a> {
 }
 
 impl<'a> X86<'a> {
+    pub fn user32(program: &'a Program) -> Result<Self, Failure> {
+        let mut runtime = Self {
+            machine: Machine::new(program)?,
+            guest_instructions: 0,
+        };
+        // The application profile uses flat 32-bit code and data segments.
+        let attributes = program.find("seg_hidden_attrs").ok_or_else(|| Failure {
+            kind: FailureKind::Capability("segment attributes are absent".into()),
+            trace: vec![],
+        })?;
+        let limits = program.find("seg_hidden_limits").ok_or_else(|| Failure {
+            kind: FailureKind::Capability("segment limits are absent".into()),
+            trace: vec![],
+        })?;
+        let selectors = program.find("seg_visibles").ok_or_else(|| Failure {
+            kind: FailureKind::Capability("segment selectors are absent".into()),
+            trace: vec![],
+        })?;
+        let Value::Vector(mut values) = runtime.machine.globals[&attributes].clone() else {
+            return Err(Failure {
+                kind: FailureKind::InvalidModel("segment attribute vector type".into()),
+                trace: vec![],
+            });
+        };
+        for value in &mut values {
+            *value = Value::Bits(Bits::new(16, 0xcf3u32.into()));
+        }
+        values[1] = Value::Bits(Bits::new(16, 0xcfbu32.into()));
+        runtime
+            .machine
+            .globals
+            .insert(attributes, Value::Vector(values));
+        runtime.machine.globals.insert(
+            selectors,
+            Value::Vector(vec![Value::Bits(Bits::new(16, 0x23u32.into())); 6]),
+        );
+        runtime.machine.globals.insert(
+            limits,
+            Value::Vector(vec![Value::Bits(Bits::new(32, u32::MAX.into())); 6]),
+        );
+        runtime.configure("app_view", 1.into())?;
+        runtime.configure("rflags", 2.into())?;
+        Ok(runtime)
+    }
+
     pub fn user64(program: &'a Program) -> Result<Self, Failure> {
         let mut runtime = Self {
             machine: Machine::new(program)?,

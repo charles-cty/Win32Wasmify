@@ -65,12 +65,33 @@ The host checks currently cover:
 These checks establish the tested behavior of the frontend and host evaluator.
 They do not establish complete x86 coverage or equivalence to native Windows.
 
+## PE image loader
+
+The loader parses PE32 and PE32+ headers, maps sections with zero-filled tails,
+applies HIGHLOW or DIR64 relocations, and computes page access permissions.
+It reads imports by name or ordinal, exports and forwarders, TLS metadata,
+and x64 runtime-function records. IAT writes occur after all requested symbols
+resolve. The module registry follows forwarders and detects forwarding cycles.
+TLS and unwind parsing provide metadata; lifecycle and exception execution still
+need implementations.
+
+`zig build fixtures` uses `zig cc` and `zig dlltool` to build real Windows
+executables, import libraries, and DLLs. Integration tests execute both PE widths
+through the Sail decoder at their preferred base and at bases on both sides of
+it. They also execute cross-module calls through name and ordinal IAT entries.
+PE32 entry configuration uses flat 32-bit user segments. Images with imports
+execute against the supplied test DLL; a Windows API bridge remains open.
+
+Use `cargo run --locked -- inspect-pe IMAGE.exe` to inspect the parsed image.
+The loader reports malformed input, missing imports, unsupported relocation types,
+and resource limits separately.
+
 ## Remaining acceptance work
 
 | Component | Required work |
 | --- | --- |
 | Semantic validation | Type verification, complete external preconditions, execution profile, broader independent comparisons |
-| PE runtime | PE32/PE32+ parsing, image mappings, relocations, import binding, startup, TLS and DLL lifecycle |
+| PE runtime | Loader validation beyond the current fixtures, delayed imports, startup, TLS setup, and DLL lifecycle |
 | Zig backend | Structured syntax representation and printer, exact generic runtime, model-to-Zig lowering |
 | Partial evaluation | Static decoder and operand specialization, budgets, residual execution, invalidation guards |
 | Control-flow optimization | Block tail calls, labelled-switch regions, annotation validation, state materialization |

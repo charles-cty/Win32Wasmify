@@ -3,6 +3,8 @@ pub mod effects;
 pub mod execute;
 pub mod memory;
 pub mod model;
+pub mod modules;
+pub mod pe;
 pub mod primitive;
 pub mod runtime;
 pub mod value;

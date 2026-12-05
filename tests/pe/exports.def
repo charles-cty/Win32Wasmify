@@ -1,0 +1,7 @@
+LIBRARY exports.dll
+EXPORTS
+    named @3
+    ordinal=named @7 NONAME
+    alias=named @9
+    forwarded=exports.named @11
+    cycle=exports.cycle @12

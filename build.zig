@@ -5,6 +5,10 @@ pub fn build(b: *std.Build) void {
     host_test.setCwd(b.path("."));
     const test_step = b.step("test", "Export the model and run host integration tests");
     test_step.dependOn(&host_test.step);
+    const fixtures = b.addSystemCommand(&.{ "bash", "tools/build-fixtures.sh" });
+    fixtures.setCwd(b.path("."));
+    host_test.step.dependOn(&fixtures.step);
+    b.step("fixtures", "Build Windows PE integration fixtures with zig cc").dependOn(&fixtures.step);
     const check = b.step("check-toolchain", "Compile and validate Zig/C modules at both Wasm widths");
     inline for (.{ .wasm32, .wasm64 }) |arch| {
         const target = b.resolveTargetQuery(.{

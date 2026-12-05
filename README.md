@@ -13,8 +13,11 @@ The Rust host tools load the pinned Sail model IR, build its control-flow and
 effect information, and execute instructions through the model's decoder.
 The reference checks cover register slices, overlapping instruction streams,
 guest stack transfers, and selected arithmetic and shift boundaries.
-Zig x86 generation, PE loading, specialization, and WANI execution remain in
-development. See the [implementation status](docs/implementation.md).
+The PE loader maps and relocates PE32/PE32+ images and binds name or ordinal
+imports, including exported forwarders. Real PE fixtures execute through the
+host model, including calls into a loaded DLL. Zig x86 generation, specialization,
+Windows process startup, and WANI execution remain in development. See the
+[implementation status](docs/implementation.md).
 
 - [Design proposal](docs/design.md)
 - [Source audit and compiler checks](docs/feasibility.md)

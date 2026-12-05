@@ -1,0 +1,4 @@
+LIBRARY services.dll
+EXPORTS
+    named @3
+    ordinal @7 NONAME

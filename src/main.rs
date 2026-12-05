@@ -17,6 +17,24 @@ fn main() {
 fn run() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     match arguments.as_slice() {
+        [command, path] if command == "inspect-pe" => {
+            let image = win32wasmify::pe::Image::parse(fs::read(path)?)?;
+            let loaded = image.load(image.preferred_base)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "architecture": image.architecture,
+                    "preferred_base": image.preferred_base,
+                    "entry": loaded.entry,
+                    "image_size": image.image_size,
+                    "sections": image.sections,
+                    "imports": loaded.imports,
+                    "exports": loaded.exports,
+                    "tls": loaded.tls,
+                    "runtime_functions": loaded.runtime_functions,
+                }))?
+            );
+        }
         [command, path] if command == "inspect-model" => {
             let program = Program::parse(&fs::read_to_string(path)?)?;
             let analysis = Analysis::compute(&program);
@@ -55,7 +73,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             );
         }
         _ => {
-            return Err("usage: win32wasmify inspect-model MODEL.ir\n       win32wasmify eval-model MODEL.ir FUNCTION [VALUE ...]\nvalues: (), true, false, 0xHEX, decimal integer, flags:0xHEX".into());
+            return Err("usage: win32wasmify inspect-model MODEL.ir\n       win32wasmify inspect-pe IMAGE.exe\n       win32wasmify eval-model MODEL.ir FUNCTION [VALUE ...]\nvalues: (), true, false, 0xHEX, decimal integer, flags:0xHEX".into());
         }
     }
     Ok(())
