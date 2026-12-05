@@ -1,6 +1,10 @@
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
+    const host_test = b.addSystemCommand(&.{ "cargo", "test", "--locked", "-p", "win32wasmify" });
+    host_test.setCwd(b.path("."));
+    const test_step = b.step("test", "Export the model and run host integration tests");
+    test_step.dependOn(&host_test.step);
     const check = b.step("check-toolchain", "Compile and validate Zig/C modules at both Wasm widths");
     inline for (.{ .wasm32, .wasm64 }) |arch| {
         const target = b.resolveTargetQuery(.{
@@ -49,5 +53,6 @@ pub fn build(b: *std.Build) void {
         command.setCwd(b.path("."));
         const step = b.step("model-" ++ format, "Build the pinned x86 model as " ++ format);
         step.dependOn(&command.step);
+        host_test.step.dependOn(&command.step);
     }
 }

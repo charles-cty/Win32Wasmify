@@ -1,0 +1,379 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
+use num_bigint::BigInt;
+use num_traits::{One, ToPrimitive};
+use win32wasmify::cfg::ControlFlow;
+use win32wasmify::effects::Analysis;
+use win32wasmify::execute::{FailureKind, Machine};
+use win32wasmify::memory::Permissions;
+use win32wasmify::model::Program;
+use win32wasmify::runtime::X86;
+use win32wasmify::value::{Bits, Value};
+
+fn project() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn model() -> &'static Program {
+    static MODEL: OnceLock<Program> = OnceLock::new();
+    MODEL.get_or_init(|| {
+        let path = project().join("build/model/x86.ir");
+        let contents = fs::read_to_string(&path)
+            .expect("run `zig build model-ir` before the model integration tests");
+        Program::parse(&contents).expect("load the pinned model")
+    })
+}
+
+fn flags(machine: &X86<'_>) -> u64 {
+    let Value::Struct { fields, .. } = machine.register("rflags").unwrap() else {
+        panic!("RFLAGS type")
+    };
+    fields
+        .values()
+        .next()
+        .unwrap()
+        .bits()
+        .unwrap()
+        .value
+        .to_u64()
+        .unwrap()
+}
+
+fn bits(value: u64, width: u32) -> Value {
+    Value::Bits(Bits::new(width, value.into()))
+}
+
+#[test]
+fn full_export_has_valid_control_flow_and_closed_external_catalog() {
+    let model = model();
+    for function in model.functions.values() {
+        ControlFlow::build(&function.body)
+            .unwrap_or_else(|error| panic!("{}: {error}", model.name(function.name)));
+    }
+    let analysis = Analysis::compute(model);
+    for effects in analysis.effects.values() {
+        assert!(effects.unknown.is_empty(), "{:?}", effects.unknown);
+    }
+    let decoder = model.find("x86_fetch_decode_execute").unwrap();
+    assert!(analysis.effects[&decoder].reads_memory);
+    assert!(analysis.effects[&decoder].writes_memory);
+    assert!(analysis.effects[&decoder].may_raise);
+    let add = model.find("gpr_add_spec_8").unwrap();
+    assert!(!analysis.effects[&add].reads_memory);
+    assert!(!analysis.effects[&add].writes_memory);
+}
+
+#[test]
+fn mathematical_integers_and_wide_bits_are_not_narrowed_to_i128() {
+    let mut machine = Machine::new(model()).unwrap();
+    let left = (BigInt::one() << 200u32) + BigInt::from(19);
+    let result = machine
+        .call_checked(
+            "loghead_int",
+            vec![Value::Integer(201.into()), Value::Integer(left.clone())],
+        )
+        .unwrap();
+    assert_eq!(result, Value::Integer(left.clone()));
+    let result = machine
+        .call_checked("pow2", vec![Value::Integer(200.into())])
+        .unwrap();
+    assert_eq!(result, Value::Integer(BigInt::one() << 200u32));
+    let result = machine
+        .call_checked(
+            "bits_of_int",
+            vec![Value::Integer(-left.clone()), Value::Integer(257.into())],
+        )
+        .unwrap();
+    let wide = Bits::from_integer(257, &(-left.clone()));
+    assert_eq!(wide.signed(), -left);
+    assert_eq!(result, Value::Bits(wide.clone()));
+    assert_eq!(wide.slice(200, 57).unwrap().width, 57);
+}
+
+#[test]
+fn raw_decoder_preserves_register_slices_and_rex_selection() {
+    let cases: [(Vec<u8>, u64, u64); 4] = [
+        (vec![0xb0, 0x5a], 0x1122334455667788, 0x112233445566775a),
+        (vec![0xb4, 0x5a], 0x1122334455667788, 0x1122334455665a88),
+        (
+            vec![0x66, 0xb8, 0x5a, 0xa5],
+            0x1122334455667788,
+            0x112233445566a55a,
+        ),
+        (
+            vec![0xb8, 0x5a, 0xa5, 0x3c, 0xc3],
+            0x1122334455667788,
+            0x00000000c33ca55a,
+        ),
+    ];
+    for (bytes, initial, expected) in cases {
+        let mut runtime = X86::user64(model()).unwrap();
+        runtime
+            .machine
+            .memory
+            .map(0x10000, bytes.clone(), Permissions::READ_EXECUTE)
+            .unwrap();
+        runtime.configure("rip", 0x10000.into()).unwrap();
+        runtime.configure("rax", BigInt::from(initial)).unwrap();
+        runtime.run_until(0x10000 + bytes.len() as u64, 1).unwrap();
+        assert_eq!(runtime.register("rax").unwrap(), &bits(expected, 64));
+    }
+    let mut runtime = X86::user64(model()).unwrap();
+    runtime
+        .machine
+        .memory
+        .map(0x10000, vec![0x40, 0xb4, 0x5a], Permissions::READ_EXECUTE)
+        .unwrap();
+    runtime.configure("rip", 0x10000.into()).unwrap();
+    runtime
+        .configure("rax", BigInt::from(0x1122334455667788u64))
+        .unwrap();
+    runtime.configure("rsp", 0x2080.into()).unwrap();
+    runtime.step().unwrap();
+    assert_eq!(
+        runtime.register("rax").unwrap(),
+        &bits(0x1122334455667788, 64)
+    );
+    assert_eq!(runtime.register("rsp").unwrap(), &bits(0x205a, 64));
+}
+
+#[test]
+fn generic_dispatch_executes_unpredicted_and_overlapping_targets() {
+    // Jump into the immediate of a different valid instruction stream.
+    let code = vec![0xeb, 0x01, 0xb8, 0xb0, 0x5a, 0x90, 0x90];
+    let mut runtime = X86::user64(model()).unwrap();
+    runtime
+        .machine
+        .memory
+        .map(0x10000, code, Permissions::READ_EXECUTE)
+        .unwrap();
+    runtime.configure("rip", 0x10000.into()).unwrap();
+    runtime.run_until(0x10007, 5).unwrap();
+    assert_eq!(runtime.register("rax").unwrap(), &bits(0x5a, 64));
+    assert_eq!(runtime.guest_instructions, 4);
+}
+
+#[test]
+fn guest_call_and_altered_return_use_guest_memory_stack() {
+    // call +0; pop rax; add rax, 6; push rax; ret; mov al, 0x5a
+    let code = vec![
+        0xe8, 0, 0, 0, 0, 0x58, 0x48, 0x83, 0xc0, 6, 0x50, 0xc3, 0xb0, 0x5a,
+    ];
+    let mut runtime = X86::user64(model()).unwrap();
+    runtime
+        .machine
+        .memory
+        .map(0x10000, code, Permissions::READ_EXECUTE)
+        .unwrap();
+    runtime
+        .machine
+        .memory
+        .map(0x20000, vec![0; 256], Permissions::READ_WRITE)
+        .unwrap();
+    runtime.configure("rip", 0x10000.into()).unwrap();
+    runtime.configure("rsp", 0x20100.into()).unwrap();
+    // Overwrite the return address with the final MOV entry (base + 12).
+    // The immediate 7 takes the call-pop value (base + 5) there.
+    runtime
+        .machine
+        .memory
+        .protect(0x10000, 14, Permissions::READ_WRITE)
+        .unwrap();
+    runtime.machine.memory.write(0x10009, &[7]).unwrap();
+    runtime
+        .machine
+        .memory
+        .protect(0x10000, 14, Permissions::READ_EXECUTE)
+        .unwrap();
+    runtime.run_until(0x1000e, 8).unwrap();
+    assert_eq!(runtime.register("rax").unwrap(), &bits(0x1005a, 64));
+    assert_eq!(runtime.register("rsp").unwrap(), &bits(0x20100, 64));
+}
+
+#[test]
+fn model_gap_and_architectural_fault_are_distinct() {
+    let mut runtime = X86::user64(model()).unwrap();
+    runtime
+        .machine
+        .memory
+        .map(0x10000, vec![0x0f, 0x0b], Permissions::READ_EXECUTE)
+        .unwrap();
+    runtime.configure("rip", 0x10000.into()).unwrap();
+    assert!(matches!(
+        runtime.step().unwrap_err().kind,
+        FailureKind::ArchitecturalFault(_)
+    ));
+    let mut runtime = X86::user64(model()).unwrap();
+    runtime
+        .machine
+        .memory
+        .map(0x10000, vec![0xcc], Permissions::READ_EXECUTE)
+        .unwrap();
+    runtime.configure("rip", 0x10000.into()).unwrap();
+    assert!(matches!(
+        runtime.step().unwrap_err().kind,
+        FailureKind::Capability(_)
+    ));
+}
+
+struct TemporaryInput {
+    path: PathBuf,
+}
+
+impl TemporaryInput {
+    fn new(bytes: &[u8]) -> Self {
+        let directory = project().join("build/integration");
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join(format!("reference-{}.bin", std::process::id()));
+        fs::write(&path, bytes).unwrap();
+        Self { path }
+    }
+}
+
+impl Drop for TemporaryInput {
+    fn drop(&mut self) {
+        fs::remove_file(&self.path).unwrap();
+    }
+}
+
+fn reference(program: &Path, initial: u64, code_length: u64) -> BTreeMap<String, u64> {
+    let output = Command::new(project().join("build/model/x86-reference"))
+        .args([
+            "-b",
+            &format!("0x10000,{}", program.display()),
+            "-C",
+            "set64bit=1",
+            "-C",
+            "app_view=1",
+            "-C",
+            "rip=0x10000",
+            "-C",
+            &format!("ha={:#x}", 0x10000 + code_length),
+            "-C",
+            "rflags=0x2",
+            "-C",
+            &format!("rax={initial:#x}"),
+        ])
+        .output()
+        .expect("run `zig build model-c` before the model integration tests");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Steps = 1"), "{text}");
+    text.lines()
+        .filter_map(|line| {
+            let (name, value) = line.split_once(" = 0x")?;
+            Some((name.to_owned(), u64::from_str_radix(value, 16).unwrap()))
+        })
+        .collect()
+}
+
+#[test]
+fn decoded_execution_matches_the_independent_sail_c_backend() {
+    let cases = [
+        (
+            vec![0x48, 0x83, 0xc0, 1],
+            vec![0, 0x7f, 0x7fffffffffffffff, 0xffffffffffffffff],
+        ),
+        (
+            vec![0x48, 0x83, 0xe8, 1],
+            vec![0, 1, 0x8000000000000000, 0xffffffffffffffff],
+        ),
+        (vec![0x48, 0xc1, 0xe0, 0], vec![1, 0x8000000000000001]),
+        (vec![0x48, 0xc1, 0xe0, 64], vec![1, 0x8000000000000001]),
+        (vec![0x48, 0xc1, 0xe0, 65], vec![1, 0x8000000000000001]),
+    ];
+    for (code, inputs) in cases {
+        let input = TemporaryInput::new(&code);
+        for initial in inputs {
+            let expected = reference(&input.path, initial, code.len() as u64);
+            let mut runtime = X86::user64(model()).unwrap();
+            runtime
+                .machine
+                .memory
+                .map(0x10000, code.clone(), Permissions::READ_EXECUTE)
+                .unwrap();
+            runtime.configure("rip", 0x10000.into()).unwrap();
+            runtime.configure("rax", BigInt::from(initial)).unwrap();
+            runtime.run_until(0x10000 + code.len() as u64, 1).unwrap();
+            for (name, value) in expected {
+                if name == "rflags" {
+                    assert_eq!(flags(&runtime), value, "{code:02x?}, initial {initial:#x}");
+                } else {
+                    assert_eq!(
+                        runtime.register(&name).unwrap(),
+                        &bits(value, 64),
+                        "{name}: {code:02x?}, initial {initial:#x}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn eight_bit_additions_at_structured_boundaries_match_an_independent_integer_derivation() {
+    let program = model();
+    let flags_type = program.find("rflagsbits").unwrap();
+    let field = program.structs[&flags_type][0].0;
+    let mut machine = Machine::new(program).unwrap();
+    let result_type = &program.signatures[&program.find("gpr_add_spec_1").unwrap()].result;
+    let win32wasmify::model::Type::Struct(result_type) = result_type else {
+        panic!("return tuple")
+    };
+    let fields = &program.tuple_fields[result_type];
+    for left in 0u32..256 {
+        for right in [0u32, 1, 15, 16, 127, 128, 255, 255 - left] {
+            let input_flags = Value::Struct {
+                ty: flags_type,
+                fields: [(field, bits(0x202, 32))].into(),
+            };
+            let result = machine
+                .call_checked(
+                    "gpr_add_spec_1",
+                    vec![bits(left.into(), 8), bits(right.into(), 8), input_flags],
+                )
+                .unwrap();
+            let Value::Struct { fields: values, .. } = result else {
+                panic!("return tuple")
+            };
+            let sum = left + right;
+            let low = sum & 255;
+            let carry = u32::from(sum > 255);
+            let parity = u32::from(low.count_ones() % 2 == 0) << 2;
+            let auxiliary = u32::from((left & 15) + (right & 15) > 15) << 4;
+            let zero = u32::from(low == 0) << 6;
+            let sign = low & 128;
+            let signed_sum = (left as u8 as i8 as i16) + (right as u8 as i8 as i16);
+            let overflow = u32::from(!(-128..=127).contains(&signed_sum)) << 11;
+            let expected_flags = 0x202 | carry | parity | auxiliary | zero | sign | overflow;
+            assert_eq!(values[&fields[0]], bits(low.into(), 8));
+            let Value::Struct {
+                fields: actual_flags,
+                ..
+            } = &values[&fields[1]]
+            else {
+                panic!("flags record")
+            };
+            assert_eq!(
+                actual_flags[&field],
+                bits(expected_flags.into(), 32),
+                "{left} + {right}"
+            );
+            assert_eq!(
+                values[&fields[2]],
+                Value::Struct {
+                    ty: flags_type,
+                    fields: [(field, bits(0, 32))].into()
+                }
+            );
+        }
+    }
+}

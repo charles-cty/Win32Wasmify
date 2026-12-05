@@ -9,9 +9,12 @@ interpreter work.
 
 ## Status
 
-This repository contains the initial design, pinned model and compiler sources,
-and build tooling for model exports and Zig/C Wasm integration checks. It has no
-PE translator, generated Zig x86 executor, or WANI integration yet.
+The Rust host tools load the pinned Sail model IR, build its control-flow and
+effect information, and execute instructions through the model's decoder.
+The reference checks cover register slices, overlapping instruction streams,
+guest stack transfers, and selected arithmetic and shift boundaries.
+Zig x86 generation, PE loading, specialization, and WANI execution remain in
+development. See the [implementation status](docs/implementation.md).
 
 - [Design proposal](docs/design.md)
 - [Source audit and compiler checks](docs/feasibility.md)
@@ -29,6 +32,15 @@ After installing Sail and its Isla plugin as described in the development guide:
 ```sh
 zig build model-c
 zig build model-ir
+```
+
+Inspect the model and evaluate one of its instruction-semantic functions:
+
+```sh
+cargo run --locked -- inspect-model build/model/x86.ir
+cargo run --locked -- eval-model build/model/x86.ir gpr_add_spec_8 \
+    0xffffffffffffffff 0x0000000000000001 flags:0x00000002
+zig build test
 ```
 
 ## Requirements

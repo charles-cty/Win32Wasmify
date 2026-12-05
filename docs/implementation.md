@@ -1,0 +1,83 @@
+# Implementation status
+
+The objective remains the full PE-to-Zig-to-WANI pipeline in [design.md](design.md).
+This record separates working components from acceptance work that is still open.
+
+## Model frontend and host execution
+
+The Rust crate uses Isla's parser and normalizes the exported Jib model into
+owned, serializable types. Sail mathematical integers remain arbitrary-precision
+integers. `%i64` conversions check their declared range. Static and dynamic
+bitvectors retain their widths, including zero-width vectors and vectors wider
+than 128 bits. No x86 instruction semantics are written in Rust.
+
+The frontend validates explicit model control transfers. Function effect summaries
+include state access, memory access, write announcements, undefined-value choice,
+events, exceptional state, and unresolved calls. Summaries propagate through
+recursive call graphs. The current x86 export has 669 functions, 36 architectural
+register declarations, 76 external declarations, and 51,541 basic blocks.
+The external catalog is closed for this export; that fact alone does not prove
+that every execution path is supported.
+
+The concrete evaluator uses an explicit stack of model call frames. Its instruction
+and allocation budgets produce resource errors. It implements Sail primitives,
+records, tagged unions, vectors, lists, references, exceptions, and integer and
+bitvector operations. Undefined values use the model's concrete zero policy.
+Unsupported value families produce capability errors.
+
+The model's memory-write announcement primitive is represented as an ordered
+event. Tuple coercions use the export's tuple metadata and check each destination
+field. These paths address the primitive gaps found in the standalone Isla tool;
+they are implemented in the host evaluator, not patched into upstream Isla.
+
+The software memory implementation tracks mappings, access permissions, shared
+backing storage, alias writes, and backing generations. Its byte-progress rules
+are a host validation contract. Native WANI memory and precise Windows exception
+delivery require their own runtime implementation.
+
+`X86::user64` establishes model configuration through its `__SetConfig` function.
+Every instruction then enters the model's own `x86_fetch_decode_execute` path.
+The current dispatcher needs no recovered function or block boundaries. Native
+host call nesting is used only for model operations; guest calls and returns
+use modeled stack memory.
+
+## Validation
+
+Run `zig build test` to build both model exports and run host tests. With current
+exports already present, `cargo test --locked -p win32wasmify` runs the same Rust
+checks directly. Run `zig build check-toolchain` for Zig/C Wasm checks.
+
+The host checks currently cover:
+
+- Model IR control flow and transitive state effects.
+- Constructor-test polarity with two different union constructors.
+- Mathematical integer values beyond 128 bits and 257-bit signed conversion.
+- AL, AH, AX, EAX, and REX/SPL writes with nonzero upper register bits.
+- Execution from an address inside another valid instruction stream.
+- Call/pop and an altered return address through the guest memory stack.
+- Distinct handling for a modeled architectural fault and an unimplemented opcode.
+- 2,048 structured eight-bit addition inputs checked with an independent integer
+  derivation of the result and defined flags.
+- Full general-register and flag comparisons against Sail C for selected add,
+  subtract, and shift boundaries.
+- Aliased storage, split protections, modification generations, and partial writes.
+
+These checks establish the tested behavior of the frontend and host evaluator.
+They do not establish complete x86 coverage or equivalence to native Windows.
+
+## Remaining acceptance work
+
+| Component | Required work |
+| --- | --- |
+| Semantic validation | Type verification, complete external preconditions, execution profile, broader independent comparisons |
+| PE runtime | PE32/PE32+ parsing, image mappings, relocations, import binding, startup, TLS and DLL lifecycle |
+| Zig backend | Structured syntax representation and printer, exact generic runtime, model-to-Zig lowering |
+| Partial evaluation | Static decoder and operand specialization, budgets, residual execution, invalidation guards |
+| Control-flow optimization | Block tail calls, labelled-switch regions, annotation validation, state materialization |
+| WANI integration | Joint module ABI, stack and initialization contract, machine ABI adapters, callbacks and re-entry |
+| Width profiles | Standard wasm32 and native-address wasm64 memory contracts; PE32 pointer and layout conversion |
+| Faults and concurrency | Instruction-fetch permission, precise state, SEH, mutation through aliases, selected atomic and memory-order behavior |
+| End-to-end validation | Windows PE-to-WANI execution, unknown targets, long transfer chains, semantic and performance measurements |
+
+The host evaluator supplies the concrete semantic path for the compiler work.
+It does not substitute for the requested generated Zig runtime.

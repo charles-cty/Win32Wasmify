@@ -146,5 +146,25 @@ cargo test --manifest-path third_party/isla/Cargo.toml \
 Generated files and local build caches are excluded from Git. Keep changes to
 upstream sources as explicit, reviewable patches or upstream commits.
 
+## Host tools
+
+The host compiler uses Rust. It reuses the pinned Isla parser and uses
+`num-bigint` for exact Sail mathematical integers. Cargo.lock fixes the host
+dependency versions separately from Isla's standalone tools.
+
+```sh
+cargo build --locked -p win32wasmify
+cargo run --locked -- inspect-model build/model/x86.ir
+zig build test
+```
+
+For Rust formatting, select this package explicitly. `cargo fmt --all` also
+walks the path dependency's workspace:
+
+```sh
+cargo fmt --package win32wasmify -- --check
+cargo clippy -p win32wasmify --all-targets --no-deps -- -D warnings
+```
+
 The [environment validation record](feasibility.md#environment-preparation)
 lists the checks performed and the remaining external primitive gaps.
