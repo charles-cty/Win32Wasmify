@@ -28,6 +28,7 @@ pub const Api = enum {
 };
 pub const Binding = struct { address: u64, api: Api, parameters: []const abi.Parameter, result: abi.Result, code: []const u8 };
 extern fn w32w_sdk_initialize() void;
+extern fn w32w_swap_last_error_storage(u64) u64;
 extern fn w32w_GetLastError() u32;
 extern fn w32w_SetLastError(u32) void;
 extern fn w32w_GetStdHandle(u32) u64;
@@ -47,7 +48,6 @@ extern fn w32w_GetCurrentThreadId() u32;
 extern fn w32w_GetTickCount() u32;
 extern fn w32w_GetTickCount64() u64;
 extern fn w32w_Sleep(u32) void;
-extern fn w32w_ExitProcess(u32) noreturn;
 
 pub const Bridge = struct {
     allocator: v.Allocator,
@@ -55,6 +55,11 @@ pub const Bridge = struct {
     entries: []const Binding,
     pending_return: ?u64 = null,
     calls: u64 = 0,
+    exit_code: ?u32 = null,
+
+    pub fn selectLastError(self: *Bridge, address: u64) u64 {
+        return if (self.entries.len == 0) 0 else w32w_swap_last_error_storage(address);
+    }
 
     pub fn initialize(self: *Bridge) void {
         if (self.entries.len != 0) w32w_sdk_initialize();
@@ -127,7 +132,10 @@ pub const Bridge = struct {
                 w32w_Sleep(@intCast(args[0]));
                 break :blk 0;
             },
-            .exit_process => w32w_ExitProcess(@intCast(args[0])),
+            .exit_process => blk: {
+                self.exit_code = @intCast(args[0]);
+                break :blk error.ProcessExit;
+            },
             .read_file, .write_file => blk: {
                 if (args[4] != 0) return error.Capability;
                 // Preserve aliases between the data buffer and the DWORD result.

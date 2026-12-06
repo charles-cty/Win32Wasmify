@@ -5,6 +5,7 @@ const X86 = @import("x86.zig").X86;
 const memory = @import("memory.zig");
 const imports = @import("imports.zig");
 const profile = @import("profile.zig");
+const startup = @import("startup.zig");
 pub var last_error: u32 = 0;
 pub var last_staged: u64 = 0;
 pub var last_fallback: u64 = 0;
@@ -13,6 +14,7 @@ pub var last_lowered: u64 = 0;
 pub var last_effects: u64 = 0;
 pub var last_promoted: u64 = 0;
 pub var last_imports: u64 = 0;
+pub var last_callbacks: u64 = 0;
 const Protection = struct { start: u32, length: u32, read: bool, write: bool, execute: bool };
 const Image = struct {
     profile: enum { standard32, wani_native64 },
@@ -25,9 +27,10 @@ const Image = struct {
     protections: []const Protection,
     thunk_base: u64,
     imports: []const imports.Binding,
+    thread: startup.Thread,
 };
 
-pub fn run(model: []const u8, stages: []const u8, image: []const u8, bytes: []const u8, thunks: []const u8) i32 {
+pub fn run(model: []const u8, stages: []const u8, image: []const u8, bytes: []const u8, thunks: []const u8, thread: []const u8) i32 {
     if (memory.native64) {
         if (builtin.cpu.arch != .wasm64) @compileError("wani_native64 requires wasm64");
     } else if (builtin.cpu.arch != .wasm32) @compileError("standard32 requires wasm32");
@@ -39,13 +42,14 @@ pub fn run(model: []const u8, stages: []const u8, image: []const u8, bytes: []co
     last_effects = 0;
     last_promoted = 0;
     last_imports = 0;
-    return execute(model, stages, image, bytes, thunks) catch |err| {
+    last_callbacks = 0;
+    return execute(model, stages, image, bytes, thunks, thread) catch |err| {
         last_error = @intFromError(err);
         return -1;
     };
 }
 
-fn execute(model: []const u8, stages: []const u8, image: []const u8, bytes: []const u8, thunks: []const u8) !i32 {
+fn execute(model: []const u8, stages: []const u8, image: []const u8, bytes: []const u8, thunks: []const u8, thread: []const u8) !i32 {
     const allocator = std.heap.wasm_allocator;
     const parsed = try std.json.parseFromSlice(Image, allocator, image, .{});
     defer parsed.deinit();
@@ -84,23 +88,23 @@ fn execute(model: []const u8, stages: []const u8, image: []const u8, bytes: []co
     defer allocator.free(stack);
     @memset(stack, 0);
     try cpu.machine.memory.map(config.stack_base, stack, .read_write);
-    const pointer = config.stack_base + config.stack_bytes - @as(u32, if (config.guest64) 40 else 4);
-    var return_address: [8]u8 = undefined;
-    std.mem.writeInt(u64, &return_address, config.stop, .little);
-    try cpu.machine.memory.write(pointer, return_address[0..if (config.guest64) @as(usize, 8) else 4]);
-    try cpu.configure("rip", config.entry);
-    try cpu.configure("rsp", pointer);
+    try startup.initialize(&cpu, config.guest64, config.thread, thread);
+    const previous_error = if (profile.has_imports) bridge.selectLastError(config.thread.last_error) else 0;
+    defer {
+        if (profile.has_imports) _ = bridge.selectLastError(previous_error);
+    }
     cpu.machine.compiled_calls = 0;
     cpu.machine.lowered_instructions = 0;
     cpu.machine.effect_instructions = 0;
     cpu.machine.promoted_instructions = 0;
     var context: @import("flow.zig").Context = .{ .cpu = &cpu, .stop = config.stop, .remaining = 10_000_000 };
-    if (@import("execution_options").regions) {
-        @import("regions.zig").run(&context);
-    } else {
-        @import("blocks.zig").run(&context);
-    }
-    if (context.failure) |failure| return failure;
-    const result = (try (try cpu.machine.register("rax")).bv()).data.toInt(u64) catch return error.InvalidModel;
+    const stack_top = config.stack_base + config.stack_bytes;
+    last_callbacks += try startup.callbacks(&context, config.guest64, config.thread, config.base, stack_top, 1);
+    const result = startup.invoke(&context, config.guest64, config.entry, stack_top, &.{}) catch |failure| exit: {
+        if (failure != error.ProcessExit) return failure;
+        context.failure = null;
+        break :exit bridge.exit_code orelse return error.InvalidModel;
+    };
+    last_callbacks += try startup.callbacks(&context, config.guest64, config.thread, config.base, stack_top, 0);
     return @bitCast(@as(u32, @truncate(result)));
 }

@@ -22,4 +22,10 @@ for architecture in x86 x86_64; do
     zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector \
         -fno-builtin -O2 -nostdlib tests/pe/win32-api.c "build/fixtures/kernel32-$width.lib" \
         -Wl,-e,entry -Wl,--subsystem,console -o "build/fixtures/win32-api$width.exe"
+    zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector \
+        -fno-builtin -O1 -nostdlib tests/pe/tls.c \
+        -Wl,-e,entry -Wl,--subsystem,console -o "build/fixtures/tls$width.exe"
+    zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector \
+        -fno-builtin -O1 -nostdlib -DWITH_API tests/pe/tls.c "build/fixtures/kernel32-$width.lib" \
+        -Wl,-e,entry -Wl,--subsystem,console -o "build/fixtures/tls-api$width.exe"
 done

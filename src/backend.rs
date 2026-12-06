@@ -281,6 +281,7 @@ pub fn emit_runtime_with_entries(
         ("x86.zig", include_str!("../runtime/x86.zig")),
         ("abi.zig", include_str!("../runtime/abi.zig")),
         ("imports.zig", include_str!("../runtime/imports.zig")),
+        ("startup.zig", include_str!("../runtime/startup.zig")),
     ] {
         fs::write(directory.join(name), source)?;
     }
@@ -320,6 +321,7 @@ struct ImageManifest {
     protections: Vec<Protection>,
     thunk_base: u64,
     imports: Vec<crate::api::Binding>,
+    thread: crate::startup::Thread,
 }
 
 pub fn emit_pe(
@@ -359,15 +361,23 @@ pub fn emit_pe_with_hints(
         )
         .into());
     }
-    if loaded.tls.is_some() {
-        return Err(
-            PeError::Unsupported("generated TLS initialization is not available".into()).into(),
-        );
-    }
     if image.directory(13).size != 0 || image.directory(14).size != 0 {
         return Err(PeError::Unsupported("delayed imports or CLR startup".into()).into());
     }
-    let stack_bytes = u32::try_from(image.stack_reserve.max(0x10000))?;
+    if loaded.tls.as_ref().is_some_and(|tls| tls.zero_fill != 0) {
+        return Err(PeError::Unsupported(
+            "Windows initialization for nonzero TLS SizeOfZeroFill is not established".into(),
+        )
+        .into());
+    }
+    let stack_bytes = u32::try_from(
+        image
+            .stack_reserve
+            .max(0x10000)
+            .checked_add(0xffff)
+            .ok_or("stack reservation overflow")?
+            & !0xffff,
+    )?;
     if stack_bytes > 64 * 1024 * 1024 {
         return Err(PeError::Limit("initial guest stack exceeds 64 MiB".into()).into());
     }
@@ -403,6 +413,18 @@ pub fn emit_pe_with_hints(
             & !0xffff;
     }
     let bound = crate::api::bind(&mut loaded, thunk_base)?;
+    let environment_base = image_end
+        .max(bound.base + bound.bytes.len() as u64)
+        .max(stop + 0x10000)
+        .checked_add(0xffff)
+        .ok_or("thread placement overflow")?
+        & !0xffff;
+    let thread = crate::startup::ThreadImage::prepare(
+        &mut loaded,
+        environment_base,
+        stack_base,
+        stack_bytes,
+    )?;
     let has_imports = !bound.entries.is_empty();
     let manifest = ImageManifest {
         profile,
@@ -425,12 +447,14 @@ pub fn emit_pe_with_hints(
             .collect(),
         thunk_base: bound.base,
         imports: bound.entries,
+        thread: thread.thread,
     };
     let entries = crate::stage::image_with_hints(
         program,
         &loaded,
         image.architecture == Architecture::X64,
         hints,
+        Some(environment_base),
     )?;
     let groups = hints.groups(base, entries.keys().copied())?;
     emit_runtime_with_entries(program, directory, profile, entries)?;
@@ -443,6 +467,7 @@ pub fn emit_pe_with_hints(
         serde_json::to_vec_pretty(hints)?,
     )?;
     fs::write(directory.join("image.mem"), &loaded.bytes)?;
+    fs::write(directory.join("thread.mem"), &thread.bytes)?;
     fs::write(directory.join("imports.bin"), &bound.bytes)?;
     fs::write(
         directory.join("wani_bridge.c"),
@@ -494,6 +519,7 @@ pub fn emit_pe_with_hints(
                 Expression::Builtin("embedFile", vec![Expression::String("image.json".into())]),
                 Expression::Builtin("embedFile", vec![Expression::String("image.mem".into())]),
                 Expression::Builtin("embedFile", vec![Expression::String("imports.bin".into())]),
+                Expression::Builtin("embedFile", vec![Expression::String("thread.mem".into())]),
             ],
         ))],
     });
@@ -513,6 +539,7 @@ pub fn emit_pe_with_hints(
         ("translation_effects", "last_effects"),
         ("translation_promoted", "last_promoted"),
         ("translation_imports", "last_imports"),
+        ("translation_tls_callbacks", "last_callbacks"),
     ] {
         module.functions.push(Function {
             name: export.into(),

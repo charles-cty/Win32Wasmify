@@ -81,8 +81,8 @@ applies HIGHLOW or DIR64 relocations, and computes page access permissions.
 It reads imports by name or ordinal, exports and forwarders, TLS metadata,
 and x64 runtime-function records. IAT writes occur after all requested symbols
 resolve. The module registry follows forwarders and detects forwarding cycles.
-TLS and unwind parsing provide metadata; lifecycle and exception execution still
-need implementations.
+TLS metadata also drives primary-thread initialization and executable TLS
+callbacks. DLL lifecycle and unwind-based exception execution remain open.
 
 `zig build fixtures` uses `zig cc` and `zig dlltool` to build real Windows
 executables, import libraries, and DLLs. Integration tests execute both PE widths
@@ -101,7 +101,7 @@ and resource limits separately.
 | Component | Required work |
 | --- | --- |
 | Semantic validation | Type verification, complete external preconditions, execution profile, broader independent comparisons |
-| PE runtime | Loader validation beyond the current fixtures, delayed imports, startup, TLS setup, and DLL lifecycle |
+| PE runtime | Multiple-module and secondary-thread TLS, nonzero TLS SizeOfZeroFill semantics, full process parameters, delayed imports and DLL lifecycle |
 | Zig backend | Direct lowering of remaining state and memory effects, generic-runtime coverage and optimization |
 | Partial evaluation | Unbounded effectful loops, residual external operations, specialization code-size policy |
 | Control-flow optimization | Larger block formation, local register allocation within regions, richer annotation validation, fault and callback state materialization |
@@ -187,10 +187,11 @@ execute permission separately, and records write progress at a protection fault.
 `emit-pe` produces a standalone Zig project with a relocated image, protection
 metadata, model archive, shared runtime, and generated entry functions. The
 current entry profile supports import-free executable images and selected Win32
-imports in native64. TLS, delayed imports, and CLR startup are explicit capability
-errors. Its guest stack
-and return boundary are synthetic entry state; Windows process startup remains
-required work.
+imports in native64. It creates pointer-width-specific thread memory, installs
+static TLS templates and runs executable TLS callbacks around the entry call.
+Nonzero TLS `SizeOfZeroFill`, delayed imports and CLR startup report capability
+errors. Its loader call boundaries are synthetic. Full Windows process startup
+remains required work.
 
 The generated build defaults to the `standard32` software-address profile. It can
 execute either guest width, including PE32+ addresses above 4 GiB. The launcher
@@ -491,6 +492,31 @@ and broader performance acceptance still open.
 
 ## WANI SDK startup and selected system imports
 
+Generated startup creates a PE-width TEB prefix with stack bounds, self pointer,
+process and thread IDs, static TLS pointer, PEB pointer and LastError. The PEB
+contains the image-base field. Other process-parameter and loader records remain
+open. The software profile uses deterministic IDs; native64 obtains WANI IDs.
+Static TLS templates receive their declared alignment, a module slot and a
+DWORD index written before callbacks. The initial stack reservation rounds up
+to 64 KiB. FS/GS and the relevant MSR are architectural configuration, using the
+pinned Sail model's existing segment rules.
+
+The loader invokes executable TLS callbacks for process attach, then the image
+entry, then process detach. Each call has a guest return boundary. PE32 callback
+arguments use stack slots and model-executed stdcall cleanup. Win64 calls use
+integer registers and shadow space. Callback arrays are read from current guest
+memory, so earlier callbacks can replace later entries. Generated dispatch
+retains the generic escape for new targets. One instruction budget covers all
+startup calls. Faults terminate execution with committed state preserved; guest
+exception-handler dispatch remains open.
+
+The WANI SDK's `wani_swap_last_error_storage` selects the PE TEB's DWORD field
+for the current execution thread. SDK and machine-code accesses then share the
+same storage. The launcher restores the preceding selection before freeing
+thread memory. Process exit from the image entry is captured by the loader so
+it can run TLS detach before returning the 32-bit exit code. DLL and general
+Win32 callback lifecycles remain acceptance work.
+
 The WANI guest SDK separates explicit process initialization from the default
 C `main` entry. The translator supplies `wani_main` and calls the public
 `wani_initialize_guest` function. The default C entry remains a separate archive
@@ -511,8 +537,9 @@ clocks, sleep and process exit. Output ranges use guest mapping permissions.
 File buffers and DWORD counts preserve their original addresses and aliases.
 UTF-16 and narrow file names use bounded copies. Security attributes,
 asynchronous I/O, callbacks and unsupported imports report capability errors.
-The current profile has one guest execution thread. Guest TLS, PEB/TEB access,
-DLL initialization and general Win32 structure conversion remain open.
+The current profile has one guest execution thread. Its PE TEB prefix and static
+TLS are separate from the SDK's Wasm TLS and internal TEB. General process
+parameters, DLL initialization and Win32 structure conversion remain open.
 
 The generated native64 API project uses `build.zig` for both Zig object
 compilation and `zig cc` bridge compilation. Wasm LLD links the shared WANI

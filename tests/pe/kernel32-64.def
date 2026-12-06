@@ -12,3 +12,6 @@ EXPORTS
     QueryPerformanceCounter
     QueryPerformanceFrequency
     GetTickCount64
+    GetCurrentProcessId
+    GetCurrentThreadId
+    ExitProcess

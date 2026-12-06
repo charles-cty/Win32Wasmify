@@ -17,5 +17,6 @@ pub mod residual;
 pub mod runtime;
 pub mod specialize;
 pub mod stage;
+pub mod startup;
 pub mod value;
 pub mod zig;

@@ -5,7 +5,7 @@ pub const Integer = std.math.big.int.Const;
 const Managed = std.math.big.int.Managed;
 pub const Node = @import("data.zig").Value;
 pub const Array = @import("data.zig").Array;
-pub const Error = error{ InvalidModel, Capability, Limit, Assertion, ModelExit, ArchitecturalFault, MemoryFault, OutOfMemory };
+pub const Error = error{ InvalidModel, Capability, Limit, Assertion, ModelExit, ArchitecturalFault, MemoryFault, OutOfMemory, ProcessExit };
 
 pub const Field = struct { symbol: u32, value: Value };
 pub const Record = struct { ty: u32, fields: []const Field };

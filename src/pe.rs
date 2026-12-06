@@ -454,6 +454,7 @@ pub struct Export {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tls {
+    pub directory_address: u64,
     pub template: Vec<u8>,
     pub zero_fill: u32,
     pub index_address: u64,
@@ -794,6 +795,7 @@ impl LoadedImage {
             }
         }
         Ok(Some(Tls {
+            directory_address: self.base + u64::from(directory.rva),
             template,
             index_address,
             callbacks,

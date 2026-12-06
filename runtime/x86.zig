@@ -54,6 +54,22 @@ pub const X86 = struct {
         return self.machine.scalarRegister("rip");
     }
 
+    pub fn threadBase(self: *X86, guest64: bool, address: u64) v.Error!void {
+        var arena = std.heap.ArenaAllocator.init(self.machine.allocator);
+        defer arena.deinit();
+        const allocator = arena.allocator();
+        const bases = try self.machine.register("seg_hidden_bases");
+        const updated = try allocator.dupe(v.Value, bases.vector);
+        updated[if (guest64) @as(usize, 5) else 4] = try v.bitvector(allocator, 64, try v.scalar(allocator, address));
+        try self.machine.setRegister("seg_hidden_bases", .{ .vector = updated });
+        if (guest64) {
+            const msrs = try self.machine.register("msrs");
+            const changed = try allocator.dupe(v.Value, msrs.vector);
+            changed[2] = try v.bitvector(allocator, 64, try v.scalar(allocator, address));
+            try self.machine.setRegister("msrs", .{ .vector = changed });
+        }
+    }
+
     pub fn step(self: *X86) v.Error!void {
         return self.stepAt(try self.pc());
     }

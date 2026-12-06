@@ -213,7 +213,13 @@ pub fn image(
     image: &crate::pe::LoadedImage,
     guest64: bool,
 ) -> Result<BTreeMap<u64, Entry>, Failure> {
-    image_with_hints(program, image, guest64, &crate::hints::Hints::default())
+    image_with_hints(
+        program,
+        image,
+        guest64,
+        &crate::hints::Hints::default(),
+        None,
+    )
 }
 
 pub fn image_with_hints(
@@ -221,8 +227,12 @@ pub fn image_with_hints(
     image: &crate::pe::LoadedImage,
     guest64: bool,
     hints: &crate::hints::Hints,
+    thread_base: Option<u64>,
 ) -> Result<BTreeMap<u64, Entry>, Failure> {
     let mut pending = VecDeque::from([image.entry]);
+    if let Some(tls) = &image.tls {
+        pending.extend(&tls.callbacks);
+    }
     pending.extend(hints.addresses(image.base));
     pending.extend(crate::discovery::candidates(image));
     let mut seen = BTreeSet::new();
@@ -249,6 +259,9 @@ pub fn image_with_hints(
         } else {
             X86::user32(program)?
         };
+        if let Some(base) = thread_base {
+            cpu.thread_base(guest64, base)?;
+        }
         cpu.machine
             .memory
             .map(

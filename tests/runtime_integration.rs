@@ -286,8 +286,14 @@ fn native_profile_compiles_pe32_and_pe64_with_wani_memory_imports() {
             .lines()
             .filter(|line| line.trim_start().starts_with("(import "))
             .collect();
-        assert_eq!(imports.len(), 3);
-        for name in ["vm_allocate", "vm_free", "vm_protect"] {
+        assert_eq!(imports.len(), 5);
+        for name in [
+            "vm_allocate",
+            "vm_free",
+            "vm_protect",
+            "process_id",
+            "thread_id",
+        ] {
             let declaration = format!("(import \"wani_v5\" \"{name}\"");
             assert!(
                 imports
@@ -745,6 +751,52 @@ fn pe32_and_pe64_compile_to_zig_and_execute_after_relocation_in_wasm() {
         )
         .is_err()
     );
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn pe_tls_callbacks_run_before_and_after_entry_in_standard_wasm() {
+    let directory = directory("tls");
+    for width in [32, 64] {
+        let mut image =
+            Image::parse(fs::read(root().join(format!("build/fixtures/tls{width}.exe"))).unwrap())
+                .unwrap();
+        image.stack_reserve = if width == 32 { 0x10001 } else { 0x1ffff };
+        let output = directory.join(format!("pe{width}"));
+        backend::emit_pe(
+            model(),
+            &image,
+            image.preferred_base + 0x100000,
+            &output,
+            backend::Profile::Standard32,
+        )
+        .unwrap();
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(output.join("image.json")).unwrap()).unwrap();
+        assert_eq!(manifest["stack_bytes"], 0x20000);
+        command(Command::new("zig").arg("build").current_dir(&output));
+        let wasm = output.join("zig-out/bin/program.wasm");
+        validate(&wasm);
+        command(
+            Command::new("node")
+                .arg(root().join("tests/runtime/run-pe.mjs"))
+                .arg(&wasm)
+                .args(["13", "4"]),
+        );
+        if width == 32 {
+            command(
+                Command::new("zig")
+                    .args(["build", "-Dregions=false"])
+                    .current_dir(&output),
+            );
+            command(
+                Command::new("node")
+                    .arg(root().join("tests/runtime/run-pe.mjs"))
+                    .arg(&wasm)
+                    .args(["13", "4"]),
+            );
+        }
+    }
     fs::remove_dir_all(directory).unwrap();
 }
 

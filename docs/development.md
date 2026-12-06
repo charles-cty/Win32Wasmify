@@ -25,6 +25,8 @@ project switch is not required.
 
 WANI remains a separate development checkout. Its module ABI can change during
 joint development. The toolchain checks below do not need a WANI checkout.
+Native API modules require an SDK built with caller-owned LastError storage,
+including the WINE internal-access patch (WANI commit `5c48a88` or later).
 
 ## Tools
 
@@ -213,6 +215,13 @@ counts. Configuration calls are excluded from the compiled and instruction
 counts. Promoted instructions keep finite register values in typed storage
 across guest instructions; generic execution and host writes synchronize that
 storage with canonical model values.
+
+`translation_tls_callbacks` reports completed executable TLS callbacks, including
+process attach and detach. `image.json` records the initial thread address,
+LastError field and TLS directory address. `thread.mem` holds the guest-width
+TEB prefix, PEB image-base field, static module-slot array and TLS template.
+Generated startup selects FS for PE32 and GS for PE32+ through model state.
+It reads callback targets from current guest memory before each call.
 
 Ordered effect functions execute model loads, stores, register writes and
 diagnostics in sequence. Their entry preconditions run before any effect.

@@ -77,6 +77,28 @@ impl<'a> X86<'a> {
         Ok(())
     }
 
+    pub fn thread_base(&mut self, guest64: bool, address: u64) -> Result<(), Failure> {
+        for (name, index) in if guest64 {
+            vec![("seg_hidden_bases", 5), ("msrs", 2)]
+        } else {
+            vec![("seg_hidden_bases", 4)]
+        } {
+            let symbol = self.machine.program.find(name).ok_or_else(|| Failure {
+                kind: FailureKind::InvalidModel(format!("missing {name}")),
+                trace: vec![],
+            })?;
+            let Value::Vector(mut values) = self.register(name)?.clone() else {
+                return Err(Failure {
+                    kind: FailureKind::InvalidModel(format!("{name} is not a vector")),
+                    trace: vec![],
+                });
+            };
+            values[index] = Value::Bits(Bits::new(64, address.into()));
+            self.machine.globals.insert(symbol, Value::Vector(values));
+        }
+        Ok(())
+    }
+
     pub fn register(&self, name: &str) -> Result<&Value, Failure> {
         let symbol = self.machine.program.find(name).ok_or_else(|| Failure {
             kind: FailureKind::Capability(format!("register {name} is absent")),

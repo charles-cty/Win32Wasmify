@@ -7,6 +7,10 @@ _Static_assert(sizeof(void*) == 8 && sizeof(DWORD) == 4 && sizeof(WCHAR) == 2,
                "The native bridge requires the WANI wasm64 SDK");
 
 void w32w_sdk_initialize(void) { (void)wani_initialize_guest(); }
+uint64_t w32w_swap_last_error_storage(uint64_t address)
+{
+    return (uintptr_t)wani_swap_last_error_storage((uint32_t*)(uintptr_t)address);
+}
 uint32_t w32w_GetLastError(void) { return GetLastError(); }
 void w32w_SetLastError(uint32_t error) { SetLastError(error); }
 uint64_t w32w_GetStdHandle(uint32_t kind) { return (uintptr_t)GetStdHandle(kind); }
@@ -70,4 +74,3 @@ uint32_t w32w_GetCurrentThreadId(void) { return GetCurrentThreadId(); }
 uint32_t w32w_GetTickCount(void) { return GetTickCount(); }
 uint64_t w32w_GetTickCount64(void) { return GetTickCount64(); }
 void w32w_Sleep(uint32_t milliseconds) { Sleep(milliseconds); }
-_Noreturn void w32w_ExitProcess(uint32_t code) { ExitProcess(code); __builtin_unreachable(); }
