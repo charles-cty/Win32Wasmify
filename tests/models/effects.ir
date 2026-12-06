@@ -1,5 +1,7 @@
 enum zread_kind { zRead_plain, zRead_ifetch }
 enum zwrite_kind { zWrite_plain }
+union zexception { zEmsg: %string }
+union zoption { zNone: %unit, zSome: %bv32 }
 val zread = "platform_read_mem" : (%enum zread_kind, %i64, %bv, %i) -> %bv
 val zannounce = "platform_write_mem_ea" : (%enum zwrite_kind, %i64, %bv, %i) -> %unit
 val zwrite = "platform_write_mem" : (%enum zwrite_kind, %i64, %bv, %i, %bv) -> %bool
@@ -7,6 +9,8 @@ val zlog = "print_endline" : (%string) -> %unit
 val zbits = "string_of_bits" : (%bv) -> %string
 val zconcat = "concat_str" : (%string, %string) -> %string
 val zmake_empty = "zeros" : (%i) -> %bv
+val zextend_bits = "zero_extend" : (%bv, %i) -> %bv
+val zsign_bits = "sign_extend" : (%bv, %i) -> %bv
 register zaddress : %bv64
 register zother : %bv64
 register zvalue : %bv32
@@ -94,6 +98,13 @@ fn zlate_fetch(zu) {
     end;
 }
 
+val zdynamic_fetch : (%unit) -> %unit
+fn zdynamic_fetch(zu) {
+    zloaded = zread(zRead_ifetch, 0, zaddress, 4);
+    return = ();
+    end;
+}
+
 val zguarded : (%unit) -> %unit
 fn zguarded(zu) {
     zstatus = 0x0000000000000011;
@@ -125,6 +136,106 @@ fn zempty(zu) {
     zu = zannounce(zWrite_plain, 0, zother, 0);
     zdiscard = zmake_empty(0);
     zsuccess = zwrite(zWrite_plain, 0, zother, 0, zdiscard);
+    return = ();
+    end;
+}
+
+val zraise : (%string) -> %unit
+fn zraise(zmessage) {
+    current_exception = zEmsg(zmessage);
+    have_exception = true;
+    throw_location = "effects.ir:raise";
+    arbitrary;
+}
+
+val zexceptional : (%unit) -> %unit
+fn zexceptional(zu) {
+    zloaded = zread(zRead_plain, 0, zaddress, 4);
+    jump @eq(zloaded, 0x00000000) goto 5;
+    zstatus = 0x0000000000000011;
+    zu = zraise("Fault: loaded nonzero");
+    goto 7;
+    zstatus = 0x0000000000000022;
+    zu = zlog("zero");
+    zstatus = 0x0000000000000033;
+    return = ();
+    end;
+}
+
+val zwrapper : (%unit) -> %unit
+fn zwrapper(zu) {
+    zu = zexceptional(());
+    jump have_exception goto 5;
+    zstatus = 0x0000000000000044;
+    return = ();
+    end;
+    arbitrary;
+}
+
+val zclassify : (%unit) -> %unit
+fn zclassify(zu) {
+    zloaded = zread(zRead_plain, 0, zaddress, 4);
+    jump @eq(zloaded, 0x00000000) goto 5;
+    zstatus = 0x0000000000000011;
+    zu = zraise("Model error: loaded nonzero");
+    goto 7;
+    zstatus = 0x0000000000000022;
+    zu = zraise("selected exit");
+    return = ();
+    end;
+}
+
+val zread_or_raise : (%unit) -> %bv
+fn zread_or_raise(zu) {
+    zloaded = zread(zRead_plain, 0, zaddress, 4);
+    jump @eq(zloaded, 0x00000000) goto 4;
+    return = zloaded;
+    end;
+    zu = zraise("Fault: empty source");
+    arbitrary;
+}
+
+val zextended : (%unit) -> %unit
+fn zextended(zu) {
+    zraw : %bv;
+    zraw = zread_or_raise(());
+    zstatus = zextend_bits(zraw, 64);
+    jump have_exception goto 6;
+    return = ();
+    end;
+    arbitrary;
+}
+
+val zsign_extended : (%unit) -> %unit
+fn zsign_extended(zu) {
+    zraw : %bv;
+    zraw = zread_or_raise(());
+    zstatus = zsign_bits(zraw, 64);
+    jump have_exception goto 6;
+    return = ();
+    end;
+    arbitrary;
+}
+
+val zoptional : (%unit) -> %union zoption
+fn zoptional(zu) {
+    zloaded = zread(zRead_plain, 0, zaddress, 4);
+    jump @eq(zloaded, 0x00000000) goto 4;
+    return = zSome(zloaded);
+    end;
+    return = zNone(());
+    end;
+}
+
+val zoption_case : (%unit) -> %unit
+fn zoption_case(zu) {
+    zoption_value : %union zoption;
+    zoption_value = zoptional(());
+    jump zoption_value is zSome goto 6;
+    zloaded = zoption_value as zSome;
+    zstatus = 0x0000000000000011;
+    goto 7;
+    zstatus = 0x0000000000000022;
     return = ();
     end;
 }

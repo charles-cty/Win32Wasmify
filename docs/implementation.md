@@ -32,8 +32,9 @@ they are implemented in the host evaluator, not patched into upstream Isla.
 
 The software memory implementation tracks mappings, access permissions, shared
 backing storage, alias writes, and backing generations. Its byte-progress rules
-are a host validation contract. Native WANI memory and precise Windows exception
-delivery require their own runtime implementation.
+form the shared memory validation contract. The native64 adapter checks logical
+permissions before volatile guest accesses. Precise Windows exception delivery
+remains open.
 
 The [platform patch](../model/patches/README.md) retains the model's instruction
 fetch indication through its lowest memory interface. Host execution checks
@@ -333,16 +334,31 @@ effect.
 The backend can exclude an unsupported model path with an input precondition.
 It first proves that the predicate contains no dynamic memory read. Comptime
 adapters check every such precondition before prefix events or instruction
-effects. A mismatch resumes the original saved continuation. Unsupported paths
-that depend on a memory result keep generic execution. This currently includes
-many 64-bit return-address fault checks. A fetch reached after a dynamic memory
-write also keeps generic execution, so a prior byte guard cannot authorize a
-stale later fetch.
+effects. A mismatch resumes the original saved continuation. An unsupported
+undefined choice that depends on a memory result still keeps generic execution.
+Modeled exceptions can lower even when their condition depends on a memory read.
+An `arbitrary` return on a proven exception path uses the same concrete zero
+value as the generic executor. The generated body continues through subsequent
+model operations. The runtime checks the exception at the public call boundary
+and persists all committed state and diagnostics.
+
+Branch selections retain distinct aggregate alternatives, including strings,
+union constructors and bitvectors of different widths. Path facts refine these
+alternatives before guarded operations. Constructor tests retain Jib's mismatch
+polarity. Zero extension, sign extension and truncation apply to each selected
+bitvector with its own source width. Ordered writes need no aggregate result
+ports, so an exception union can retain its exact constructor at each write.
+
+A fetch after a memory write uses an ordered execute read of current memory.
+Dynamic fetch addresses and fetches outside the static source window use the
+same path. Static fetch folding requires known bytes and no preceding memory
+write. Execute checks remain distinct from data-read checks.
 
 The pinned Sail model reports noncanonical data and stack addresses as model
-errors. Input-guard fallback preserves that capability result and its complete
-state. Exact architectural exception generation for those cases remains model
-acceptance work, followed by guest exception delivery in the runtime.
+errors. Typed execution preserves that capability result and its complete state.
+Noncanonical return targets use the model's architectural fault path instead.
+Exact architectural exception generation for data and stack addresses remains
+model acceptance work, followed by guest exception delivery in the runtime.
 
 Memory accesses retain the model's fixed byte width and order. The shared memory
 interface supplies allocation-free reads into caller storage. The standard
@@ -356,15 +372,19 @@ rules and emits a message at its original effect position. Diagnostic allocation
 and canonical register boxing remain runtime costs on this path.
 
 `instructions.json` reports the number of ordered operations for each accepted
-entry. `translation_effects` counts successfully completed instructions on this
-path. The current API fixtures have 68 such entries for PE32 and 26 for PE32+.
-Together with register-only lowering, they have 147 and 126 accepted entries.
+entry. `translation_effects` counts completed typed bodies on this path,
+including bodies that raise a modeled exception at the public boundary. The
+current API fixtures have 96 such entries for PE32 and 54 for PE32+. Together
+with register-only lowering, all 175 and 154 discovered entries are accepted.
+This result covers these fixtures; unknown targets retain generic execution.
 
 Native integration checks compare model memory effects, branches, aliases,
 diagnostics, input-guard fallback, byte-progress faults and allocation failures
 with generic execution. The real x86 differential suite includes complete call,
-load and store lowering. Both Wasm widths compile and validate, and standard
-wasm32 repeats the complete-state checks.
+load, store, `ret` and `ret imm16` lowering in both guest widths. Native checks
+cover both sides of the canonical return-address boundaries and partial stack
+read faults. Both Wasm widths compile and validate, and standard wasm32 repeats
+the 76 complete-state cases.
 
 ## Automatic typed model calls
 

@@ -580,3 +580,108 @@ Clippy, Rust formatting, Zig formatting and Git whitespace checks passed. The
 two upstream Isla warnings remain unchanged. Failed temporary fixtures were
 removed before commit. No dependency or WANI ABI change was needed for this
 effect-lowering path.
+
+## Memory-dependent modeled exceptions and returns
+
+Instruction specialization now retains modeled exceptions whose conditions use
+memory results. On a proven exception path, an `arbitrary` return has the generic
+executor's concrete zero value. The generated body still performs later model
+operations. The runtime checks the exception at the public call boundary and
+persists complete state and diagnostics. It preserves the distinction between
+`ArchitecturalFault`, `Capability` and `ModelExit`.
+
+Branch joins can retain different union constructors, strings and bitvector
+widths. Path facts refine these alternatives. Constructor mismatch and guarded
+unwrap keep the Jib polarity. Bitvector extensions and truncation use each
+alternative's own width. Ordered-effect functions commit exact individual
+writes and need no aggregate result ports.
+
+Instruction fetches after a memory write, at dynamic addresses, or outside the
+static source window now execute as ordered reads with execute permission.
+They observe current memory bytes. Static fetch folding requires known bytes
+and no preceding memory write. A bare unsupported `arbitrary` path whose guard
+depends on an executed memory read still retains generic execution.
+
+The custom effect fixture now has sixteen entries. Fifteen specialize; the
+remaining entry checks rejection of a memory-dependent unsupported choice.
+Native comparisons cover writes after raising an exception, wrapper propagation,
+all three error classes, dynamic bitvector widths, union choices, code writes
+followed by fetches, and dynamic fetches from execute-only memory outside the
+source window. Fetch fault boundaries use zero, one, three and four completed
+bytes. Independent expected bytes and register values supplement the complete
+state comparisons.
+
+The real x86 suite now has 76 complete-state cases: nineteen instruction forms
+at four flag settings. It includes `ret` and `ret imm16` in both guest modes.
+Native return-target checks use the valid and invalid addresses on both sides
+of the 48-bit canonical boundaries. Stack-read fault checks stop after zero,
+one and seven completed bytes. Noncanonical data and stack addresses retain
+the pinned model's `x86_model_error` capability result; noncanonical return
+targets retain its `x86_fault` architectural result. No CPU exception rule was
+added outside Sail.
+
+All discovered API fixture entries now specialize. PE32 has 175 accepted entries,
+including 96 with ordered effects. PE32+ has 154 accepted entries, including 54
+with ordered effects. Neither fixture loses a previously accepted entry. Unknown
+addresses still use the generic model. The whole module retains its interpreter
+and model archive.
+
+Both API modules compile and validate. Sizes are 12,761,508 bytes for PE32 and
+12,767,209 bytes for PE32+. Wasm inspection of the return adapter at
+`instruction_140001225` finds integer byte loads and a call to
+`memory.Memory.readInto`, with no call to `runFrames` in that adapter. Canonical
+value conversion, state boxing and diagnostic formatting remain runtime work.
+
+PE32+ passed twice on Windows WANI v5. Each run returned 13 and wrote exactly
+`Sail to Zig to WANI\n` to `bridge.bin`. Worker times were 33926.115 and
+36812.3512 ms; the preceding ordered-effect module measured 67669.2466 and
+72273.6977 ms. These runs used native64, a 256 MiB quota and disabled AOT caching.
+The sample establishes fixture execution and a workload-specific timing change.
+
+PE32 also passed twice with exact output and return-code checks. Worker times
+were 39744.792 and 37109.6112 ms, compared with 64472.6541 and 64429.0002 ms for
+the preceding ordered-effect module. It used the same runtime settings, with
+tail entries; PE32+ used labelled-switch regions. Both modules used WANI's
+native64 profile independently of guest width. This change required no WANI
+ABI adjustment or new dependency.
+
+Intermediate issues resolved during implementation:
+
+- Initial patch contexts differed from formatted source. The patches were
+  reapplied against exact context; failed attempts made no partial edits.
+- Initial branch merging forced different dynamic bitvector widths and
+  exception-union constructors into one scalar or aggregate shape. Explicit
+  alternatives, path refinement and width-specific extension resolved this.
+- Added return cases initially placed code mappings in the test stack range.
+  Test code now starts at `0x100000`, separate from the stack at `0x20000`.
+- Existing noncanonical-input tests required generic fallback. They now require
+  complete typed error execution and compare the same complete failure state.
+- Late and unknown instruction fetches initially rejected entries that previous
+  guards had accepted. Ordered execute reads retain the complete paths and
+  preserve current bytes and permission failures after committed writes.
+- Clippy rejected an unnecessary unwrap after `is_some`. The branch now uses
+  `if let Some`.
+- `cargo fmt --all --check` also checked upstream Isla sources and reported their
+  existing formatting differences. `cargo fmt --package win32wasmify --check`
+  checks this project without changing the pinned submodule.
+- The relocated PE test required a positive typed-model-call counter. Complete
+  instruction lowering now bypasses that path for this fixture. The test retains
+  its result, failure-state, staging, lowering, promotion and ordered-effect
+  assertions. Dedicated model-call integration tests still validate that path.
+- Read-only artifact probes assumed `translation.json` existed and that
+  `stages.json` entries were an object. The actual stages are a list; inspection
+  now reads that schema. A source probe also included the absent
+  `runtime/native_launcher.zig`; the harness is `runtime/launcher.zig`. The
+  failed probes changed no artifacts.
+
+The final full `cargo test --locked -p win32wasmify` run passed all 43 host
+integration tests and rustdoc. This includes native Zig tests, standard wasm32
+execution, both Wasm-width validation, and all six relocated PE projects with
+repeat execution and both control-flow forms. The final dynamic-fetch fixture
+also passed its separate targeted rerun. Clippy with warnings denied, project
+Rust formatting, changed Zig formatting and Git whitespace checks passed. The
+two upstream Isla warnings remain unchanged. Temporary integration directories
+and the full inspection WAT were removed. Generated API artifacts and validation
+logs remain under ignored `build/exceptions/` and `build/logs/` directories. The
+WANI repository remains unchanged by this compiler feature; startup, TLS,
+callbacks, exception delivery and DLL lifecycle remain acceptance work.

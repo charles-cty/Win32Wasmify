@@ -232,6 +232,10 @@ pub const Machine = struct {
                 self.instructions_executed = std.math.add(u64, self.instructions_executed, compiled.steps) catch return error.Limit;
                 self.lowered_instructions = std.math.add(u64, self.lowered_instructions, 1) catch return error.Limit;
                 self.effect_instructions = std.math.add(u64, self.effect_instructions, 1) catch return error.Limit;
+                self.checkException() catch |failure| {
+                    _ = try self.finish(.unit);
+                    return failure;
+                };
                 _ = try self.finish(.unit);
                 return true;
             }

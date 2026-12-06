@@ -58,11 +58,11 @@ pub const EffectContext = struct {
         try self.announcement(self.context, address, length);
     }
 
-    pub fn readBits(self: *EffectContext, comptime width: u32, address: u64) Error!std.meta.Int(.unsigned, @max(width, 1)) {
+    pub fn readBits(self: *EffectContext, comptime width: u32, address: u64, execute: bool) Error!std.meta.Int(.unsigned, @max(width, 1)) {
         if (width % 8 != 0) @compileError("Memory reads require a byte width");
         const Result = std.meta.Int(.unsigned, @max(width, 1));
         var bytes: [width / 8]u8 = undefined;
-        try self.memory.readInto(address, &bytes, false);
+        try self.memory.readInto(address, &bytes, execute);
         var result: Result = 0;
         for (bytes, 0..) |byte, index| result |= @as(Result, byte) << @intCast(index * 8);
         return result;

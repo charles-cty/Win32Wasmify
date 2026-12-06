@@ -198,3 +198,146 @@ test "ordered effects release temporary and committed storage on allocation fail
         try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
     }
 }
+
+test "modeled exceptions retain all writes until the public call boundary" {
+    for ([_][]const u8{ "9", "10" }, [_][]const u8{ "exceptional", "wrapper" }) |key, name| {
+        for ([_]u8{ 0, 1, 0x80, 0xff }) |byte| {
+            var machine = try setup(std.testing.allocator, false);
+            defer machine.deinit();
+            var generic = try setup(std.testing.allocator, false);
+            defer generic.deinit();
+            generic.compiled_enabled = false;
+            for ([_]*vm.Machine{ &machine, &generic }) |cpu| try cpu.memory.write(0x2000, &.{ byte, 0, 0, 0 });
+            if (byte == 0) {
+                try std.testing.expect(try executeStage(&machine, key));
+                _ = try generic.call(name, &.{.unit});
+            } else {
+                try std.testing.expectError(error.ArchitecturalFault, executeStage(&machine, key));
+                try std.testing.expectError(error.ArchitecturalFault, generic.call(name, &.{.unit}));
+                try std.testing.expectEqualStrings("Fault: loaded nonzero", machine.last_message);
+            }
+            try std.testing.expectEqual(@as(u64, 1), machine.effect_instructions);
+            try std.testing.expectEqual(@as(u64, if (byte == 0 and std.mem.eql(u8, key, "10")) 0x44 else 0x33), try machine.scalarRegister("status"));
+            try compare(&generic, &machine);
+            try std.testing.expectEqualStrings(generic.last_message, machine.last_message);
+        }
+    }
+}
+
+test "exception variants preserve capability and model-exit classification" {
+    for ([_]u8{ 0, 1 }) |byte| {
+        var machine = try setup(std.testing.allocator, false);
+        defer machine.deinit();
+        var generic = try setup(std.testing.allocator, false);
+        defer generic.deinit();
+        generic.compiled_enabled = false;
+        for ([_]*vm.Machine{ &machine, &generic }) |cpu| try cpu.memory.write(0x2000, &.{ byte, 0, 0, 0 });
+        const expected = if (byte == 0) error.ModelExit else error.Capability;
+        try std.testing.expectError(expected, executeStage(&machine, "11"));
+        try std.testing.expectError(expected, generic.call("classify", &.{.unit}));
+        try std.testing.expectEqual(@as(u64, 1), machine.effect_instructions);
+        try std.testing.expectEqual(@as(u64, if (byte == 0) 0x22 else 0x11), try machine.scalarRegister("status"));
+        try compare(&generic, &machine);
+        try std.testing.expectEqualStrings(generic.last_message, machine.last_message);
+    }
+}
+
+test "bitvector extensions retain the selected width across an exceptional result" {
+    for ([_][]const u8{ "12", "13" }, [_][]const u8{ "extended", "sign_extended" }) |key, name| {
+        for ([_]u32{ 0, 1, 0x80000000, 0xffffffff }) |word| {
+            var machine = try setup(std.testing.allocator, false);
+            defer machine.deinit();
+            var generic = try setup(std.testing.allocator, false);
+            defer generic.deinit();
+            generic.compiled_enabled = false;
+            var bytes_: [4]u8 = undefined;
+            std.mem.writeInt(u32, &bytes_, word, .little);
+            for ([_]*vm.Machine{ &machine, &generic }) |cpu| try cpu.memory.write(0x2000, &bytes_);
+            if (word == 0) {
+                try std.testing.expectError(error.ArchitecturalFault, executeStage(&machine, key));
+                try std.testing.expectError(error.ArchitecturalFault, generic.call(name, &.{.unit}));
+            } else {
+                try std.testing.expect(try executeStage(&machine, key));
+                _ = try generic.call(name, &.{.unit});
+            }
+            const expected: u64 = if (std.mem.eql(u8, key, "12")) word else @bitCast(@as(i64, @as(i32, @bitCast(word))));
+            try std.testing.expectEqual(expected, try machine.scalarRegister("status"));
+            try std.testing.expectEqual(@as(u64, 1), machine.effect_instructions);
+            try compare(&generic, &machine);
+            try std.testing.expectEqualStrings(generic.last_message, machine.last_message);
+        }
+    }
+}
+
+test "constructor mismatch and guarded unwrap preserve memory-dependent union choices" {
+    for ([_]u8{ 0, 1, 0x80 }) |byte| {
+        var machine = try setup(std.testing.allocator, false);
+        defer machine.deinit();
+        var generic = try setup(std.testing.allocator, false);
+        defer generic.deinit();
+        generic.compiled_enabled = false;
+        for ([_]*vm.Machine{ &machine, &generic }) |cpu| try cpu.memory.write(0x2000, &.{ byte, 0, 0, 0 });
+        try std.testing.expect(try executeStage(&machine, "14"));
+        _ = try generic.call("option_case", &.{.unit});
+        try std.testing.expectEqual(@as(u64, if (byte == 0) 0x22 else 0x11), try machine.scalarRegister("status"));
+        try std.testing.expectEqual(@as(u64, 1), machine.effect_instructions);
+        try compare(&generic, &machine);
+    }
+}
+
+test "instruction fetch after a code write observes current bytes and execute permissions" {
+    for ([_]usize{ 0, 1, 3, 4 }) |completed| {
+        var machine = try setup(std.testing.allocator, false);
+        defer machine.deinit();
+        var generic = try setup(std.testing.allocator, false);
+        defer generic.deinit();
+        generic.compiled_enabled = false;
+        for ([_]*vm.Machine{ &machine, &generic }) |cpu| {
+            try cpu.memory.map(0x1000, &.{ 0, 0, 0, 0 }, .{ .read = true, .write = true, .execute = true });
+            try bits(cpu, "other", 64, 0x1000);
+            if (completed < 4) try cpu.memory.protect(0x1000 + completed, 4 - completed, .read_write);
+        }
+        if (completed == 4) {
+            try std.testing.expect(try executeStage(&machine, "5"));
+            _ = try generic.call("late_fetch", &.{.unit});
+            try std.testing.expectEqual(@as(u64, 0xc35aa57e), try machine.scalarRegister("loaded"));
+        } else {
+            try std.testing.expectError(error.MemoryFault, executeStage(&machine, "5"));
+            try std.testing.expectError(error.MemoryFault, generic.call("late_fetch", &.{.unit}));
+            try std.testing.expectEqual(vm.memory.Access.execute, machine.memory.fault.?.access);
+            try std.testing.expectEqual(0x1000 + completed, machine.memory.fault.?.address);
+        }
+        try compare(&generic, &machine);
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        try std.testing.expectEqualSlices(u8, &.{ 0x7e, 0xa5, 0x5a, 0xc3 }, try machine.memory.read(arena.allocator(), 0x1000, 4, false));
+    }
+}
+
+test "dynamic instruction fetch outside the source window uses execute permission" {
+    for ([_]usize{ 0, 1, 3, 4 }) |completed| {
+        var machine = try setup(std.testing.allocator, false);
+        defer machine.deinit();
+        var generic = try setup(std.testing.allocator, false);
+        defer generic.deinit();
+        generic.compiled_enabled = false;
+        for ([_]*vm.Machine{ &machine, &generic }) |cpu| {
+            try cpu.memory.map(0x5000, &.{ 0x91, 0x7e, 0xa5, 0x5a, 0xc3 }, .{ .execute = true });
+            try bits(cpu, "address", 64, 0x5001);
+            if (completed < 4) try cpu.memory.protect(0x5001 + completed, 4 - completed, .{ .read = true });
+        }
+        if (completed == 4) {
+            try std.testing.expect(try executeStage(&machine, "15"));
+            _ = try generic.call("dynamic_fetch", &.{.unit});
+            try std.testing.expectEqual(@as(u64, 0xc35aa57e), try machine.scalarRegister("loaded"));
+            try std.testing.expectEqual(@as(u64, 1), machine.effect_instructions);
+        } else {
+            try std.testing.expectError(error.MemoryFault, executeStage(&machine, "15"));
+            try std.testing.expectError(error.MemoryFault, generic.call("dynamic_fetch", &.{.unit}));
+            try std.testing.expectEqual(vm.memory.Access.execute, machine.memory.fault.?.access);
+            try std.testing.expectEqual(0x5001 + completed, machine.memory.fault.?.address);
+            try std.testing.expectEqual(@as(u64, 0), machine.effect_instructions);
+        }
+        try compare(&generic, &machine);
+    }
+}

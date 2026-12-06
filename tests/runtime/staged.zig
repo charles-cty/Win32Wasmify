@@ -18,7 +18,12 @@ pub fn setup(allocator: std.mem.Allocator, source: v.Node, guest64: bool) !X86 {
     try cpu.machine.memory.map(0x20000, &@as([256]u8, @splat(0)), .read_write);
     try cpu.configure("rip", address);
     try cpu.configure("rax", try std.fmt.parseInt(u64, try v.text(try v.object(source, "rax")), 10));
-    try cpu.configure("rsp", 0x20100);
+    try cpu.configure("rsp", if (source.object.get("rsp")) |rsp| try v.address(rsp) else 0x20100);
+    if (source.object.get("return")) |target| {
+        var bytes_: [8]u8 = undefined;
+        std.mem.writeInt(u64, &bytes_, try std.fmt.parseInt(u64, try v.text(target), 10), .little);
+        try cpu.machine.memory.write(0x200f8, &bytes_);
+    }
     try cpu.configure("rflags", try v.address(try v.object(source, "rflags")));
     return cpu;
 }
@@ -243,7 +248,71 @@ test "a required guarded immediate faults through normal execution" {
     try std.testing.expectEqual(std.math.maxInt(u64), try (try cpu.machine.register("rax")).bits.data.toInt(u64));
 }
 
-test "noncanonical memory inputs fail through the original model before typed effects" {
+fn compareCpu(expected: *X86, actual: *X86) !void {
+    try std.testing.expectEqual(expected.machine.memory.fault, actual.machine.memory.fault);
+    var globals = (try v.object(actual.machine.program.archive, "global_types")).object.iterator();
+    while (globals.next()) |global| {
+        const symbol = try std.fmt.parseInt(u32, global.key_ptr.*, 10);
+        try std.testing.expect(v.equal(try expected.machine.global(symbol), try actual.machine.global(symbol)));
+    }
+    try std.testing.expectEqualStrings(expected.machine.last_message, actual.machine.last_message);
+    try std.testing.expectEqual(expected.machine.events.items.len, actual.machine.events.items.len);
+    for (expected.machine.events.items, actual.machine.events.items) |a, b| {
+        try std.testing.expectEqual(std.meta.activeTag(a), std.meta.activeTag(b));
+        switch (a) {
+            .log => |message| try std.testing.expectEqualStrings(message, b.log),
+            .announce_write => |write| try std.testing.expectEqual(write, b.announce_write),
+        }
+    }
+}
+
+test "return-address checks execute after the stack read with complete modeled fault state" {
+    const case = try v.object(try vm.model_data.root(fixture.data), "ret64_clear");
+    for ([_]u64{ 0x00007fffffffffff, 0x0000800000000000, 0xffff800000000000, 0xffff7fffffffffff }, [_]bool{ true, false, true, false }) |target, valid| {
+        var cpu = try setup(std.testing.allocator, case, true);
+        defer cpu.deinit();
+        var generic = try setup(std.testing.allocator, case, true);
+        defer generic.deinit();
+        generic.machine.compiled_enabled = false;
+        var bytes_: [8]u8 = undefined;
+        std.mem.writeInt(u64, &bytes_, target, .little);
+        for ([_]*X86{ &cpu, &generic }) |current| {
+            try current.machine.memory.alias(0x30000, 0x200f8, 8, .read_write);
+            try current.machine.memory.write(0x30000, &bytes_);
+        }
+        if (valid) {
+            try generic.step();
+            try cpu.step();
+            try std.testing.expectEqual(target, try cpu.pc());
+            try std.testing.expectEqual(@as(u64, 0x20100), try cpu.machine.scalarRegister("rsp"));
+        } else {
+            try std.testing.expectError(error.ArchitecturalFault, generic.step());
+            try std.testing.expectError(error.ArchitecturalFault, cpu.step());
+            try std.testing.expect(std.mem.startsWith(u8, cpu.machine.last_message, "Fault: "));
+        }
+        try std.testing.expectEqual(@as(u64, 1), cpu.machine.effect_instructions);
+        try compareCpu(&generic, &cpu);
+    }
+}
+
+test "return stack-read faults retain the exact model state and completed-byte diagnostics" {
+    const case = try v.object(try vm.model_data.root(fixture.data), "ret64_clear");
+    for ([_]usize{ 0, 1, 7 }) |offset| {
+        var cpu = try setup(std.testing.allocator, case, true);
+        defer cpu.deinit();
+        var generic = try setup(std.testing.allocator, case, true);
+        defer generic.deinit();
+        generic.machine.compiled_enabled = false;
+        for ([_]*X86{ &cpu, &generic }) |current| try current.machine.memory.protect(0x200f8 + offset, 8 - offset, .{ .write = true });
+        try std.testing.expectError(error.MemoryFault, generic.step());
+        try std.testing.expectError(error.MemoryFault, cpu.step());
+        try std.testing.expectEqual(0x200f8 + offset, cpu.machine.memory.fault.?.address);
+        try std.testing.expectEqual(@as(u64, 0), cpu.machine.effect_instructions);
+        try compareCpu(&generic, &cpu);
+    }
+}
+
+test "noncanonical memory inputs retain complete model error state through typed effects" {
     for ([_][]const u8{ "load64_clear", "store64_clear", "call_clear" }) |name| {
         const case = try v.object(try vm.model_data.root(fixture.data), name);
         var cpu = try setup(std.testing.allocator, case, true);
@@ -255,8 +324,8 @@ test "noncanonical memory inputs fail through the original model before typed ef
         for ([_]*X86{ &cpu, &generic }) |current| try current.configure(register, 0x0000800000000010);
         try std.testing.expectError(error.Capability, generic.step());
         try std.testing.expectError(error.Capability, cpu.step());
-        try std.testing.expectEqual(@as(u64, 0), cpu.machine.lowered_instructions);
-        try std.testing.expectEqual(@as(u64, 0), cpu.machine.effect_instructions);
+        try std.testing.expectEqual(@as(u64, 1), cpu.machine.lowered_instructions);
+        try std.testing.expectEqual(@as(u64, 1), cpu.machine.effect_instructions);
         var globals = (try v.object(cpu.machine.program.archive, "global_types")).object.iterator();
         while (globals.next()) |global| {
             const symbol = try std.fmt.parseInt(u32, global.key_ptr.*, 10);

@@ -329,6 +329,8 @@ fn staged_instruction_prefixes_resume_exact_state_and_validate_guards() {
         ),
         ("load64", &[0x48, 0x8b, 0x00], 0x200f8, true),
         ("store64", &[0x48, 0x89, 0x00], 0x200f8, true),
+        ("ret64", &[0xc3], 0x1122334455667788, true),
+        ("retimm64", &[0xc2, 0x18, 0], 0x1122334455667788, true),
     ];
     let mut entries = BTreeMap::new();
     let mut expected = BTreeMap::new();
@@ -336,6 +338,8 @@ fn staged_instruction_prefixes_resume_exact_state_and_validate_guards() {
         ("add32_mode", &[0x83, 0xc0, 1], u64::MAX, true),
         ("sub32_mode", &[0x83, 0xe8, 1], 0x80000000, true),
         ("branch32_mode", &[0x75, 3], 0x1234, true),
+        ("ret32_mode", &[0xc3], 0x11223344, true),
+        ("retimm32_mode", &[0xc2, 0x0c, 0], 0x11223344, true),
     ];
     let selected: Vec<_> = cases
         .iter()
@@ -343,7 +347,7 @@ fn staged_instruction_prefixes_resume_exact_state_and_validate_guards() {
         .chain(cases32.iter().map(|case| (false, case)))
         .collect();
     for (index, (guest64, (name, code, rax, lowered))) in selected.iter().enumerate() {
-        let address = 0x10000 + (index as u64) * 0x1000;
+        let address = 0x100000 + (index as u64) * 0x1000;
         let mut cpu = if *guest64 {
             X86::user64(program)
         } else {
@@ -383,7 +387,28 @@ fn staged_instruction_prefixes_resume_exact_state_and_validate_guards() {
                 .unwrap();
             reference.configure("rip", address.into()).unwrap();
             reference.configure("rax", (*rax).into()).unwrap();
-            reference.configure("rsp", 0x20100.into()).unwrap();
+            let rsp = if name.starts_with("ret") {
+                0x200f8u64
+            } else {
+                0x20100
+            };
+            let return_target = if name.starts_with("ret") {
+                if *guest64 {
+                    0x1122334455u64
+                } else {
+                    0x33445566
+                }
+            } else {
+                0
+            };
+            if name.starts_with("ret") {
+                reference
+                    .machine
+                    .memory
+                    .write(0x200f8, &return_target.to_le_bytes())
+                    .unwrap();
+            }
+            reference.configure("rsp", rsp.into()).unwrap();
             reference.configure("rflags", flags.into()).unwrap();
             reference.machine.events.clear();
             reference.step().unwrap();
@@ -402,6 +427,7 @@ fn staged_instruction_prefixes_resume_exact_state_and_validate_guards() {
                     "events": reference.machine.events,
                     "lowered": lowered,
                     "guest64": guest64,
+                    "rsp": rsp, "return": return_target.to_string(),
                 }),
             );
         }
@@ -491,7 +517,7 @@ fn staged_instruction_prefixes_resume_exact_state_and_validate_guards() {
     let report: serde_json::Value =
         serde_json::from_slice(&fs::read(directory.join("instructions.json")).unwrap()).unwrap();
     for (index, (_, (name, _, _, lowered))) in selected.iter().enumerate() {
-        let address = (0x10000 + index * 0x1000).to_string();
+        let address = (0x100000 + index * 0x1000).to_string();
         assert_eq!(
             report["accepted"].get(&address).is_some(),
             *lowered,

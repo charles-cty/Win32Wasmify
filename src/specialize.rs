@@ -123,6 +123,7 @@ enum Abstract {
     Unit,
     String(String),
     Formatted(Vec<FormatPart>),
+    Choice(NodeId, Box<Abstract>, Box<Abstract>),
     Struct(Symbol, Vec<(Symbol, Abstract)>),
     Enum(Symbol, Symbol),
     Union(Symbol, Symbol, Box<Abstract>),
@@ -408,7 +409,7 @@ pub(crate) fn instruction<'a>(
         let exception = compiler.read_global(crate::model::HAVE_EXCEPTION)?;
         let id = compiler.scalar(&exception)?;
         if compiler.known(id).is_none_or(|value| !value.is_zero()) {
-            return Err(unsupported("instruction can raise a model exception"));
+            compiler.state.as_mut().unwrap().effectful = true;
         }
         let state = compiler.state.as_ref().unwrap();
         let inputs = state
@@ -423,16 +424,18 @@ pub(crate) fn instruction<'a>(
             .collect::<Result<Vec<_>>>()?;
         let mut shapes = Vec::new();
         let mut outputs = Vec::new();
-        for symbol in &state.writes {
-            let value = &state.current[symbol];
-            shapes.push(Z::Tuple(vec![
-                Z::Integer(symbol.0.into()),
-                compiler.state_shape(value)?,
-            ]));
-            compiler.flatten_state(value, vec![program.decoded_name(*symbol)], &mut outputs)?;
-        }
-        for (index, event) in state.events.iter().enumerate() {
-            outputs.push((vec![format!("diagnostic_{index}")], event.condition));
+        if !state.effectful {
+            for symbol in &state.writes {
+                let value = &state.current[symbol];
+                shapes.push(Z::Tuple(vec![
+                    Z::Integer(symbol.0.into()),
+                    compiler.state_shape(value)?,
+                ]));
+                compiler.flatten_state(value, vec![program.decoded_name(*symbol)], &mut outputs)?;
+            }
+            for (index, event) in state.events.iter().enumerate() {
+                outputs.push((vec![format!("diagnostic_{index}")], event.condition));
+            }
         }
         let name = format!("instruction_{:x}", entry.address);
         let guarded = !state.preconditions.is_empty();
@@ -699,6 +702,7 @@ enum EffectKind {
         address: NodeId,
         width: u32,
         result: NodeId,
+        execute: bool,
     },
     Write {
         address: NodeId,
@@ -914,12 +918,14 @@ impl<'a, 'r> Compiler<'a, 'r> {
                     address,
                     width,
                     result,
+                    execute,
                 } => {
                     let read = invoke(
                         "readBits",
                         vec![
                             Z::Integer((*width).into()),
                             self.zig_reference(*address).cast(zig::Type::Unsigned(64)),
+                            Z::Bool(*execute),
                         ],
                     );
                     emitted.insert(*result);
@@ -1750,6 +1756,17 @@ impl<'a, 'r> Compiler<'a, 'r> {
                         .ok_or_else(|| unsupported("uninitialized model return value"));
                 }
                 InstructionKind::Arbitrary => {
+                    if self.state.is_some() {
+                        let exception = self.read_global(crate::model::HAVE_EXCEPTION)?;
+                        if self.truth(self.scalar(&exception)?, &frame.assumptions) == Some(true) {
+                            let zero = Value::zero(
+                                &self.program.functions[&function].result,
+                                self.program,
+                            )
+                            .map_err(|error| unsupported(error.to_string()))?;
+                            return self.abstract_value(zero);
+                        }
+                    }
                     let condition =
                         self.condition
                             .filter(|_| self.state.is_some())
@@ -1786,14 +1803,15 @@ impl<'a, 'r> Compiler<'a, 'r> {
         match expression {
             Expression::Read(id) => {
                 if let Some(value) = frame.variables.get(id) {
-                    return Ok(value.clone());
+                    return Ok(self.refine(value.clone(), &frame.assumptions));
                 }
                 if self
                     .state
                     .as_ref()
                     .is_some_and(|state| state.types.contains_key(id))
                 {
-                    return self.read_global(*id);
+                    let value = self.read_global(*id)?;
+                    return Ok(self.refine(value, &frame.assumptions));
                 }
                 for (ty, members) in &self.program.enums {
                     if members.contains(id) {
@@ -1810,19 +1828,12 @@ impl<'a, 'r> Compiler<'a, 'r> {
                 Value::zero(ty, self.program).map_err(|error| unsupported(error.to_string()))?,
             ),
             Expression::ConstructorMismatch(constructor, value) => {
-                let Abstract::Union(_, actual, _) = self.expression(frame, value)? else {
-                    return Err(unsupported("constructor test on non-union"));
-                };
-                self.constant(ScalarKind::Bool, u32::from(actual != *constructor).into())
+                let value = self.expression(frame, value)?;
+                self.constructor_mismatch(*constructor, value)
             }
             Expression::Unwrap(constructor, value) => {
-                let Abstract::Union(_, actual, payload) = self.expression(frame, value)? else {
-                    return Err(unsupported("unwrap on non-union"));
-                };
-                if actual != *constructor {
-                    return Err(unsupported("union constructor mismatch"));
-                }
-                Ok(*payload)
+                let value = self.expression(frame, value)?;
+                self.unwrap(*constructor, value)
             }
             Expression::Bool(value) => self.constant(ScalarKind::Bool, u32::from(*value).into()),
             Expression::Bits { width, value } => {
@@ -1862,6 +1873,7 @@ impl<'a, 'r> Compiler<'a, 'r> {
     }
 
     fn assign(&mut self, frame: &mut Frame, destination: &Location, value: Abstract) -> Result<()> {
+        let value = self.refine(value, &frame.assumptions);
         if let Location::Dereference(base) = destination {
             let Location::Variable(id) = base.as_ref() else {
                 return Err(unsupported("nested reference destination"));
@@ -1946,6 +1958,13 @@ impl<'a, 'r> Compiler<'a, 'r> {
     fn coerce(&self, value: Abstract, ty: &Type) -> Result<Abstract> {
         if value == Abstract::Excluded {
             return Ok(value);
+        }
+        if let Abstract::Choice(condition, left, right) = value {
+            return Ok(Abstract::Choice(
+                condition,
+                Box::new(self.coerce(*left, ty)?),
+                Box::new(self.coerce(*right, ty)?),
+            ));
         }
         match (&value, ty) {
             (Abstract::Scalar(id), Type::Integer)
@@ -2051,6 +2070,69 @@ impl<'a, 'r> Compiler<'a, 'r> {
             Err(unsupported("operation requires a scalar"))
         }
     }
+
+    fn refine(&self, value: Abstract, assumptions: &BTreeMap<NodeId, bool>) -> Abstract {
+        match value {
+            Abstract::Choice(condition, left, right) => match self.truth(condition, assumptions) {
+                Some(true) => self.refine(*left, assumptions),
+                Some(false) => self.refine(*right, assumptions),
+                None => Abstract::Choice(
+                    condition,
+                    Box::new(self.refine(*left, assumptions)),
+                    Box::new(self.refine(*right, assumptions)),
+                ),
+            },
+            Abstract::Struct(ty, fields) => Abstract::Struct(
+                ty,
+                fields
+                    .into_iter()
+                    .map(|(symbol, value)| (symbol, self.refine(value, assumptions)))
+                    .collect(),
+            ),
+            Abstract::Union(ty, constructor, value) => {
+                Abstract::Union(ty, constructor, Box::new(self.refine(*value, assumptions)))
+            }
+            Abstract::Vector(values) => Abstract::Vector(
+                values
+                    .into_iter()
+                    .map(|value| self.refine(value, assumptions))
+                    .collect(),
+            ),
+            Abstract::List(values) => Abstract::List(
+                values
+                    .into_iter()
+                    .map(|value| self.refine(value, assumptions))
+                    .collect(),
+            ),
+            value => value,
+        }
+    }
+
+    fn constructor_mismatch(&mut self, constructor: Symbol, value: Abstract) -> Result<Abstract> {
+        match value {
+            Abstract::Union(_, actual, _) => {
+                self.constant(ScalarKind::Bool, u32::from(actual != constructor).into())
+            }
+            Abstract::Choice(condition, left, right) => {
+                let left = self.constructor_mismatch(constructor, *left)?;
+                let right = self.constructor_mismatch(constructor, *right)?;
+                self.select(condition, left, right)
+            }
+            _ => Err(unsupported("constructor test on non-union")),
+        }
+    }
+
+    fn unwrap(&mut self, constructor: Symbol, value: Abstract) -> Result<Abstract> {
+        match value {
+            Abstract::Union(_, actual, payload) if actual == constructor => Ok(*payload),
+            Abstract::Choice(condition, left, right) => {
+                let left = self.unwrap(constructor, *left)?;
+                let right = self.unwrap(constructor, *right)?;
+                self.select(condition, left, right)
+            }
+            _ => Err(unsupported("union constructor mismatch")),
+        }
+    }
     fn known(&self, id: NodeId) -> Option<&BigInt> {
         let bounds = &self.nodes[id].bounds;
         (bounds.low == bounds.high).then_some(&bounds.low)
@@ -2063,6 +2145,14 @@ impl<'a, 'r> Compiler<'a, 'r> {
             return Some(*value);
         }
         match self.nodes[id].term {
+            Term::Select(condition, left, right) => match self.truth(condition, assumptions) {
+                Some(true) => self.truth(left, assumptions),
+                Some(false) => self.truth(right, assumptions),
+                None => {
+                    let left = self.truth(left, assumptions)?;
+                    (self.truth(right, assumptions)? == left).then_some(left)
+                }
+            },
             Term::BoolNot(input) => self.truth(input, assumptions).map(|value| !value),
             Term::Binary(Binary::Equal, left, right)
                 if self.nodes[left].kind == ScalarKind::Bool =>
@@ -2205,7 +2295,10 @@ impl<'a, 'r> Compiler<'a, 'r> {
                     .collect::<Option<_>>()?,
             ),
             Abstract::Reference(symbol) => Value::Reference(*symbol),
-            Abstract::Uninitialized(_) | Abstract::Formatted(_) | Abstract::Excluded => {
+            Abstract::Uninitialized(_)
+            | Abstract::Formatted(_)
+            | Abstract::Excluded
+            | Abstract::Choice(..) => {
                 return None;
             }
         })
@@ -2218,7 +2311,29 @@ impl<'a, 'r> Compiler<'a, 'r> {
         match (left, right) {
             (Abstract::Scalar(left), Abstract::Scalar(right)) => {
                 let kind = self.nodes[left].kind.clone();
+                if kind == ScalarKind::Bool {
+                    if let (Some(left), Some(right)) = (self.known(left), self.known(right)) {
+                        if left.is_one() && right.is_zero() {
+                            return Ok(Abstract::Scalar(condition));
+                        }
+                        if left.is_zero() && right.is_one() {
+                            return self.primitive(
+                                Primitive::Not,
+                                &[Abstract::Scalar(condition)],
+                                None,
+                            );
+                        }
+                    }
+                }
                 if kind != self.nodes[right].kind {
+                    if let Some(state) = &mut self.state {
+                        state.effectful = true;
+                        return Ok(Abstract::Choice(
+                            condition,
+                            Box::new(Abstract::Scalar(left)),
+                            Box::new(Abstract::Scalar(right)),
+                        ));
+                    }
                     return Err(unsupported("branch result scalar shapes differ"));
                 }
                 let bounds = self.nodes[left].bounds.union(&self.nodes[right].bounds);
@@ -2235,6 +2350,10 @@ impl<'a, 'r> Compiler<'a, 'r> {
                     .map(|(id, value)| Ok((id, self.select(condition, value, right[&id].clone())?)))
                     .collect::<Result<_>>()?;
                 Ok(Abstract::Struct(ty, fields))
+            }
+            (left, right) if self.state.is_some() => {
+                self.state.as_mut().unwrap().effectful = true;
+                Ok(Abstract::Choice(condition, Box::new(left), Box::new(right)))
             }
             _ => Err(unsupported("branch results need generic residual lowering")),
         }
@@ -2532,6 +2651,15 @@ impl<'a, 'r> Compiler<'a, 'r> {
             Unsigned => self.unsigned(&args[0]),
             Signed => self.signed(&args[0]),
             Truncate | ZeroExtend | SignExtend => {
+                if let Abstract::Choice(condition, left, right) = &args[0] {
+                    let mut left_args = args.to_vec();
+                    let mut right_args = args.to_vec();
+                    left_args[0] = *left.clone();
+                    right_args[0] = *right.clone();
+                    let left = self.primitive(primitive, &left_args, result)?;
+                    let right = self.primitive(primitive, &right_args, result)?;
+                    return self.select(*condition, left, right);
+                }
                 let width = self.number(&args[1])?;
                 let source = self.scalar(&args[0])?;
                 let ScalarKind::Bits(source_width) = self.nodes[source].kind else {
@@ -2703,76 +2831,69 @@ impl<'a, 'r> Compiler<'a, 'r> {
                     return Err(unsupported("memory access kind is not static"));
                 };
                 let kind = self.program.decoded_name(member);
-                if kind == "Read_plain" {
-                    let address = self.memory_address(&args[2])?;
-                    let length = self.number(&args[3])?;
-                    let width = length
-                        .checked_mul(8)
-                        .filter(|width| *width <= 65535)
-                        .ok_or_else(|| {
-                            unsupported("memory read width exceeds finite lowering limit")
-                        })?;
-                    if width == 0 {
-                        return self.constant(ScalarKind::Bits(0), 0.into());
-                    }
-                    let index = self.state.as_ref().unwrap().effects.len();
-                    let result = self.node(
-                        ScalarKind::Bits(width),
-                        Bounds::unsigned(width),
-                        Term::MemoryRead(index),
-                    )?;
-                    self.memory_effect(EffectKind::Read {
-                        address,
-                        width,
-                        result,
-                    });
-                    return Ok(Abstract::Scalar(result));
-                }
-                if kind != "Read_ifetch" {
+                if kind != "Read_ifetch" && kind != "Read_plain" {
                     return Err(unsupported("memory read kind needs residual execution"));
                 }
-                if self
-                    .state
-                    .as_ref()
-                    .unwrap()
-                    .effects
-                    .iter()
-                    .any(|effect| matches!(effect.kind, EffectKind::Write { .. }))
-                {
-                    return Err(unsupported(
-                        "instruction fetch after a dynamic memory write needs residual execution",
-                    ));
-                }
-                let address = self
-                    .known(self.scalar(&args[2])?)
-                    .and_then(ToPrimitive::to_u64)
-                    .ok_or_else(|| unsupported("instruction fetch address is dynamic"))?;
+                let address = self.memory_address(&args[2])?;
                 let length = self.number(&args[3])?;
-                if length > 64 {
-                    return Err(unsupported(
-                        "instruction fetch exceeds staged source window",
-                    ));
-                }
-                let state = self.state.as_mut().unwrap();
-                let bytes = (0..u64::from(length))
-                    .map(|offset| {
-                        address
-                            .checked_add(offset)
-                            .and_then(|address| state.code.get(&address))
-                            .copied()
-                            .ok_or_else(|| {
-                                unsupported("instruction fetch is outside staged source")
+                let width = length
+                    .checked_mul(8)
+                    .filter(|width| *width <= 65535)
+                    .ok_or_else(|| {
+                        unsupported("memory read width exceeds finite lowering limit")
+                    })?;
+                let execute = kind == "Read_ifetch";
+                if execute
+                    && !self
+                        .state
+                        .as_ref()
+                        .unwrap()
+                        .effects
+                        .iter()
+                        .any(|effect| matches!(effect.kind, EffectKind::Write { .. }))
+                {
+                    if let Some(known_address) = self.known(address).and_then(ToPrimitive::to_u64) {
+                        let state = self.state.as_ref().unwrap();
+                        let bytes = (0..u64::from(length))
+                            .map(|offset| {
+                                known_address
+                                    .checked_add(offset)
+                                    .and_then(|address| state.code.get(&address))
+                                    .copied()
                             })
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                state.fetches.push(crate::stage::Fetch {
+                            .collect::<Option<Vec<_>>>();
+                        if let Some(bytes) = bytes {
+                            self.state
+                                .as_mut()
+                                .unwrap()
+                                .fetches
+                                .push(crate::stage::Fetch {
+                                    address: known_address,
+                                    bytes: bytes.clone(),
+                                });
+                            return self.constant(
+                                ScalarKind::Bits(width),
+                                BigInt::from(num_bigint::BigUint::from_bytes_le(&bytes)),
+                            );
+                        }
+                    }
+                }
+                if width == 0 {
+                    return self.constant(ScalarKind::Bits(0), 0.into());
+                }
+                let index = self.state.as_ref().unwrap().effects.len();
+                let result = self.node(
+                    ScalarKind::Bits(width),
+                    Bounds::unsigned(width),
+                    Term::MemoryRead(index),
+                )?;
+                self.memory_effect(EffectKind::Read {
                     address,
-                    bytes: bytes.clone(),
+                    width,
+                    result,
+                    execute,
                 });
-                self.constant(
-                    ScalarKind::Bits(length * 8),
-                    BigInt::from(num_bigint::BigUint::from_bytes_le(&bytes)),
-                )
+                Ok(Abstract::Scalar(result))
             }
             WriteMemory | AnnounceWrite if self.state.is_some() => {
                 let address = self.memory_address(&args[2])?;

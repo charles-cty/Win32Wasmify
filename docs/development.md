@@ -216,9 +216,12 @@ storage with canonical model values.
 
 Ordered effect functions execute model loads, stores, register writes and
 diagnostics in sequence. Their entry preconditions run before any effect.
-`instructions.json` records their operation counts. A rejected specialization
-retains its generic continuation, including when its failure condition depends
-on a dynamic memory result.
+`instructions.json` records their operation counts. These functions commit
+individual writes in model order and have no aggregate result ports. The
+`translation_effects` counter includes a completed typed body that raises a
+modeled exception at the public call boundary. A memory fault that interrupts
+the body does not increment that counter. A rejected specialization retains
+its generic continuation.
 
 Hints use image-relative RVAs in decimal JSON integers. For example:
 

@@ -24,6 +24,13 @@ fn ordered_memory_effects_preserve_faults_aliases_branches_and_diagnostics() {
         "guarded",
         "dependent_guard",
         "empty",
+        "exceptional",
+        "wrapper",
+        "classify",
+        "extended",
+        "sign_extended",
+        "option_case",
+        "dynamic_fetch",
     ]
     .iter()
     .enumerate()
@@ -67,12 +74,10 @@ fn ordered_memory_effects_preserve_faults_aliases_branches_and_diagnostics() {
     backend::emit_runtime_with_entries(&program, &directory, Profile::Standard32, entries).unwrap();
     let report: serde_json::Value =
         serde_json::from_slice(&fs::read(directory.join("instructions.json")).unwrap()).unwrap();
-    assert_eq!(report["accepted"].as_object().unwrap().len(), 7, "{report}");
-    assert!(
-        report["rejected"]["5"]
-            .as_str()
-            .unwrap()
-            .contains("fetch after a dynamic memory write")
+    assert_eq!(
+        report["accepted"].as_object().unwrap().len(),
+        15,
+        "{report}"
     );
     for value in report["accepted"].as_object().unwrap().values() {
         assert!(value["ordered_effects"].as_u64().unwrap() > 0);
