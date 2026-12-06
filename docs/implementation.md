@@ -168,9 +168,12 @@ bitvectors, records, tagged unions, vectors, lists, strings, and register
 references. Defined coercions preserve widths and check machine-integer bounds.
 Unsupported value families produce capability errors.
 
-Each public model call retains its result and current global state in a new
-arena, then resets temporary storage. A returned value is borrowed until the
-next call. This also retains committed state when a call fails. Software memory
+Each global owns its persistent value storage. A public model call marks writes
+and copies only changed globals before resetting temporary storage. All changed
+values are copied before any old global storage is released. This preserves
+swaps and aggregate payloads borrowed across registers. The call result and
+diagnostic text have a separate epoch arena. A returned value is borrowed until
+the next call. This also retains committed state when a call fails. Software memory
 uses independent mappings and shared backing bytes for aliases, checks read and
 execute permission separately, and records write progress at a protection fault.
 

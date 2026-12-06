@@ -108,6 +108,52 @@ val zcoerce = "%i->%i64" : (%i) -> %i64
 val zadd = "add_int" : (%i, %i) -> %i
 val zmultiply = "mult_int" : (%i, %i) -> %i
 register zstate : %i
+register zleft : %i
+register zright : %i
+struct zpair { zfirst: %i, zsecond: %i }
+register zpair_a : %struct zpair
+register zpair_b : %struct zpair
+register zvector_a : %fvec(4, %i)
+register zvector_b : %fvec(4, %i)
+val zswap : (%unit) -> %i
+fn zswap(zu) {
+    zsaved : %i;
+    zsaved = zleft;
+    zleft = zright;
+    zright = zsaved;
+    return = zright;
+    end;
+}
+val zcopy_pair : (%unit) -> %unit
+fn zcopy_pair(zu) {
+    zpair_b = zpair_a;
+    zpair_a.zfirst = zright;
+    return = ();
+    end;
+}
+val zcopy_vector : (%unit) -> %unit
+fn zcopy_vector(zu) {
+    zvector_b = zvector_a;
+    return = ();
+    end;
+}
+val zwrite_reference : (%i) -> %unit
+fn zwrite_reference(zvalue) {
+    zreference : &(%i);
+    zreference = &zleft;
+    zreference* = zvalue;
+    return = ();
+    end;
+}
+val zwrite_then_fail : (%i) -> %i64
+fn zwrite_then_fail(zvalue) {
+    zleft = zvalue;
+    zright = zvalue;
+    zwide : %i;
+    zwide = zadd(9223372036854775807, 1);
+    return = zcoerce(zwide);
+    end;
+}
 val zchoose : (%bool) -> %i
 fn zchoose(zcondition) {
     zvalue : %i;

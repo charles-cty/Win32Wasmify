@@ -60,3 +60,81 @@ test "translation budget exhaustion retains residual execution" {
     machine.limits.instructions = 100;
     try std.testing.expectError(error.Limit, machine.call("budget", &.{.unit}));
 }
+
+test "global ownership survives swaps, shared aggregates, references and failed calls" {
+    var machine = try vm.Machine.init(std.testing.allocator, model.data);
+    defer machine.deinit();
+    machine.compiled_enabled = false;
+    var temporary = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer temporary.deinit();
+    const allocator = temporary.allocator();
+    try machine.setRegister("left", .{ .integer = try v.scalar(allocator, 17) });
+    try machine.setRegister("right", .{ .integer = try v.scalar(allocator, -29) });
+    for (0..32) |iteration| {
+        const result = try machine.call("swap", &.{.unit});
+        const expected: i64 = if (iteration % 2 == 0) 17 else -29;
+        try std.testing.expectEqual(expected, try result.integer.toInt(i64));
+        try std.testing.expectEqual(expected, try (try machine.register("right")).integer.toInt(i64));
+        try std.testing.expectEqual(if (iteration % 2 == 0) @as(i64, -29) else 17, try (try machine.register("left")).integer.toInt(i64));
+    }
+    const pair = (try machine.register("pair_a")).record;
+    const first = try machine.program.find("first");
+    const second = try machine.program.find("second");
+    const fields = [_]v.Field{
+        .{ .symbol = first, .value = .{ .integer = try v.scalar(allocator, 101) } },
+        .{ .symbol = second, .value = .{ .integer = try v.scalar(allocator, -303) } },
+    };
+    try machine.setRegister("pair_a", .{ .record = .{ .ty = pair.ty, .fields = &fields } });
+    _ = try machine.call("copy_pair", &.{.unit});
+    try std.testing.expectEqual(@as(i64, -29), try (try (try machine.register("pair_a")).field(first)).integer.toInt(i64));
+    try std.testing.expectEqual(@as(i64, 101), try (try (try machine.register("pair_b")).field(first)).integer.toInt(i64));
+    try std.testing.expectEqual(@as(i64, -303), try (try (try machine.register("pair_b")).field(second)).integer.toInt(i64));
+    const vector = [_]v.Value{
+        .{ .integer = try v.scalar(allocator, -1) },
+        .{ .integer = try v.scalar(allocator, 257) },
+        .{ .integer = try v.scalar(allocator, 65537) },
+        .{ .integer = try v.scalar(allocator, -4294967297) },
+    };
+    try machine.setRegister("vector_a", .{ .vector = &vector });
+    _ = try machine.call("copy_vector", &.{.unit});
+    try machine.setRegister("vector_a", .{ .vector = &.{ vector[3], vector[2], vector[1], vector[0] } });
+    for (vector, (try machine.register("vector_b")).vector) |expected, actual| try std.testing.expect(v.equal(expected, actual));
+    const number: v.Value = .{ .integer = try v.decimal(allocator, "1606938044258990275541962092341162602522202993782792835301395") };
+    _ = try machine.call("write_reference", &.{number});
+    try std.testing.expect(v.equal(number, try machine.register("left")));
+    try std.testing.expectError(error.InvalidModel, machine.call("write_then_fail", &.{number}));
+    try std.testing.expect(v.equal(number, try machine.register("left")));
+    try std.testing.expect(v.equal(number, try machine.register("right")));
+    // The result aliases a register before the epoch ends. Save it before
+    // a later host write replaces that register's storage.
+    const returned = try machine.call("swap", &.{.unit});
+    try machine.setRegister("right", .{ .integer = try v.scalar(allocator, 0) });
+    try std.testing.expect(v.equal(number, returned));
+    try std.testing.expect(v.equal(number, try machine.register("left")));
+}
+
+fn ownershipAllocationFailure(allocator: std.mem.Allocator) !void {
+    var machine = try vm.Machine.init(allocator, model.data);
+    defer machine.deinit();
+    machine.compiled_enabled = false;
+    var temporary = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer temporary.deinit();
+    try machine.setRegister("left", .{ .integer = try v.scalar(temporary.allocator(), 17) });
+    try machine.setRegister("right", .{ .integer = try v.scalar(temporary.allocator(), -29) });
+    const result = try machine.call("swap", &.{.unit});
+    try std.testing.expectEqual(@as(i64, 17), try result.integer.toInt(i64));
+}
+
+test "global ownership releases staged and committed storage on allocation failure" {
+    var baseline = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    try ownershipAllocationFailure(baseline.allocator());
+    for (0..baseline.alloc_index) |index| {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = index });
+        ownershipAllocationFailure(failing.allocator()) catch |failure| {
+            if (failure != error.OutOfMemory) return failure;
+        };
+        // Arena reset can recover from a failed capacity-retention allocation.
+        // Both successful recovery and OutOfMemory must release all storage.
+        try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+    }
+}

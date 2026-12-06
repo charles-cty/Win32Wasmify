@@ -314,3 +314,46 @@ records the public SDK initialization and custom-entry support.
 The tool execution guard rejected a combined cleanup and commit command because
 it included `rm -rf -- build/integration/abi-923370 build/sdk-validation`.
 Cleanup was limited to these known temporary directories with Python instead.
+
+## Incremental persistent model state
+
+The Zig runtime now stores each global in its own arena and marks all global
+assignment routes. Epoch completion copies only changed globals. It completes
+all copies before releasing any old global storage, then saves the return value
+and message and resets temporary storage. Host register writes also replace
+owned storage after copying their source. Unchanged global vectors and prefix
+tables retain their persistent storage.
+
+The new native integration cases independently check 32 register swaps, a
+shared record followed by a field update, vector copying followed by source
+replacement, reference writes, a 201-bit integer, state committed before a
+failing narrowing, and a returned value retained across a host register write.
+Every injected backing-allocation failure releases all allocated bytes. The
+existing compiled-call and state-lowering differential suites also passed.
+
+The first allocation-failure test used `checkAllAllocationFailures` and reported
+`SwallowedOutOfMemoryError`. Inspection of Zig's `ArenaAllocator.reset` confirmed
+that a failed retention allocation releases its memory and remains usable.
+The final check accepts both this specified recovery and an OutOfMemory result,
+and checks exact allocation/deallocation balance for each injected failure.
+Some optional path probes reported missing build outputs while their builds
+were running; the same sessions were polled to completion.
+
+The generated model, stage archives, image bytes, image metadata and typed
+semantics are byte-identical to the preceding API modules at both guest widths.
+The change affects runtime value ownership. PE32+ passed twice on Windows with
+worker times 95317.6299 and 81414.1118 ms. The preceding pair was 89891.7047
+and 96971.7840 ms. This small pair has substantial run-to-run variation and
+supports no broad performance claim.
+
+PE32 passed twice with exact output and return-code checks. Its worker times
+were 133164.0513 and 128446.3972 ms; the preceding pair was 144690.7263 and
+134678.9029 ms. Module sizes are 16,539,991 bytes for PE32 and 16,576,370 bytes
+for PE32+. Both modules compiled and passed Wasm validation. The optimization
+removes unconditional global copies; dynamic model dispatch and repeated symbol
+lookup still need reduction before performance acceptance.
+
+All 42 host integration tests and rustdoc passed with the new ownership model.
+The allocation-failure check passed in its separate final rerun. Clippy, Rust
+formatting, Zig formatting and Git whitespace checks passed. No dependency,
+compiler switch or WANI ABI change was needed for this runtime change.

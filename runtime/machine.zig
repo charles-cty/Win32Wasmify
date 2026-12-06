@@ -16,6 +16,13 @@ const items = values.items;
 const natural = values.natural;
 const tagged = values.tagged;
 const Local = struct { symbol: u32, ty: Node, value: Value };
+const Global = struct {
+    symbol: u32,
+    ty: Node,
+    value: Value,
+    storage: std.heap.ArenaAllocator,
+    dirty: bool = false,
+};
 const Frame = struct {
     function: ?u32,
     body: values.Array,
@@ -34,7 +41,7 @@ pub const Limits = struct { instructions: u64 = 10_000_000, frames: usize = 4096
 pub const Machine = struct {
     allocator: Allocator,
     program: Program,
-    globals: std.ArrayList(Local) = .empty,
+    globals: std.ArrayList(Global) = .empty,
     frames: std.ArrayList(Frame) = .empty,
     events: std.ArrayList(Event) = .empty,
     state: std.heap.ArenaAllocator,
@@ -64,8 +71,10 @@ pub const Machine = struct {
         var iterator = types.object.iterator();
         while (iterator.next()) |entry| {
             const symbol = std.fmt.parseInt(u32, entry.key_ptr.*, 10) catch return error.InvalidModel;
-            const value = try self.program.zero(self.state.allocator(), entry.value_ptr.*);
-            try self.globals.append(allocator, .{ .symbol = symbol, .ty = entry.value_ptr.*, .value = value });
+            var storage = std.heap.ArenaAllocator.init(allocator);
+            errdefer storage.deinit();
+            const value = try self.program.zero(storage.allocator(), entry.value_ptr.*);
+            try self.globals.append(allocator, .{ .symbol = symbol, .ty = entry.value_ptr.*, .value = value, .storage = storage });
         }
         const initializers = try items(try object(self.program.model, "initializers"));
         for (0..initializers.len) |index| {
@@ -85,6 +94,7 @@ pub const Machine = struct {
     pub fn deinit(self: *Machine) void {
         for (self.events.items) |event| if (event == .log) self.allocator.free(event.log);
         self.events.deinit(self.allocator);
+        for (self.globals.items) |*entry| entry.storage.deinit();
         self.globals.deinit(self.allocator);
         self.frames.deinit(self.allocator);
         self.memory.deinit();
@@ -175,6 +185,7 @@ pub const Machine = struct {
                 var found = false;
                 for (self.globals.items) |*global_| if (global_.symbol == write_.symbol) {
                     global_.value = write_.value;
+                    global_.dirty = true;
                     found = true;
                     break;
                 };
@@ -229,6 +240,7 @@ pub const Machine = struct {
             var found = false;
             for (self.globals.items) |*global_| if (global_.symbol == symbol) {
                 global_.value = value;
+                global_.dirty = true;
                 found = true;
                 break;
             };
@@ -279,11 +291,28 @@ pub const Machine = struct {
     fn finish(self: *Machine, result: Value) Error!Value {
         var next = std.heap.ArenaAllocator.init(self.allocator);
         errdefer next.deinit();
-        const globals = try next.allocator().alloc(Value, self.globals.items.len);
-        for (self.globals.items, globals) |entry, *copy| copy.* = try values.clone(next.allocator(), entry.value);
+        const Saved = struct { index: usize, value: Value, storage: std.heap.ArenaAllocator };
+        var saved: std.ArrayList(Saved) = .empty;
+        defer saved.deinit(self.allocator);
+        errdefer for (saved.items) |*entry| entry.storage.deinit();
+        // Clone every changed value before releasing any old storage. A value
+        // can borrow another register's old payload during a swap or field update.
+        for (self.globals.items, 0..) |entry, index| {
+            if (!entry.dirty) continue;
+            var storage = std.heap.ArenaAllocator.init(self.allocator);
+            errdefer storage.deinit();
+            const value = try values.clone(storage.allocator(), entry.value);
+            try saved.append(self.allocator, .{ .index = index, .value = value, .storage = storage });
+        }
         const retained = try values.clone(next.allocator(), result);
         const message = try next.allocator().dupe(u8, self.last_message);
-        for (self.globals.items, globals) |*entry, copy| entry.value = copy;
+        for (saved.items) |entry| {
+            const destination = &self.globals.items[entry.index];
+            destination.storage.deinit();
+            destination.storage = entry.storage;
+            destination.value = entry.value;
+            destination.dirty = false;
+        }
         self.last_message = message;
         self.state.deinit();
         self.state = next;
@@ -304,8 +333,14 @@ pub const Machine = struct {
     pub fn setRegister(self: *Machine, name: []const u8, source: Value) Error!void {
         const symbol = try self.program.find(name);
         for (self.globals.items) |*entry| if (entry.symbol == symbol) {
-            const value = try self.program.coerce(self.state.allocator(), source, entry.ty);
-            entry.value = try values.clone(self.state.allocator(), value);
+            var storage = std.heap.ArenaAllocator.init(self.allocator);
+            errdefer storage.deinit();
+            const value = try self.program.coerce(storage.allocator(), source, entry.ty);
+            const retained = try values.clone(storage.allocator(), value);
+            entry.storage.deinit();
+            entry.storage = storage;
+            entry.value = retained;
+            entry.dirty = false;
             return;
         };
         return error.InvalidModel;
@@ -555,6 +590,7 @@ pub const Machine = struct {
         }
         for (self.globals.items) |*entry| if (entry.symbol == symbol) {
             entry.value = value;
+            entry.dirty = true;
             return;
         };
         return error.InvalidModel;
@@ -596,6 +632,7 @@ pub const Machine = struct {
             const ty = try self.program.auxiliary("global_types", base.reference);
             for (self.globals.items) |*entry| if (entry.symbol == base.reference) {
                 entry.value = try self.program.coerce(self.work.allocator(), value, ty);
+                entry.dirty = true;
                 return;
             };
         }
