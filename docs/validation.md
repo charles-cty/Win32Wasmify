@@ -44,6 +44,27 @@ fixture, not arbitrary PE files. Larger applications can retain more specialized
 model code, PE resources and loader services. Standalone code modules also contain
 the typed arithmetic and allocation helpers required by that instruction.
 
+The full DLL regression passes at both guest widths in standard Wasm. Static
+lifecycle, dynamic loading and nested callbacks each return 13 twice with zero
+translation failure and loader status. Lifecycle checks require four TLS
+callbacks and six DllMain calls. Dynamic checks execute code absent from AOT,
+including unload/reload and rejected DLL initialization. Callback checks retain
+asymmetric arguments and nested guest returns.
+
+The final DLL run used independent output directories for the remaining 32-bit
+cases. Logs are `build/logs/test-host-loader-release.log`,
+`build/logs/test-dynamic32-final.log` and
+`build/logs/test-callback32-final.log`. The sequential driver was stopped after
+both lifecycle widths and the 64-bit cases passed, because the remaining cases
+were already running in those separate directories.
+
+Runtime compilation currently handles one instruction per module. The first
+dynamic DLL run compiles hundreds of entries and takes minutes. Cached variants
+avoid repeating compilation within an instance. The `serve` protocol supports
+persistent model loading, but the integration host and Windows broker currently
+invoke a compiler process for each uncached request. Compilation latency remains
+a material performance limit.
+
 `emit-runtime` remains a compiler diagnostic for testing typed model lowering.
 Production PE emission uses `compile_application`, and runtime misses use
 `compile_translation`. The diagnostic model output is excluded from application
@@ -112,15 +133,15 @@ newer. Another installed Clang package did not include `wasm-ld.exe`.
 path remains in use. The affected probes were:
 
 ```powershell
-zig.exe cc -target wasm64-freestanding -nostdlib '-Wl,--import-memory=wani_v5,memory' application.o -o application.wasm
-zig.exe cc -target wasm64-freestanding -nostdlib '-Wl,--growable-table' application.o -o application.wasm
+& $zig cc -target wasm64-freestanding -nostdlib '-Wl,--no-entry,--global-base=65536,-z,stack-size=16777216,--shared-memory,--import-memory=wani_v5,memory,--export-memory,--max-memory=268500992,--export=wani_main,--export=w32w_application_abi,--export=w32w_reserve,--export=w32w_current_pc,--export=__stack_pointer,--export-table,--growable-table' application.o -o application.wasm
+& 'E:\Programs\Zig\zig-x86_64-windows-0.16.0\zig.exe' cc -target wasm64-freestanding -nostdlib '-Wl,--no-entry,--global-base=65536,-z,stack-size=16777216,--shared-memory,--export-memory,--max-memory=268500992,--export=wani_main,--export=w32w_application_abi,--export=w32w_reserve,--export=w32w_current_pc,--export=__stack_pointer,--export-table,--growable-table' -Xlinker '--import-memory=wani_v5,memory' application.o -o application.wasm
 ```
 
 Direct downloads were slow. The documented host proxy completed the tool
 archive transfer. A mirror probe returned HTTP 404. Windows tar refused to
 extract through the `C:/Programs` directory junction. Extraction to its real
 `E:/Programs` target succeeded. The affected command was
-`tar.exe -xf C:/Temp/Win32Wasmify/zig-windows.zip -C C:/Programs/Zig`.
+`tar.exe -xf 'C:\Temp\Win32Wasmify\zig-windows.zip' -C 'C:\Programs\Zig'`.
 
 The first native fixture exceeded WANI's default 16 MiB linear budget because
 its Wasm stack reservation was 16 MiB before data. Passing `--memory-mib 256`
@@ -150,3 +171,8 @@ Debug host spent several minutes generating each application. The stopped
 command was `bash tools/test-loader-compiled.sh build/integration/host-loader-final`.
 The committed integration scripts now build and invoke the Release translator.
 Application Zig compilation remains explicitly optimized with `ReleaseSmall`.
+
+Completed installation archives and temporary Wasm inspection dumps were removed
+from `build/windows-stage`. The cleanup list is
+`build/logs/removed-host-translation-probes.txt`. Test modules and logs remain
+under `build/` for inspection.
