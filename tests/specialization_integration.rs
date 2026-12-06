@@ -111,6 +111,37 @@ fn run(module: &zig::Module, name: &str, cases: Vec<Json>) {
 }
 
 #[test]
+fn finite_model_tables_fold_to_proved_in_bounds_lookups() {
+    let program = model();
+    let name = "get_one_byte_prefix_array_code";
+    let mut module = zig::Module::default();
+    append(&mut module, program, name);
+    let mut reference = Machine::new(program).unwrap();
+    let cases = (0..256).map(|byte| {
+        let value = reference.call_checked(name, vec![bits(8, byte)]).unwrap();
+        let mut expected = Vec::new();
+        leaves(&value, &mut expected);
+        json!({"name": name, "width": 8, "inputs": [byte.to_string()], "expected": expected, "reference_only": true})
+    }).collect();
+    run(&module, "finite-tables", cases);
+
+    let bounded = Program::parse(include_str!("models/finite-tables.ir")).unwrap();
+    assert!(specialize::function(&bounded, "bounded_table", Budget::default()).is_err());
+    for (index, valid) in [(0, true), (2, true), (3, false)] {
+        assert_eq!(
+            specialize::function_with_arguments(
+                &bounded,
+                "bounded_table",
+                Some(&[Argument::Known(bits(2, index))]),
+                Budget::default()
+            )
+            .is_ok(),
+            valid
+        );
+    }
+}
+
+#[test]
 fn arithmetic_specializations_match_model_and_independent_wasm_results() {
     let program = model();
     let mut module = zig::Module::default();

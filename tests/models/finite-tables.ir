@@ -1,0 +1,14 @@
+val zunsigned = "sail_unsigned" : (%bv) -> %i
+val zaccess = "vector_access" : (%vec(%i64), %i) -> %i64
+val zbounded_table : (%bv2) -> %i64
+fn zbounded_table(zinput) {
+    ztable : %fvec(3, %i64);
+    ztable = $zinternal_vector_init(3);
+    ztable = $zinternal_vector_update(ztable, 0, 17);
+    ztable = $zinternal_vector_update(ztable, 1, 99);
+    ztable = $zinternal_vector_update(ztable, 2, 41);
+    zindex : %i;
+    zindex = zunsigned(zinput);
+    return = zaccess(ztable, zindex);
+    end;
+}

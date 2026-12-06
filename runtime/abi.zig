@@ -30,7 +30,8 @@ pub fn arguments(allocator: v.Allocator, machine: *vm.Machine, guest64: bool, pa
 }
 
 pub fn setRegister(allocator: v.Allocator, machine: *vm.Machine, name: []const u8, value: u64) v.Error!void {
-    try machine.setRegister(name, try v.bitvector(allocator, 64, try v.scalar(allocator, value)));
+    _ = allocator;
+    try machine.setScalarRegister(name, value);
 }
 
 pub fn result(allocator: v.Allocator, machine: *vm.Machine, guest64: bool, kind: Result, value: u64) v.Error!void {

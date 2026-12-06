@@ -1,0 +1,85 @@
+# Execution profile 1
+
+This profile defines the first execution contract for [the design](design.md).
+Git submodules identify its semantic sources:
+
+| Source | Revision |
+| --- | --- |
+| Sail x86 model | `0c6c023dccc7c20d8d9dbfc481f01d9bb49d62bf` |
+| Sail compiler | `aa9caae7572aae1c6b2961e70415335bff894d24` |
+| Isla exporter | `e9b5d945394277656593a0d429466d7fa0a2b4b3` |
+
+Apply the reviewed platform access-kind patch to both model exports. The C
+reference and Zig backend use the same source revision and patch. The model
+audit in [feasibility.md](feasibility.md) records instruction and CPU limits.
+
+## Machine and environment
+
+Run one primary guest thread in the model's user application view. PE32 uses
+32-bit guest addresses and FS thread state. PE32+ uses 64-bit guest addresses
+and GS thread state. Both use the Windows integer calling convention of their
+guest architecture. Guest calls and returns update guest memory and registers.
+They do not allocate a matching chain of Wasm call frames.
+
+Ordinary memory must belong to a supported mapping and permit each requested
+access. The profile excludes device memory, concurrent mutation, locked
+operations, x86 memory-order observations across threads, and guest exception
+delivery. Fault diagnostics terminate execution. A program that requires guest
+SEH is outside this profile. Floating-point and vector instruction completeness
+is not established by the model's state types.
+
+The model resolves its supported undefined architectural values. Keep defined
+flag masks when comparing observations. Compiler-internal uninitialized values
+are not architectural nondeterminism. Mathematical integer operations retain
+arbitrary precision unless specialization proves a finite range.
+
+## Output contracts
+
+| Contract | Memory behavior | Validation environment |
+| --- | --- | --- |
+| `standard32` | Standard wasm32 linear memory with software guest mappings | Node.js and standard Wasm validation |
+| `wani-native64` | WANI native addresses, explicit guest access checks and volatile accesses | Windows WANI v5 and its Wasmtime fork |
+
+Guest ISA width is independent of output memory width. PE32 native allocations
+and returned guest pointers must fit 32 bits. Its structures keep their 32-bit
+layout. API bridges convert nested representations and pseudohandles explicitly.
+Standard memory64 validation cannot establish WANI native-address behavior.
+
+The generated Wasm stack has an explicit build reservation. The architectural
+guest stack is a separate mapping. Translator state and temporary allocations
+remain outside the registered guest mappings.
+
+## Discovery and specialization
+
+Discovery and annotations select optimization entries. They do not restrict
+valid instruction starts. A dispatch miss uses the compiled Sail decoder.
+This includes overlapping streams and DLL instructions absent at build time.
+
+Each specialized instruction checks its configuration and fetched bytes before
+committing effects. A failed guard resumes generic execution from the current
+state. A later instruction checks its own bytes, including after a write or an
+API call. The supported mutation domain is one guest thread and owned mappings;
+concurrent mutation and external mapping aliases require further validation.
+
+Host evaluation has explicit budgets. A suspended host frame becomes a typed
+Zig continuation. It does not become serialized runtime execution state.
+Unproved finite ranges, incomplete effect summaries and budget exhaustion retain
+general compiled model code. Unsupported model operations report a capability
+failure. They do not become guest illegal-instruction exceptions.
+
+## Loader and APIs
+
+The loader supports section mapping, relocations, named and ordinal imports,
+supplied DLL dependencies, export forwarders, primary-thread state and static
+TLS. Runtime library services use the same canonical machine state and decoder.
+Supported imports come from the typed catalog in `src/api.rs` and the WANI SDK.
+An unresolved import reports a translation error.
+
+Nonzero TLS `SizeOfZeroFill`, delay-import completion, arbitrary system DLLs,
+general API callbacks, secondary threads and guest exception delivery need
+separate profile extensions. Loader callback support does not establish support
+for every Windows API callback signature.
+
+[validation.md](validation.md) states which paths have execution evidence for
+the corrected backend. A supported representation or successful build alone
+does not establish runtime coverage.

@@ -1,0 +1,33 @@
+union zchoice { zLeft: %i, zRight: %i }
+val zchoose : (%bool) -> %i
+fn zchoose(zcondition) {
+    zvalue : %union zchoice;
+    jump zcondition goto 4;
+    zvalue = zRight(41);
+    goto 5;
+    zvalue = zLeft(17);
+    jump zvalue is zLeft goto 8;
+    return = zvalue as zLeft;
+    end;
+    return = zvalue as zRight;
+    end;
+}
+register zwide : %i
+val zstore : (%i) -> %unit
+fn zstore(zvalue) {
+    zwide = zvalue;
+    end;
+}
+val zadd_int = "add_int" : (%i, %i) -> %i
+val zsum : (%i, %i) -> %i
+fn zsum(zleft, zright) {
+    return = zadd_int(zleft, zright);
+    end;
+}
+val zouter : (%bool) -> %unit
+fn zouter(zflag) {
+    ztemporary : %i;
+    ztemporary = zchoose(zflag);
+    zwide = ztemporary;
+    end;
+}

@@ -1,6 +1,6 @@
 //! Software guest mappings for the standard linear-memory execution profile.
 const std = @import("std");
-const values = @import("value.zig");
+const values = @import("support.zig");
 const Error = values.Error;
 const Allocator = values.Allocator;
 pub const native64 = false;

@@ -1,13 +1,10 @@
-//! The generic model archive is data. Generated source refers to that archive
-//! and the shared Zig semantic runtime through structured syntax nodes.
-use std::collections::BTreeMap;
+//! Compile the Sail model and PE process into standalone typed Zig source.
 use std::fs;
 use std::path::Path;
 
 use serde::Serialize;
 
-use crate::model::{External, InstructionKind, Program, Signature, Symbol, Type};
-use crate::primitive::Primitive;
+use crate::model::Program;
 use crate::zig::{Binding, Expression, Function, Module, Statement};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -15,6 +12,38 @@ use crate::zig::{Binding, Expression, Function, Module, Statement};
 pub enum Profile {
     Standard32,
     WaniNative64,
+}
+
+fn configuration_expression(value: &serde_json::Value, field: &str) -> Expression {
+    match value {
+        serde_json::Value::Null => Expression::Null,
+        serde_json::Value::Bool(value) => Expression::Bool(*value),
+        serde_json::Value::Number(value) => Expression::Integer(
+            value
+                .to_string()
+                .parse()
+                .expect("PE metadata contains only integers"),
+        ),
+        serde_json::Value::String(value) => {
+            if matches!(field, "profile" | "api" | "result" | "parameters") {
+                Expression::EnumLiteral(value.clone())
+            } else {
+                Expression::String(value.clone())
+            }
+        }
+        serde_json::Value::Array(values) => Expression::AddressOf(Box::new(Expression::Tuple(
+            values
+                .iter()
+                .map(|value| configuration_expression(value, field))
+                .collect(),
+        ))),
+        serde_json::Value::Object(fields) => Expression::Struct(
+            fields
+                .iter()
+                .map(|(field, value)| (field.clone(), configuration_expression(value, field)))
+                .collect(),
+        ),
+    }
 }
 
 impl Profile {
@@ -27,262 +56,27 @@ impl Profile {
     }
 }
 
-#[derive(Serialize)]
-struct Constructor<'a> {
-    ty: Symbol,
-    payload: &'a Type,
-}
-
-#[derive(Serialize)]
-struct CodeInstruction<'a> {
-    kind: &'a InstructionKind,
-}
-
-#[derive(Serialize)]
-struct CodeFunction<'a> {
-    name: Symbol,
-    parameters: &'a [(Symbol, Type)],
-    result: &'a Type,
-    body: Vec<crate::residual::Instruction>,
-}
-
-#[derive(Serialize)]
-struct CodeInitializer<'a> {
-    bindings: &'a [(Symbol, Type)],
-    body: Vec<CodeInstruction<'a>>,
-}
-
-#[derive(Serialize)]
-struct ExecutableModel<'a> {
-    signatures: &'a BTreeMap<Symbol, Signature>,
-    externals: &'a BTreeMap<Symbol, External>,
-    functions: BTreeMap<Symbol, CodeFunction<'a>>,
-    initializers: Vec<CodeInitializer<'a>>,
-    structs: &'a BTreeMap<Symbol, Vec<(Symbol, Type)>>,
-    unions: &'a BTreeMap<Symbol, Vec<(Symbol, Type)>>,
-    enums: &'a BTreeMap<Symbol, Vec<Symbol>>,
-    tuple_fields: &'a BTreeMap<Symbol, Vec<Symbol>>,
-}
-
-#[derive(Serialize)]
-struct Archive<'a> {
-    schema: u32,
-    program: ExecutableModel<'a>,
-    global_types: BTreeMap<Symbol, Type>,
-    architectural_globals: Vec<Symbol>,
-    primitives: BTreeMap<Symbol, Primitive>,
-    constructors: BTreeMap<Symbol, Constructor<'a>>,
-    enum_members: BTreeMap<Symbol, Symbol>,
-    decoded_names: Vec<String>,
-}
-
 pub fn emit_runtime(
     program: &Program,
     directory: &Path,
     profile: Profile,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    emit_runtime_with_entries(program, directory, profile, BTreeMap::new())
+    emit_units(program, directory, profile, &Default::default())
 }
 
-pub fn emit_runtime_with_entries(
+fn emit_units(
     program: &Program,
     directory: &Path,
     profile: Profile,
-    mut entries: BTreeMap<u64, crate::stage::Entry>,
+    entries: &std::collections::BTreeMap<u64, crate::stage::Entry>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let analysis = crate::effects::Analysis::compute(program);
-    let mut evaluator = crate::execute::Machine::new(program)?;
-    let instructions =
-        crate::compiled::instructions(program, &analysis, &mut evaluator, &mut entries);
-    evaluator.limits.instructions = 50_000;
-    let mut reports = BTreeMap::new();
-    let mut functions = BTreeMap::new();
-    for (symbol, function) in &program.functions {
-        let preserved = entries
-            .values()
-            .flat_map(|entry| &entry.frames)
-            .filter(|frame| frame.function == *symbol)
-            .map(|frame| frame.pc)
-            .collect();
-        let (body, report) =
-            crate::residual::function(program, function, &analysis, &mut evaluator, &preserved)?;
-        for entry in entries.values_mut() {
-            for frame in &mut entry.frames {
-                if frame.function == *symbol {
-                    frame.pc = report.positions[frame.pc];
-                }
-            }
-        }
-        functions.insert(
-            *symbol,
-            CodeFunction {
-                name: *symbol,
-                parameters: &function.parameters,
-                result: &function.result,
-                body,
-            },
-        );
-        if report.folded_calls != 0 || report.removed_instructions != 0 {
-            reports.insert(program.decoded_name(*symbol), report);
-        }
-    }
-    let primitives = program
-        .symbols
-        .iter()
-        .enumerate()
-        .filter_map(|(index, name)| {
-            let symbol = Symbol(index as u32);
-            let name = program
-                .externals
-                .get(&symbol)
-                .map(|external| external.primitive.as_str())
-                .unwrap_or(name);
-            Primitive::resolve(name).map(|primitive| (symbol, primitive))
-        })
-        .collect();
-    let constructors = program
-        .unions
-        .iter()
-        .flat_map(|(ty, fields)| {
-            fields
-                .iter()
-                .map(|(id, payload)| (*id, Constructor { ty: *ty, payload }))
-        })
-        .collect();
-    let enum_members = program
-        .enums
-        .iter()
-        .flat_map(|(ty, members)| members.iter().map(|member| (*member, *ty)))
-        .collect();
-    let archive = Archive {
-        schema: 2,
-        program: ExecutableModel {
-            signatures: &program.signatures,
-            externals: &program.externals,
-            functions,
-            initializers: program
-                .initializers
-                .iter()
-                .map(|initializer| CodeInitializer {
-                    bindings: &initializer.bindings,
-                    body: initializer
-                        .body
-                        .iter()
-                        .map(|instruction| CodeInstruction {
-                            kind: &instruction.kind,
-                        })
-                        .collect(),
-                })
-                .collect(),
-            structs: &program.structs,
-            unions: &program.unions,
-            enums: &program.enums,
-            tuple_fields: &program.tuple_fields,
-        },
-        global_types: program.globals(),
-        architectural_globals: program.registers.keys().copied().collect(),
-        primitives,
-        constructors,
-        enum_members,
-        decoded_names: (0..program.symbols.len())
-            .map(|id| program.decoded_name(Symbol(id as u32)))
-            .collect(),
-    };
-    let mut module = Module::default();
-    for (name, builtin, path) in [
-        ("data", "embedFile", "model.bin"),
-        ("runtime", "import", "machine.zig"),
-        ("cpu", "import", "x86.zig"),
-        ("stages", "embedFile", "stages.bin"),
-        ("abi", "import", "abi.zig"),
-        ("lookup", "import", "lookup.zig"),
-        ("pe", "import", "pe.zig"),
-        ("callback", "import", "callback.zig"),
-        ("loader", "import", "loader.zig"),
-    ] {
-        module.bindings.push(Binding {
-            name: name.into(),
-            public: true,
-            value: Expression::Builtin(builtin, vec![Expression::String(path.into())]),
-        });
-    }
     fs::create_dir_all(directory)?;
-    let mut compiled = crate::compiled::runtime(program, &analysis, &mut evaluator);
-    compiled.module.functions.extend(instructions.functions);
-    compiled.module.bindings.push(instructions.binding);
-    compiled.module.bindings.push(Binding {
-        name: "instructions".into(),
-        public: true,
-        value: Expression::Member(
-            Box::new(Expression::Identifier("instruction_set".into())),
-            "instructions".into(),
-        ),
-    });
-    compiled.module.bindings.push(Binding {
-        name: "stages".into(),
-        public: true,
-        value: Expression::Builtin("embedFile", vec![Expression::String("stages.bin".into())]),
-    });
-    fs::write(
-        directory.join("instructions.json"),
-        serde_json::to_vec_pretty(&instructions.report)?,
-    )?;
-    fs::write(directory.join("semantics.zig"), compiled.module.to_string())?;
-    fs::write(
-        directory.join("specialization.json"),
-        serde_json::to_vec_pretty(&compiled.report)?,
-    )?;
-    fs::write(
-        directory.join("flow.zig"),
-        include_str!("../runtime/flow.zig"),
-    )?;
-    fs::write(
-        directory.join("blocks.zig"),
-        crate::flow::blocks(entries.keys().copied()).to_string(),
-    )?;
-    fs::write(
-        directory.join("regions.zig"),
-        crate::flow::regions(entries.keys().copied()).to_string(),
-    )?;
-    fs::write(
-        directory.join("stages.bin"),
-        crate::archive::encode(&serde_json::json!({"schema": 1, "entries": entries}))?,
-    )?;
-    fs::write(
-        directory.join("stages.json"),
-        serde_json::to_vec_pretty(&serde_json::json!({
-            "entries": entries.values().map(|entry| serde_json::json!({
-                "address": entry.address, "model_steps": entry.model_steps,
-            "fetches": entry.fetches, "frames": entry.frames.len(),
-            "dynamic_input": entry.dynamic_input.map(|symbol| program.decoded_name(symbol)),
-            "operation": entry.operation,
-            "continuation": entry.frames.last().map(|frame| (program.decoded_name(frame.function), frame.pc)),
-            })).collect::<Vec<_>>()
-        }))?,
-    )?;
-    fs::write(
-        directory.join("optimization.json"),
-        serde_json::to_vec_pretty(&reports)?,
-    )?;
-    fs::write(
-        directory.join("model.bin"),
-        crate::archive::encode(&serde_json::to_value(&archive)?)?,
-    )?;
-    fs::write(directory.join("model.zig"), module.to_string())?;
+    for (name, unit) in crate::direct::compile_units(program, entries)? {
+        fs::write(directory.join(name), unit.to_string())?;
+    }
     for (name, source) in [
-        ("value.zig", include_str!("../runtime/value.zig")),
-        ("data.zig", include_str!("../runtime/data.zig")),
-        ("program.zig", include_str!("../runtime/program.zig")),
-        ("compiled.zig", include_str!("../runtime/compiled.zig")),
-        (
-            "memory.zig",
-            if profile == Profile::WaniNative64 {
-                include_str!("../runtime/native_memory.zig")
-            } else {
-                include_str!("../runtime/memory.zig")
-            },
-        ),
-        ("primitive.zig", include_str!("../runtime/primitive.zig")),
+        ("support.zig", include_str!("../runtime/support.zig")),
+        ("number.zig", include_str!("../runtime/number.zig")),
         ("machine.zig", include_str!("../runtime/machine.zig")),
         ("x86.zig", include_str!("../runtime/x86.zig")),
         ("abi.zig", include_str!("../runtime/abi.zig")),
@@ -293,25 +87,30 @@ pub fn emit_runtime_with_entries(
         ("library.zig", include_str!("../runtime/library.zig")),
         ("callback.zig", include_str!("../runtime/callback.zig")),
         ("loader.zig", include_str!("../runtime/loader.zig")),
+        ("flow.zig", include_str!("../runtime/flow.zig")),
+        (
+            "memory.zig",
+            if profile == Profile::WaniNative64 {
+                include_str!("../runtime/native_memory.zig")
+            } else {
+                include_str!("../runtime/memory.zig")
+            },
+        ),
     ] {
         fs::write(directory.join(name), source)?;
     }
     let mut configuration = Module::default();
-    configuration.bindings.push(Binding {
-        name: "native64".into(),
-        public: true,
-        value: Expression::Bool(profile == Profile::WaniNative64),
-    });
-    configuration.bindings.push(Binding {
-        name: "uses_sdk".into(),
-        public: true,
-        value: Expression::Bool(false),
-    });
-    configuration.bindings.push(Binding {
-        name: "has_imports".into(),
-        public: true,
-        value: Expression::Bool(false),
-    });
+    for (name, value) in [
+        ("native64", profile == Profile::WaniNative64),
+        ("uses_sdk", false),
+        ("has_imports", false),
+    ] {
+        configuration.bindings.push(Binding {
+            name: name.into(),
+            public: true,
+            value: Expression::Bool(value),
+        });
+    }
     fs::write(directory.join("profile.zig"), configuration.to_string())?;
     Ok(())
 }
@@ -609,7 +408,11 @@ pub fn emit_process(
         )?);
     }
     let groups = hints.groups(base, entries.keys().copied())?;
-    emit_runtime_with_entries(program, directory, profile, entries)?;
+    emit_units(program, directory, profile, &entries)?;
+    fs::write(
+        directory.join("blocks.zig"),
+        crate::flow::blocks(groups.iter().flatten().copied()).to_string(),
+    )?;
     fs::write(
         directory.join("regions.zig"),
         crate::flow::grouped_regions(groups).to_string(),
@@ -653,13 +456,11 @@ pub fn emit_process(
         include_str!("../runtime/build-output.zig"),
     )?;
     let mut module = Module::default();
-    for (name, path) in [("model", "model.zig"), ("launcher", "launcher.zig")] {
-        module.bindings.push(Binding {
-            name: name.into(),
-            public: false,
-            value: Expression::Builtin("import", vec![Expression::String(path.into())]),
-        });
-    }
+    module.bindings.push(Binding {
+        name: "launcher".into(),
+        public: false,
+        value: Expression::Builtin("import", vec![Expression::String("launcher.zig".into())]),
+    });
     let member = |base: &str, name: &str| {
         Expression::Member(Box::new(Expression::Identifier(base.into())), name.into())
     };
@@ -672,9 +473,7 @@ pub fn emit_process(
         body: vec![Statement::Return(Expression::Call(
             Box::new(member("launcher", "run")),
             vec![
-                member("model", "data"),
-                Expression::Builtin("embedFile", vec![Expression::String("stages.bin".into())]),
-                Expression::Builtin("embedFile", vec![Expression::String("image.json".into())]),
+                configuration_expression(&serde_json::to_value(&manifest)?, ""),
                 Expression::Builtin("embedFile", vec![Expression::String("image.mem".into())]),
                 Expression::Builtin("embedFile", vec![Expression::String("imports.bin".into())]),
                 Expression::Builtin("embedFile", vec![Expression::String("thread.mem".into())]),
@@ -691,12 +490,6 @@ pub fn emit_process(
         body: vec![Statement::Return(member("launcher", "last_error"))],
     });
     for (export, field) in [
-        ("translation_staged", "last_staged"),
-        ("translation_fallback", "last_fallback"),
-        ("translation_compiled", "last_compiled"),
-        ("translation_lowered", "last_lowered"),
-        ("translation_effects", "last_effects"),
-        ("translation_promoted", "last_promoted"),
         ("translation_imports", "last_imports"),
         ("translation_tls_callbacks", "last_callbacks"),
         ("translation_dll_calls", "last_dll_calls"),

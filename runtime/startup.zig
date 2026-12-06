@@ -4,7 +4,7 @@ const X86 = @import("x86.zig").X86;
 const abi = @import("abi.zig");
 const flow = @import("flow.zig");
 const memory = @import("memory.zig");
-const v = @import("value.zig");
+const v = @import("support.zig");
 
 pub const Thread = struct { base: u64, last_error: u64 };
 pub const Module = @import("loader.zig").Initial;

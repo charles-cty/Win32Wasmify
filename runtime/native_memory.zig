@@ -1,6 +1,6 @@
 //! WANI native-address mappings. Guest addresses stay integers until access.
 const std = @import("std");
-const v = @import("value.zig");
+const v = @import("support.zig");
 const Error = v.Error;
 const Allocator = v.Allocator;
 pub const native64 = true;

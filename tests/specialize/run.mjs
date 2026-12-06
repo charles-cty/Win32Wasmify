@@ -65,7 +65,7 @@ for (const test of cases) {
             assert.equal(actual[2], count === 1n ? 0x10n : 0x810n);
         }
         assertions++;
-    } else {
+    } else if (!test.reference_only) {
         const input = BigInt(test.inputs[0]);
         const signed = BigInt.asIntN(64, input);
         const independent = {

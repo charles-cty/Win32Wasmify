@@ -9,6 +9,10 @@ pub fn build(b: *std.Build) void {
     fixtures.setCwd(b.path("."));
     host_test.step.dependOn(&fixtures.step);
     b.step("fixtures", "Build Windows PE integration fixtures with zig cc").dependOn(&fixtures.step);
+    const compiled = b.addSystemCommand(&.{ "bash", "tools/test-compiled.sh" });
+    compiled.setCwd(b.path("."));
+    compiled.step.dependOn(&fixtures.step);
+    b.step("check-compiled", "Execute generated PE and model modules in standard Wasm").dependOn(&compiled.step);
     const check = b.step("check-toolchain", "Compile and validate Zig/C modules at both Wasm widths");
     inline for (.{ .wasm32, .wasm64 }) |arch| {
         const target = b.resolveTargetQuery(.{
@@ -58,5 +62,6 @@ pub fn build(b: *std.Build) void {
         const step = b.step("model-" ++ format, "Build the pinned x86 model as " ++ format);
         step.dependOn(&command.step);
         host_test.step.dependOn(&command.step);
+        compiled.step.dependOn(&command.step);
     }
 }

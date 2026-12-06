@@ -1,6 +1,6 @@
 //! Loaded-module queries read the current guest PE export tables.
 const std = @import("std");
-const v = @import("value.zig");
+const v = @import("support.zig");
 const Memory = @import("memory.zig").Memory;
 pub const Module = struct { name: []const u8, base: u64, bytes: usize, sdk: bool };
 pub const Symbol = union(enum) { name: []const u8, ordinal: u16 };

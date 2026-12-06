@@ -11,10 +11,22 @@ pub enum Type {
     Tuple(Vec<Type>),
     Named(Vec<String>),
     Pointer(Box<Type>),
+    ConstPointer(Box<Type>),
     ErrorUnion(Box<Type>, Box<Type>),
     Bool,
     Unsigned(u32),
     Signed(u32),
+    Slice(Box<Type>),
+    Array(usize, Box<Type>),
+    Any,
+    Meta,
+}
+
+#[derive(Clone, Debug)]
+pub enum Container {
+    Struct,
+    Union,
+    Enum,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -38,6 +50,13 @@ pub enum Binary {
 
 #[derive(Clone, Debug)]
 pub enum Expression {
+    Container(Container, Vec<(String, Option<Type>)>),
+    Undefined,
+    Null,
+    EnumLiteral(String),
+    AddressOf(Box<Expression>),
+    Dereference(Box<Expression>),
+    Index(Box<Expression>, Box<Expression>),
     Block {
         label: String,
         body: Vec<Statement>,
@@ -74,6 +93,12 @@ impl Expression {
 
 #[derive(Clone, Debug)]
 pub enum Statement {
+    Store {
+        target: Expression,
+        value: Expression,
+    },
+    Fail(String),
+    Unreachable,
     Constant {
         name: String,
         ty: Type,
@@ -93,6 +118,10 @@ pub enum Statement {
     ReturnVoid,
     Evaluate(Expression),
     If {
+        condition: Expression,
+        body: Vec<Statement>,
+    },
+    While {
         condition: Expression,
         body: Vec<Statement>,
     },
@@ -129,6 +158,8 @@ pub struct Function {
 pub struct Module {
     pub bindings: Vec<Binding>,
     pub functions: Vec<Function>,
+    pub external_functions: Vec<Function>,
+    pub comptime: Vec<Statement>,
 }
 
 #[derive(Clone, Debug)]
@@ -174,6 +205,27 @@ impl fmt::Display for Module {
             statements(f, &function.body, 1)?;
             f.write_str("}\n\n")?;
         }
+        for function in &self.external_functions {
+            f.write_str("extern fn ")?;
+            identifier(f, &function.name)?;
+            f.write_char('(')?;
+            for (index, (name, ty)) in function.parameters.iter().enumerate() {
+                if index != 0 {
+                    f.write_str(", ")?;
+                }
+                identifier(f, name)?;
+                f.write_str(": ")?;
+                type_(f, ty)?;
+            }
+            f.write_str(") ")?;
+            type_(f, &function.result)?;
+            f.write_str(";\n")?;
+        }
+        if !self.comptime.is_empty() {
+            f.write_str("comptime {\n")?;
+            statements(f, &self.comptime, 1)?;
+            f.write_str("}\n")?;
+        }
         Ok(())
     }
 }
@@ -184,6 +236,16 @@ fn statements(f: &mut fmt::Formatter<'_>, body: &[Statement], level: usize) -> f
             f.write_str("    ")?;
         }
         match statement {
+            Statement::Store { target, value } => {
+                expression(f, target)?;
+                f.write_str(" = ")?;
+                expression(f, value)?;
+            }
+            Statement::Fail(name) => {
+                f.write_str("return error.")?;
+                identifier(f, name)?;
+            }
+            Statement::Unreachable => f.write_str("unreachable")?,
             Statement::Constant { name, ty, value } | Statement::Variable { name, ty, value } => {
                 f.write_str(if matches!(statement, Statement::Variable { .. }) {
                     "var "
@@ -211,8 +273,12 @@ fn statements(f: &mut fmt::Formatter<'_>, body: &[Statement], level: usize) -> f
             }
             Statement::ReturnVoid => f.write_str("return")?,
             Statement::Evaluate(value) => expression(f, value)?,
-            Statement::If { condition, body } => {
-                f.write_str("if (")?;
+            Statement::If { condition, body } | Statement::While { condition, body } => {
+                f.write_str(if matches!(statement, Statement::While { .. }) {
+                    "while ("
+                } else {
+                    "if ("
+                })?;
                 expression(f, condition)?;
                 f.write_str(") {\n")?;
                 statements(f, body, level + 1)?;
@@ -275,20 +341,30 @@ fn statements(f: &mut fmt::Formatter<'_>, body: &[Statement], level: usize) -> f
 }
 
 fn identifier(f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
-    // Compiler-created identifiers use one alphabet and never contain keywords.
     if name.is_empty()
         || !name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
         || name.as_bytes()[0].is_ascii_digit()
     {
-        return Err(fmt::Error);
+        f.write_str("@")?;
+        return expression(f, &Expression::String(name.into()));
     }
     f.write_str(name)
 }
 
 fn type_(f: &mut fmt::Formatter<'_>, ty: &Type) -> fmt::Result {
     match ty {
+        Type::Any => f.write_str("anytype"),
+        Type::Meta => f.write_str("type"),
+        Type::Slice(child) => {
+            f.write_str("[]const ")?;
+            type_(f, child)
+        }
+        Type::Array(length, child) => {
+            write!(f, "[{length}]")?;
+            type_(f, child)
+        }
         Type::Void => f.write_str("void"),
         Type::Tuple(fields) => {
             f.write_str("struct {")?;
@@ -311,6 +387,10 @@ fn type_(f: &mut fmt::Formatter<'_>, ty: &Type) -> fmt::Result {
             f.write_char('*')?;
             type_(f, child)
         }
+        Type::ConstPointer(child) => {
+            f.write_str("*const ")?;
+            type_(f, child)
+        }
         Type::ErrorUnion(errors, payload) => {
             type_(f, errors)?;
             f.write_char('!')?;
@@ -324,6 +404,43 @@ fn type_(f: &mut fmt::Formatter<'_>, ty: &Type) -> fmt::Result {
 
 fn expression(f: &mut fmt::Formatter<'_>, value: &Expression) -> fmt::Result {
     match value {
+        Expression::Container(kind, fields) => {
+            f.write_str(match kind {
+                Container::Struct => "struct {\n",
+                Container::Union => "union(enum) {\n",
+                Container::Enum => "enum {\n",
+            })?;
+            for (name, ty) in fields {
+                f.write_str("    ")?;
+                identifier(f, name)?;
+                if let Some(ty) = ty {
+                    f.write_str(": ")?;
+                    type_(f, ty)?;
+                }
+                f.write_str(",\n")?;
+            }
+            f.write_str("}")
+        }
+        Expression::Undefined => f.write_str("undefined"),
+        Expression::Null => f.write_str("null"),
+        Expression::EnumLiteral(name) => {
+            f.write_char('.')?;
+            identifier(f, name)
+        }
+        Expression::AddressOf(value) => {
+            f.write_char('&')?;
+            expression(f, value)
+        }
+        Expression::Dereference(value) => {
+            expression(f, value)?;
+            f.write_str(".*")
+        }
+        Expression::Index(value, index) => {
+            expression(f, value)?;
+            f.write_char('[')?;
+            expression(f, index)?;
+            f.write_char(']')
+        }
         Expression::Try(value) => {
             f.write_str("try ")?;
             expression(f, value)

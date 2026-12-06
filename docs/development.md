@@ -124,6 +124,7 @@ binaries. Run the wasm32 binary in Node.js:
 
 ```sh
 zig build check-toolchain
+zig build check-compiled
 ```
 
 This check covers wrapping arithmetic, Zig labelled switches, forced direct
@@ -155,204 +156,57 @@ cargo test --manifest-path third_party/isla/Cargo.toml \
 Generated files and local build caches are excluded from Git. Keep changes to
 upstream sources as explicit, reviewable patches or upstream commits.
 
-## Host tools
+## Host tools and generated code
 
-The host compiler uses Rust. It reuses the pinned Isla parser and uses
-`num-bigint` for exact Sail mathematical integers. Cargo.lock fixes the host
-dependency versions separately from Isla's standalone tools.
-`iced-x86` supplies bounded instruction-address suggestions. Sail decoding,
-staging guards and generic dispatch determine execution.
+The Rust host uses the pinned Isla parser and exact mathematical integers.
+`iced-x86` supplies bounded address suggestions. Sail semantics and runtime
+code guards determine execution. Discovery does not restrict valid addresses.
 
 ```sh
 cargo build --locked -p win32wasmify
 cargo run --locked -- inspect-model build/model/x86.ir
-zig build test
-```
-
-For Rust formatting, select this package explicitly. `cargo fmt --all` also
-walks the path dependency's workspace:
-
-```sh
 cargo fmt --package win32wasmify -- --check
-cargo clippy -p win32wasmify --all-targets --no-deps -- -D warnings
+cargo clippy --locked -p win32wasmify --all-targets --no-deps -- -D warnings
+cargo test --locked -p win32wasmify
 ```
 
-The host integration suite builds the generic Zig runtime for both freestanding
-Wasm widths. It runs native Zig tests and wasm32 execution tests. It also emits
-standalone PE projects and runs their `build.zig` files. These tests need `zig`,
-`wasm-tools`, and `node` on the process PATH.
-
-To emit and build a PE with the current `standard32` validation profile:
+Generate typed model functions or a standalone PE project:
 
 ```sh
-cargo run --locked -- emit-pe build/model/x86.ir IMAGE.exe build/generated
+cargo run --locked -- emit-runtime build/model/x86.ir build/compiled-model
+cargo run --locked -- emit-pe build/model/x86.ir build/fixtures/image64.exe build/generated
 zig build --build-file build/generated/build.zig -Doptimize=ReleaseSafe
 ```
 
-Use `emit-pe MODEL IMAGE DIRECTORY [PROFILE] [LOAD_BASE] [--hints FILE]`. The profile defaults
-to `standard32`; `wani-native64` selects the WANI v5 memory64 contract. A load
-base can be decimal or hexadecimal. The output is
-`build/generated/zig-out/bin/program.wasm`.
+The output contains typed Zig model functions, compiled instruction
+continuations, structured dispatch, PE bytes and the process environment.
+No model archive or runtime IR interpreter is linked. Build with `-Dregions=true`
+for labelled switches or `-Dregions=false` for block tail transfers.
+`-Dstack-bytes` sets the generated Wasm stack reservation. The default is
+16 MiB. This stack is separate from the architectural x86 stack.
 
-Release builds remove debug information by default. Use `-Dstrip=false` to
-retain it. Debug builds retain it by default. The final module still contains
-the model archive and residual interpreter; stripping removes compiler debug
-sections, not model coverage.
+Use `--dll NAME=PATH` for static dependencies. `--runtime-dll NAME=PATH` embeds
+DLL file resources without preloading them. Dynamic code uses the compiled
+model decoder until a specialized entry is available. The supported loader
+profile is stated in the implementation record.
 
-The generated project contains `stages.bin` for guarded model continuations,
-`stages.json` for their addresses and evaluation work, `blocks.zig` for tail-call
-entries, and `regions.zig` for labelled-switch groups. `semantics.zig` contains
-automatically selected typed Sail functions. `specialization.json` records
-accepted functions and rejection reasons. `instructions.json` records complete
-instruction lowering and its rejection reasons. Generic bodies remain available for
-other calls and partially resumed frames. Build either control-flow
-representation:
+## WANI native execution
 
-```sh
-zig build --build-file build/generated/build.zig -Dregions=true
-zig build --build-file build/generated/build.zig -Dregions=false
-```
-
-The `translation_staged`, `translation_fallback`, `translation_compiled`,
-`translation_lowered`, `translation_effects` and `translation_promoted` exports report runtime path
-counts. Configuration calls are excluded from the compiled and instruction
-counts. Promoted instructions keep finite register values in typed storage
-across guest instructions; generic execution and host writes synchronize that
-storage with canonical model values.
-
-`translation_tls_callbacks` reports completed executable TLS callbacks, including
-thread and process notifications. `translation_dll_calls` counts completed
-DllMain calls. `translation_loader_status` is `0xc0000142` for a static attach
-failure and zero on normal startup. This failure is a guest loader outcome;
-`translation_failure` continues to report translator execution errors.
-`image.json` records the initial thread address, LastError field and each
-module's TLS directory. `thread.mem` holds the guest-width TEB prefix, PEB
-image-base field, static module-slot array and aligned TLS templates.
-Generated startup selects FS for PE32 and GS for PE32+ through model state.
-It reads callback targets from current guest memory before each call.
-
-Supply dependencies by the names used in import tables. Repeat `--dll` for each
-available library. An unused supplied library does not become a loaded module.
-
-```sh
-cargo run --locked -- emit-pe build/model/x86.ir app.exe build/app wani-native64 --dll app-core.dll=dependencies/app-core.dll --dll helpers.dll=dependencies/helpers.dll
-```
-
-Libraries use their preferred bases when available. A conflicting preferred
-range is relocated to a free aligned address. Resolution includes ordinals and
-forwarders, and all imports resolve before any IAT changes. Supplied libraries
-take precedence over SDK catalog names. Standard wasm32 supports supplied DLLs
-whose imports resolve within the supplied graph. LastError, ExitProcess and
-module-query APIs also work in standard32. Other SDK services require native64.
-The native64 profile reserves addresses below `0x10010000` for WANI's low guard
-and maximum Wasm allocation. DLLs whose preferred bases fall there are relocated
-from 1 GiB. Explicit native image addresses in that range report a capability
-error before generation.
-The main executable is first in `image.json`'s module list; subsequent modules
-are in dependency initialization order. Their bytes are packed in `image.mem`
-with explicit offsets, sizes and protections. Limits are 256 supplied libraries
-and 512 MiB of loaded image bytes.
-Export forwarding is limited to 256 resolution steps, including the final
-address lookup.
-
-Ordered effect functions execute model loads, stores, register writes and
-diagnostics in sequence. Their entry preconditions run before any effect.
-`instructions.json` records their operation counts. These functions commit
-individual writes in model order and have no aggregate result ports. The
-`translation_effects` counter includes a completed typed body that raises a
-modeled exception at the public call boundary. A memory fault that interrupts
-the body does not increment that counter. A rejected specialization retains
-its generic continuation.
-
-Hints use image-relative RVAs in decimal JSON integers. For example:
-
-```json
-{"entries": [4096, 4100], "regions": [[4096, 4100, 4112]]}
-```
-
-An RVA can suggest another decoding entry, including an overlapping instruction
-stream. Region membership selects generated grouping. The runtime still uses
-the canonical guest PC, byte and configuration guards, and generic fallback.
-Empty, oversized or ambiguous regions report a hint error. Automatic discovery
-scans at most 1 MiB of executable bytes and stages at most 4096 entries. It omits
-trailing zero padding. Supplied entries beyond that budget retain generic
-execution. Hints can improve the output without becoming a correctness input.
-
-## Win32 API programs
-
-Build the WANI guest SDK in its existing checkout. The script installs it in
-the user environment:
+Build the SDK in the WANI checkout:
 
 ```sh
 bash ../WANI/scripts/build-sdk.sh 64
+cargo run --locked -- emit-pe build/model/x86.ir build/fixtures/image64.exe build/native wani-native64
+zig build --build-file build/native/build.zig -Dwani-sdk="$HOME/.local/share/wani/sdk64"
 ```
 
-Generate either PE width with `wani-native64`, then link the generated project
-to the WANI wasm64 SDK:
+Both PE machine widths use the wasm64 SDK with this profile. PE32 arguments,
+return values and nested structures retain their required 32-bit layout.
+The source compiler and WANI must preserve the native memory contract together.
 
-```sh
-cargo run --locked -- emit-pe build/model/x86.ir \
-    build/fixtures/win32-api64.exe build/api wani-native64
-zig build --build-file build/api/build.zig \
-    -Dwani-sdk="$HOME/.local/share/wani/sdk64"
-```
-
-The build uses Zig for the generated object and `zig cc` for the typed C bridge.
-Wasm LLD links shared memory as `wani_v5.memory`, puts data above the guarded
-low page, and places a 64 KiB stack after data. Set `-Dwasm-ld=PATH` to select
-the linker. All translated guest widths use the wasm64 SDK for this profile.
-PE32 arguments, return values and pointer widths remain 32-bit where required.
-The bridge calls WANI's public `wani_initialize_guest` SDK entry.
-
-The current adapter catalog covers selected kernel32/kernelbase integer, file,
-stream, clock and process APIs. Unknown imports report an unresolved import.
-GetModuleHandleA/W and GetProcAddress query loaded PE modules. They support
-ASCII basenames, named exports, ordinals, data exports and loaded forwarder
-targets. Query imports also expose the supported SDK API catalog through virtual
-kernel32/kernelbase PE images. Unknown SDK procedures and SDK ordinals report
-capability errors. Full paths and non-ASCII module identities remain open.
-
-LoadLibraryA/W and FreeLibrary support runtime dependency loading, primary-thread
-TLS, guest initializers, shared references, failed-attach rollback and nested
-loader calls. `--dll NAME=PATH` supplies a dependency for static startup;
-`--runtime-dll NAME=PATH` embeds file bytes for later LoadLibrary calls. Runtime
-resources do not add preloaded modules or staged instruction addresses. Native
-execution can also read DLL files supplied through WANI's input directory after
-the generated Wasm has compiled. Supply that directory with the test runner's
-`-InputSourceDirectory` option. Basename lookup is ASCII and case insensitive.
-See [dynamic loader validation](validation-dynamic-2026-12-06.md) for limits.
-
-Build and run the portable module-query fixture:
-
-```sh
-cargo run --locked -- emit-pe build/model/x86.ir build/fixtures/lookup64.exe \
-    build/lookup-standard --dll exports=build/fixtures/exports64.dll
-zig build --build-file build/lookup-standard/build.zig
-node tests/runtime/run-pe.mjs build/lookup-standard/zig-out/bin/program.wasm 13
-```
-
-The `lookup-sdk32.exe` and `lookup-sdk64.exe` variants also resolve and call
-GetTickCount64 and CloseHandle at runtime. Generate those with `wani-native64`
-and supply the matching exports DLL. Use the wasm64 SDK for both guest widths.
-Asynchronous I/O, security attributes, callbacks and general structure conversion
-still need adapters. See the implementation record for the supported profile.
-
-The native profile compiles with the same `zig build` command. Run Windows
-checks from a Windows-local directory with PowerShell 7.4 or later. Copy
-`tools/test-wani.ps1` to that directory, then use:
-
-```powershell
-.\test-wani.ps1 -Runtime 'C:\Projects\WANI\build\wani.exe' `
-    -SourceModule 'C:\Artifacts\program.wasm' -ExpectedExitCode 13
-```
-
-The runner copies its input to a unique Windows-local directory and executes
-it twice. A WSL UNC source is permitted only for that boundary copy. Runtime
-and working-directory paths must be Windows-local. `-Fuel` sets the execution
-budget; its default is 50000000000. The dynamic DLL integration uses
-`-Fuel 500000000000` because newly loaded code runs through generic execution.
-Full generic PE execution
-is still subject to the performance limitation in the implementation record.
-
-The [environment validation record](feasibility.md#environment-preparation)
-lists the checks performed and the remaining external primitive gaps.
+Copy `tools/test-wani.ps1` to a Windows-local directory. The script accepts the
+Wasm module as `-SourceModule`, the runtime as `-Runtime` and optional DLL files
+as `-InputSourceDirectory`. WSL UNC paths are boundary-copy sources only. The
+runner executes twice in a Windows-local directory. `-Fuel` sets the execution
+budget. Its default is 50000000000. Native validation is recorded separately
+from standard Wasm execution.

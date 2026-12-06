@@ -1,7 +1,7 @@
 //! Runtime PE mapping. ISA execution and instruction discovery are separate.
 const std = @import("std");
 const mem = @import("memory.zig");
-const v = @import("value.zig");
+const v = @import("support.zig");
 pub const Error = v.Error || error{ InvalidImage, WrongArchitecture, UnrelocatableImage, UnsupportedImage };
 pub const Directory = struct { rva: u32 = 0, bytes: u32 = 0 };
 pub const Section = struct { rva: u32, length: u32, file_offset: u32, file_bytes: u32, permissions: mem.Permissions };

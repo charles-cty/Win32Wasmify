@@ -25,7 +25,7 @@ pub fn ready(context: *Context) bool {
 
 pub fn generic(context: *Context) void {
     context.remaining -= 1;
-    context.cpu.stepGeneric() catch |failure| {
+    context.cpu.step() catch |failure| {
         context.failure = failure;
     };
 }

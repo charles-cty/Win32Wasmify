@@ -1,6 +1,6 @@
 //! DLL input bytes. Supplied files overlay the native WANI application directory.
 const std = @import("std");
-const v = @import("value.zig");
+const v = @import("support.zig");
 const profile = @import("profile.zig");
 pub const File = struct { name: []const u8, offset: usize, bytes: usize };
 pub const Content = struct {

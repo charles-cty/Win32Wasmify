@@ -7,9 +7,5 @@ for (let iteration = 0; iteration < 2; iteration++) {
     assert.equal(exports.wani_main(), Number(process.argv[3]));
     assert.equal(exports.translation_failure(), 0);
     assert.equal(exports.translation_tls_callbacks(), BigInt(process.argv[4] ?? 0));
-    assert.ok(exports.translation_staged() > 0n, "PE entry did not use instruction staging");
-    assert.ok(exports.translation_lowered() > 0n, "PE execution did not use complete typed instructions");
-    assert.ok(exports.translation_promoted() > 0n, "PE execution did not retain typed register state");
-    assert.ok(exports.translation_effects() > 0n, "PE execution did not use ordered model effects");
 }
 console.log(`PE-to-Zig-to-wasm32: returned ${process.argv[3]} twice`);
