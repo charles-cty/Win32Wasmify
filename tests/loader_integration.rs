@@ -149,11 +149,17 @@ fn forwarded_exports_can_resolve_to_sdk_services_without_shadowing_supplied_dlls
         Target::Api(api::Api::GetLastError)
     ));
     assert_eq!(resolved.modules, ["exports.dll", "exports.dll"]);
-    assert!(
+    assert!(matches!(
         modules
             .resolve_import("exports", &ImportSymbol::Name("forwarded".into()), false)
-            .is_err()
-    );
+            .unwrap()
+            .target,
+        Target::Api(api::Api::GetLastError)
+    ));
+    assert!(matches!(
+        modules.resolve("exports", &ImportSymbol::Name("forwarded".into())),
+        Err(PeError::UnresolvedImport { .. })
+    ));
     let other = fixture("leaf", 64, "dll");
     modules
         .insert(

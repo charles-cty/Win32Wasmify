@@ -193,6 +193,7 @@ pub fn emit_runtime_with_entries(
         ("cpu", "import", "x86.zig"),
         ("stages", "embedFile", "stages.bin"),
         ("abi", "import", "abi.zig"),
+        ("lookup", "import", "lookup.zig"),
     ] {
         module.bindings.push(Binding {
             name: name.into(),
@@ -282,6 +283,7 @@ pub fn emit_runtime_with_entries(
         ("abi.zig", include_str!("../runtime/abi.zig")),
         ("imports.zig", include_str!("../runtime/imports.zig")),
         ("startup.zig", include_str!("../runtime/startup.zig")),
+        ("lookup.zig", include_str!("../runtime/lookup.zig")),
     ] {
         fs::write(directory.join(name), source)?;
     }
@@ -290,6 +292,11 @@ pub fn emit_runtime_with_entries(
         name: "native64".into(),
         public: true,
         value: Expression::Bool(profile == Profile::WaniNative64),
+    });
+    configuration.bindings.push(Binding {
+        name: "uses_sdk".into(),
+        public: true,
+        value: Expression::Bool(false),
     });
     configuration.bindings.push(Binding {
         name: "has_imports".into(),
@@ -317,6 +324,7 @@ struct ImageManifest {
     stack_bytes: u32,
     stop: u64,
     modules: Vec<ModuleManifest>,
+    lookup: Vec<crate::lookup::Module>,
     thunk_base: u64,
     imports: Vec<crate::api::Binding>,
     thread: crate::startup::Thread,
@@ -355,22 +363,37 @@ pub fn emit_pe_with_hints(
     profile: Profile,
     hints: &crate::hints::Hints,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    emit_process(program, image, base, &[], directory, profile, hints)
+    emit_process(
+        program,
+        image,
+        base,
+        crate::loader::Inputs {
+            executable_name: "main.exe",
+            libraries: &[],
+        },
+        directory,
+        profile,
+        hints,
+    )
 }
 
 pub fn emit_process(
     program: &Program,
     image: &crate::pe::Image,
     base: u64,
-    libraries: &[crate::loader::Library],
+    inputs: crate::loader::Inputs<'_>,
     directory: &Path,
     profile: Profile,
     hints: &crate::hints::Hints,
 ) -> Result<(), Box<dyn std::error::Error>> {
     hints.validate()?;
     use crate::pe::{Architecture, PeError};
-    let mut process =
-        crate::loader::Process::load(image, base, libraries, profile == Profile::WaniNative64)?;
+    let mut process = crate::loader::Process::load(
+        image,
+        base,
+        inputs.libraries,
+        profile == Profile::WaniNative64,
+    )?;
     if process
         .modules
         .images
@@ -440,6 +463,30 @@ pub fn emit_process(
         thunk_base,
         profile == Profile::WaniNative64,
     )?;
+    let mut lookup = vec![crate::lookup::Module {
+        name: inputs.executable_name.into(),
+        base,
+        bytes: process.modules.images[crate::loader::MAIN].bytes.len(),
+        sdk: false,
+    }];
+    lookup.extend(process.order.iter().map(|name| crate::lookup::Module {
+        name: name.clone(),
+        base: process.modules.images[name].base,
+        bytes: process.modules.images[name].bytes.len(),
+        sdk: false,
+    }));
+    if bound
+        .modules
+        .iter()
+        .any(|module| process.modules.images.contains_key(&module.name))
+    {
+        return Err(PeError::Unsupported(
+            "SDK lookup with a supplied kernel32 or kernelbase image".into(),
+        )
+        .into());
+    }
+    lookup.extend(bound.modules.clone());
+    let uses_sdk = bound.entries.iter().any(|entry| !entry.api.portable());
     let (mut images, module_entries) = process.into_images();
     let environment_base = image_end
         .max(bound.base + bound.bytes.len() as u64)
@@ -490,6 +537,7 @@ pub fn emit_process(
         stack_bytes,
         stop,
         modules,
+        lookup,
         thunk_base: bound.base,
         imports: bound.entries,
         thread: thread.thread,
@@ -527,6 +575,11 @@ pub fn emit_process(
         name: "native64".into(),
         public: true,
         value: Expression::Bool(profile == Profile::WaniNative64),
+    });
+    configuration.bindings.push(Binding {
+        name: "uses_sdk".into(),
+        public: true,
+        value: Expression::Bool(uses_sdk),
     });
     configuration.bindings.push(Binding {
         name: "has_imports".into(),

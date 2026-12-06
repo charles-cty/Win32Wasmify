@@ -5,3 +5,6 @@ EXPORTS
     alias=named @9
     forwarded=exports.named @11
     cycle=exports.cycle @12
+    dotted.name=named @15
+    with_dot=exports.dotted.name @16
+    with_extension=exports.dll.named @19

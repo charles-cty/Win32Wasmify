@@ -18,7 +18,15 @@ for architecture in x86 x86_64; do
     zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector \
         -fno-builtin -O2 -nostdlib -shared tests/pe/exports.c tests/pe/exports.def \
         -Wl,-e,dll_entry -Wl,--subsystem,console -o "build/fixtures/exports$width.dll"
+    zig dlltool -m "$machine" -d tests/pe/lookup-exports.def -l "build/fixtures/lookup-exports$width.lib"
     zig dlltool -k -m "$machine" -d "tests/pe/kernel32-$width.def" -l "build/fixtures/kernel32-$width.lib"
+    for variant in lookup lookup-sdk; do
+        definitions=()
+        if [[ $variant == lookup-sdk ]]; then definitions=(-DWITH_SDK); fi
+        zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -O1 -nostdlib \
+            "${definitions[@]}" tests/pe/lookup.c "build/fixtures/lookup-exports$width.lib" "build/fixtures/kernel32-$width.lib" \
+            -Wl,-e,entry -o "build/fixtures/$variant$width.exe"
+    done
     zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector \
         -fno-builtin -O2 -nostdlib tests/pe/win32-api.c "build/fixtures/kernel32-$width.lib" \
         -Wl,-e,entry -Wl,--subsystem,console -o "build/fixtures/win32-api$width.exe"

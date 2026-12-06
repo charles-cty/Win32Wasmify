@@ -10,6 +10,11 @@ pub struct Library {
     pub base: Option<u64>,
 }
 
+pub struct Inputs<'a> {
+    pub executable_name: &'a str,
+    pub libraries: &'a [Library],
+}
+
 pub struct Process {
     pub modules: Modules,
     pub order: Vec<String>,

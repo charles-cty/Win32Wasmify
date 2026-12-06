@@ -1,9 +1,11 @@
-//! Loader-bound Win32 entries call the WANI SDK, then execute a Sail return.
+//! Loader-owned Win32 entries adapt APIs; architectural returns execute in Sail.
 const std = @import("std");
 const vm = @import("machine.zig");
 const v = vm.values;
 const abi = @import("abi.zig");
 const X86 = @import("x86.zig").X86;
+const lookup = @import("lookup.zig");
+const profile = @import("profile.zig");
 pub const Api = enum {
     get_last_error,
     set_last_error,
@@ -25,12 +27,13 @@ pub const Api = enum {
     query_performance_frequency,
     sleep,
     exit_process,
+    get_module_handle_a,
+    get_module_handle_w,
+    get_proc_address,
 };
 pub const Binding = struct { address: u64, api: Api, parameters: []const abi.Parameter, result: abi.Result, code: []const u8 };
 extern fn w32w_sdk_initialize() void;
 extern fn w32w_swap_last_error_storage(u64) u64;
-extern fn w32w_GetLastError() u32;
-extern fn w32w_SetLastError(u32) void;
 extern fn w32w_GetStdHandle(u32) u64;
 extern fn w32w_CloseHandle(u64) u32;
 extern fn w32w_FlushFileBuffers(u64) u32;
@@ -53,16 +56,20 @@ pub const Bridge = struct {
     allocator: v.Allocator,
     guest64: bool,
     entries: []const Binding,
+    registry: lookup.Registry = .{},
+    last_error_address: u64 = 0,
     pending_return: ?u64 = null,
     calls: u64 = 0,
     exit_code: ?u32 = null,
 
     pub fn selectLastError(self: *Bridge, address: u64) u64 {
-        return if (self.entries.len == 0) 0 else w32w_swap_last_error_storage(address);
+        _ = self;
+        return if (comptime profile.uses_sdk) w32w_swap_last_error_storage(address) else 0;
     }
 
     pub fn initialize(self: *Bridge) void {
-        if (self.entries.len != 0) w32w_sdk_initialize();
+        _ = self;
+        if (comptime profile.uses_sdk) w32w_sdk_initialize();
     }
     pub fn hook(self: *Bridge) X86.ImportHook {
         return .{ .context = self, .before = before, .after = after };
@@ -114,12 +121,48 @@ pub const Bridge = struct {
     }
 
     fn invoke(self: *Bridge, allocator: v.Allocator, machine: *vm.Machine, api: Api, args: []const u64) v.Error!u64 {
-        return switch (api) {
-            .get_last_error => w32w_GetLastError(),
-            .set_last_error => blk: {
-                w32w_SetLastError(@intCast(args[0]));
-                break :blk 0;
+        switch (api) {
+            .get_last_error => {
+                var bytes: [4]u8 = undefined;
+                try machine.memory.readInto(self.last_error_address, &bytes, false);
+                return std.mem.readInt(u32, &bytes, .little);
             },
+            .set_last_error => {
+                try self.setLastError(machine, @intCast(args[0]));
+                return 0;
+            },
+            .get_module_handle_a, .get_module_handle_w => {
+                const value = if (api == .get_module_handle_w)
+                    try self.registry.handle(&machine.memory, allocator, args[0], true)
+                else
+                    try self.registry.handle(&machine.memory, allocator, args[0], false);
+                if (value == 0) try self.setLastError(machine, 126);
+                return value;
+            },
+            .get_proc_address => {
+                switch (try self.registry.procedure(&machine.memory, allocator, args[0], args[1])) {
+                    .found => |value| return value,
+                    .missing => |failure| {
+                        try self.setLastError(machine, @intFromEnum(failure));
+                        return 0;
+                    },
+                }
+            },
+            .exit_process => {
+                self.exit_code = @intCast(args[0]);
+                return error.ProcessExit;
+            },
+            else => return if (comptime profile.uses_sdk) self.invokeSdk(allocator, machine, api, args) else error.Capability,
+        }
+    }
+    fn setLastError(self: *Bridge, machine: *vm.Machine, value: u32) v.Error!void {
+        var bytes: [4]u8 = undefined;
+        std.mem.writeInt(u32, &bytes, value, .little);
+        try machine.memory.write(self.last_error_address, &bytes);
+    }
+    fn invokeSdk(self: *Bridge, allocator: v.Allocator, machine: *vm.Machine, api: Api, args: []const u64) v.Error!u64 {
+        return switch (api) {
+            .get_last_error, .set_last_error, .get_module_handle_a, .get_module_handle_w, .get_proc_address, .exit_process => unreachable,
             .get_std_handle => w32w_GetStdHandle(@intCast(args[0])),
             .close_handle => w32w_CloseHandle(abi.handle(self.guest64, args[0])),
             .flush_file_buffers => w32w_FlushFileBuffers(abi.handle(self.guest64, args[0])),
@@ -131,10 +174,6 @@ pub const Bridge = struct {
             .sleep => blk: {
                 w32w_Sleep(@intCast(args[0]));
                 break :blk 0;
-            },
-            .exit_process => blk: {
-                self.exit_code = @intCast(args[0]);
-                break :blk error.ProcessExit;
             },
             .read_file, .write_file => blk: {
                 if (args[4] != 0) return error.Capability;

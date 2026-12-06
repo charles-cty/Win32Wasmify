@@ -238,7 +238,8 @@ Libraries use their preferred bases when available. A conflicting preferred
 range is relocated to a free aligned address. Resolution includes ordinals and
 forwarders, and all imports resolve before any IAT changes. Supplied libraries
 take precedence over SDK catalog names. Standard wasm32 supports supplied DLLs
-whose imports resolve within the supplied graph. SDK imports require native64.
+whose imports resolve within the supplied graph. LastError, ExitProcess and
+module-query APIs also work in standard32. Other SDK services require native64.
 The native64 profile reserves addresses below `0x10010000` for WANI's low guard
 and maximum Wasm allocation. DLLs whose preferred bases fall there are relocated
 from 1 GiB. Explicit native image addresses in that range report a capability
@@ -301,6 +302,25 @@ The bridge calls WANI's public `wani_initialize_guest` SDK entry.
 
 The current adapter catalog covers selected kernel32/kernelbase integer, file,
 stream, clock and process APIs. Unknown imports report an unresolved import.
+GetModuleHandleA/W and GetProcAddress query loaded PE modules. They support
+ASCII basenames, named exports, ordinals, data exports and loaded forwarder
+targets. Query imports also expose the supported SDK API catalog through virtual
+kernel32/kernelbase PE images. Unknown SDK procedures and SDK ordinals report
+capability errors. Full paths, non-ASCII module identities and dynamic loading
+remain open.
+
+Build and run the portable module-query fixture:
+
+```sh
+cargo run --locked -- emit-pe build/model/x86.ir build/fixtures/lookup64.exe \
+    build/lookup-standard --dll exports=build/fixtures/exports64.dll
+zig build --build-file build/lookup-standard/build.zig
+node tests/runtime/run-pe.mjs build/lookup-standard/zig-out/bin/program.wasm 13
+```
+
+The `lookup-sdk32.exe` and `lookup-sdk64.exe` variants also resolve and call
+GetTickCount64 and CloseHandle at runtime. Generate those with `wani-native64`
+and supply the matching exports DLL. Use the wasm64 SDK for both guest widths.
 Asynchronous I/O, security attributes, callbacks and general structure conversion
 still need adapters. See the implementation record for the supported profile.
 

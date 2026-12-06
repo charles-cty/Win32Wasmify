@@ -46,6 +46,9 @@ pub enum Api {
     QueryPerformanceFrequency,
     Sleep,
     ExitProcess,
+    GetModuleHandleA,
+    GetModuleHandleW,
+    GetProcAddress,
 }
 
 impl Api {
@@ -80,9 +83,78 @@ impl Api {
             "QueryPerformanceFrequency" => Self::QueryPerformanceFrequency,
             "Sleep" => Self::Sleep,
             "ExitProcess" => Self::ExitProcess,
+            "GetModuleHandleA" => Self::GetModuleHandleA,
+            "GetModuleHandleW" => Self::GetModuleHandleW,
+            "GetProcAddress" => Self::GetProcAddress,
             _ => return None,
         })
     }
+
+    pub fn portable(self) -> bool {
+        matches!(
+            self,
+            Self::GetLastError
+                | Self::SetLastError
+                | Self::ExitProcess
+                | Self::GetModuleHandleA
+                | Self::GetModuleHandleW
+                | Self::GetProcAddress
+        )
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::GetLastError => "GetLastError",
+            Self::SetLastError => "SetLastError",
+            Self::GetStdHandle => "GetStdHandle",
+            Self::CloseHandle => "CloseHandle",
+            Self::ReadFile => "ReadFile",
+            Self::WriteFile => "WriteFile",
+            Self::FlushFileBuffers => "FlushFileBuffers",
+            Self::CreateFileW => "CreateFileW",
+            Self::CreateFileA => "CreateFileA",
+            Self::GetFileType => "GetFileType",
+            Self::SetFilePointerEx => "SetFilePointerEx",
+            Self::GetFileSizeEx => "GetFileSizeEx",
+            Self::GetCurrentProcessId => "GetCurrentProcessId",
+            Self::GetCurrentThreadId => "GetCurrentThreadId",
+            Self::GetTickCount => "GetTickCount",
+            Self::GetTickCount64 => "GetTickCount64",
+            Self::QueryPerformanceCounter => "QueryPerformanceCounter",
+            Self::QueryPerformanceFrequency => "QueryPerformanceFrequency",
+            Self::Sleep => "Sleep",
+            Self::ExitProcess => "ExitProcess",
+            Self::GetModuleHandleA => "GetModuleHandleA",
+            Self::GetModuleHandleW => "GetModuleHandleW",
+            Self::GetProcAddress => "GetProcAddress",
+        }
+    }
+
+    pub const ALL: &'static [Self] = &[
+        Self::GetLastError,
+        Self::SetLastError,
+        Self::GetStdHandle,
+        Self::CloseHandle,
+        Self::ReadFile,
+        Self::WriteFile,
+        Self::FlushFileBuffers,
+        Self::CreateFileW,
+        Self::CreateFileA,
+        Self::GetFileType,
+        Self::SetFilePointerEx,
+        Self::GetFileSizeEx,
+        Self::GetCurrentProcessId,
+        Self::GetCurrentThreadId,
+        Self::GetTickCount,
+        Self::GetTickCount64,
+        Self::QueryPerformanceCounter,
+        Self::QueryPerformanceFrequency,
+        Self::Sleep,
+        Self::ExitProcess,
+        Self::GetModuleHandleA,
+        Self::GetModuleHandleW,
+        Self::GetProcAddress,
+    ];
 
     pub fn parameters(self) -> &'static [Parameter] {
         use Parameter::*;
@@ -93,6 +165,8 @@ impl Api {
             | Self::GetTickCount
             | Self::GetTickCount64 => &[],
             Self::SetLastError | Self::GetStdHandle | Self::Sleep | Self::ExitProcess => &[U32],
+            Self::GetModuleHandleA | Self::GetModuleHandleW => &[Pointer],
+            Self::GetProcAddress => &[Pointer, Pointer],
             Self::CloseHandle | Self::FlushFileBuffers | Self::GetFileType => &[Handle],
             Self::ReadFile | Self::WriteFile => &[Handle, Pointer, U32, Pointer, Pointer],
             Self::CreateFileW | Self::CreateFileA => {
@@ -107,7 +181,12 @@ impl Api {
     pub fn result(self) -> ResultKind {
         match self {
             Self::SetLastError | Self::Sleep | Self::ExitProcess => ResultKind::Void,
-            Self::GetStdHandle | Self::CreateFileW | Self::CreateFileA => ResultKind::Handle,
+            Self::GetStdHandle
+            | Self::CreateFileW
+            | Self::CreateFileA
+            | Self::GetModuleHandleA
+            | Self::GetModuleHandleW
+            | Self::GetProcAddress => ResultKind::Handle,
             Self::GetTickCount64 => ResultKind::U64,
             _ => ResultKind::U32,
         }
@@ -127,6 +206,7 @@ pub struct Bound {
     pub base: u64,
     pub bytes: Vec<u8>,
     pub entries: Vec<Binding>,
+    pub modules: Vec<crate::lookup::Module>,
 }
 
 pub fn bind(image: &mut LoadedImage, base: u64) -> Result<Bound, PeError> {
@@ -186,7 +266,29 @@ pub fn bind_registry(
             patches.push((name.clone(), import.iat_rva as usize, target));
         }
     }
-    let bound = table(architecture, &apis, base)?;
+    let lookup = apis.iter().any(|api| {
+        matches!(
+            api,
+            Api::GetProcAddress | Api::GetModuleHandleA | Api::GetModuleHandleW
+        )
+    });
+    let bound = if lookup {
+        let apis: Vec<_> = Api::ALL
+            .iter()
+            .copied()
+            .filter(|api| sdk || api.portable())
+            .collect();
+        let bound = crate::lookup::sdk(architecture, base, &apis)?;
+        selected = bound
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.api, index))
+            .collect();
+        bound
+    } else {
+        table(architecture, &apis, base)?
+    };
     for (_, _, target) in &patches {
         if let Target::Address(address) = target {
             if architecture == Architecture::X86 && *address > u64::from(u32::MAX) {
@@ -208,7 +310,11 @@ pub fn bind_registry(
     Ok(bound)
 }
 
-fn table(architecture: Architecture, entries: &[Api], base: u64) -> Result<Bound, PeError> {
+pub(crate) fn table(
+    architecture: Architecture,
+    entries: &[Api],
+    base: u64,
+) -> Result<Bound, PeError> {
     let length = entries
         .len()
         .checked_mul(16)
@@ -250,5 +356,6 @@ fn table(architecture: Architecture, entries: &[Api], base: u64) -> Result<Bound
         base,
         bytes,
         entries: bindings,
+        modules: vec![],
     })
 }

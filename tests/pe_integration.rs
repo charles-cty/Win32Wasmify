@@ -244,6 +244,16 @@ fn export_forwarders_resolve_and_cycles_report_an_error() {
         named
     );
     assert!(matches!(
+        modules.resolve("exports", &ImportSymbol::Name("with_dot".into())),
+        Err(PeError::UnresolvedImport { .. })
+    ));
+    assert_eq!(
+        modules
+            .resolve("exports", &ImportSymbol::Name("with_extension".into()))
+            .unwrap(),
+        named
+    );
+    assert!(matches!(
         modules.resolve("exports", &ImportSymbol::Name("cycle".into())),
         Err(PeError::Malformed(_))
     ));

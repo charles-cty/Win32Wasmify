@@ -32,6 +32,9 @@ functions retain generic execution. Selected suspended instructions also lower
 to typed register computations, with merged branch state and conditional
 diagnostics. Selected kernel32/kernelbase APIs now bind to the WANI Win32 SDK
 through explicit initialization and Windows machine ABI adapters. Address
+queries use live guest PE export tables. GetModuleHandleA/W and GetProcAddress
+resolve loaded PE images, data exports and supported SDK entries. Portable
+queries also execute in the standard wasm32 profile. Address
 discovery supplies bounded suggestions across branches; Sail guards and generic
 execution retain correctness when suggestions are incomplete. Promotion across
 instructions, complete Windows process startup, and broader API adapters remain

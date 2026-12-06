@@ -67,8 +67,9 @@ DLL TLS callback lifetime on main-thread return.
 The loader integration tests check shared initialization order, relocation,
 IAT addresses, distinct TLS slots, template bytes and alignment. Error cases
 cover missing dependencies, mixed widths, duplicate identities, explicit
-overlap, unresolved imports and forwarding cycles. SDK forwarders resolve only
-when enabled, and a supplied library is never silently replaced by a catalog
+overlap, unresolved imports and forwarding cycles. Services that require the SDK
+resolve only when enabled. Portable loader services also resolve in standard32.
+A supplied library is never silently replaced by a catalog
 entry.
 
 The native profile also checks WANI's reserved low allocation range. A PE32 DLL

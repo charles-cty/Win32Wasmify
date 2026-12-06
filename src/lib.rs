@@ -9,6 +9,7 @@ pub mod execute;
 pub mod flow;
 pub mod hints;
 pub mod loader;
+pub mod lookup;
 pub mod memory;
 pub mod model;
 pub mod modules;

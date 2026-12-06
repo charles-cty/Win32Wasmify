@@ -552,6 +552,45 @@ The current profile has one guest execution thread. Its PE TEB prefix and static
 TLS are separate from the SDK's Wasm TLS and internal TEB. General process
 parameters, dynamic DLL loading and Win32 structure conversion remain open.
 
+## Runtime module and export queries
+
+GetModuleHandleA/W and GetProcAddress use the loaded PE registry. The command
+line retains the executable basename; library identities come from the supplied
+dependency names. Null module-name pointers return the executable base. A null
+GetProcAddress module selects the executable. ASCII basename matching ignores
+case and adds `.dll` when the input has no extension. Export names remain case
+sensitive. Full paths and non-ASCII module names require more loader metadata
+and currently report a capability error.
+
+Each query reads the current guest PE headers, name-pointer table, ordinal table
+and EAT. Name lookup uses binary search. Named exports, ordinal aliases, data
+exports and forwarders return guest virtual addresses. Data targets need no
+execute permission. Writes to the EAT affect subsequent queries. Missing names
+set LastError to 127; invalid export ordinals set it to 182. Missing module names
+set it to 126. Successful queries preserve the field. Forwarded failures retain
+the target lookup's error kind. Guest memory faults keep their access metadata.
+The query budget permits 256 forwarding steps, one million name comparisons
+in bytes, and strings shorter than 32768 units.
+
+When an image imports a query API, the SDK catalog receives PE images named
+kernel32.dll and kernelbase.dll. Their export tables name the supported API
+entries; kernelbase forwards to kernel32. GetProcAddress can therefore select
+supported services that have no static import. Each thunk keeps the existing
+Windows argument adapter and model-executed return. The catalog's internal
+ordinal allocation has no Windows system-ordinal contract. SDK ordinal queries
+and unknown SDK procedure names report capability errors. Supplied kernel32 or
+kernelbase images combined with these virtual modules also report a capability
+error before output emission. Ordinary supplied DLL resolution keeps precedence
+over SDK imports.
+
+LastError operations, process exit and module queries can run in the standard
+wasm32 profile. A separate compile-time flag selects WANI C SDK linkage. Portable
+queries read and write the guest TEB directly. The native SDK uses the same field
+through WANI's caller-selected error storage. Both guest widths run real PE
+query fixtures, including indirect calls through resolved PE exports. Dynamic
+LoadLibrary/FreeLibrary, full-path identities and general loader records remain
+open. See [module-query validation](validation-lookup-2026-12-06.md).
+
 The generated native64 API project uses `build.zig` for both Zig object
 compilation and `zig cc` bridge compilation. Wasm LLD links the shared WANI
 memory import, static data above 64 KiB, the following 64 KiB stack, and TLS

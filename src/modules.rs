@@ -66,7 +66,10 @@ impl Modules {
     pub fn resolve(&self, library: &str, symbol: &ImportSymbol) -> Result<u64, PeError> {
         match self.resolve_import(library, symbol, false)?.target {
             Target::Address(address) => Ok(address),
-            Target::Api(_) => unreachable!(),
+            Target::Api(_) => Err(PeError::UnresolvedImport {
+                library: library_name(library),
+                symbol: symbol.clone(),
+            }),
         }
     }
 
@@ -99,9 +102,11 @@ impl Modules {
                 "export forwarding cycle at {library}!{symbol:?}"
             )));
         }
-        if !self.images.contains_key(&library) && sdk {
+        if !self.images.contains_key(&library) {
             if let Some(api) = crate::api::Api::find(&library, symbol) {
-                return Ok(Target::Api(api));
+                if sdk || api.portable() {
+                    return Ok(Target::Api(api));
+                }
             }
         }
         let image = self.images.get(&library);

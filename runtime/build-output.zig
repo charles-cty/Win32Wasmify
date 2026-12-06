@@ -1,14 +1,14 @@
 const std = @import("std");
 const profile = @import("profile.zig");
 pub fn build(b: *std.Build) void {
-    const target = b.standardTargetOptions(.{ .default_target = .{ .cpu_arch = if (profile.native64) .wasm64 else .wasm32, .os_tag = .freestanding, .cpu_features_add = if (profile.has_imports) std.Target.wasm.featureSet(&.{ .tail_call, .atomics, .bulk_memory }) else std.Target.wasm.featureSet(&.{.tail_call}) } });
+    const target = b.standardTargetOptions(.{ .default_target = .{ .cpu_arch = if (profile.native64) .wasm64 else .wasm32, .os_tag = .freestanding, .cpu_features_add = if (profile.uses_sdk) std.Target.wasm.featureSet(&.{ .tail_call, .atomics, .bulk_memory }) else std.Target.wasm.featureSet(&.{.tail_call}) } });
     const optimize = b.option(std.builtin.OptimizeMode, "optimize", "Optimization mode") orelse .ReleaseSafe;
     const strip = b.option(bool, "strip", "Remove debug information") orelse (optimize != .Debug);
     const options = b.addOptions();
     options.addOption(bool, "regions", b.option(bool, "regions", "Use labelled-switch regions") orelse true);
     const module = b.createModule(.{ .root_source_file = b.path("main.zig"), .target = target, .optimize = optimize, .strip = strip });
     module.addOptions("execution_options", options);
-    if (profile.has_imports) {
+    if (profile.uses_sdk) {
         const sdk = b.option([]const u8, "wani-sdk", "Path to the WANI wasm64 SDK") orelse @panic("Set -Dwani-sdk to the WANI wasm64 SDK directory");
         module.single_threaded = true;
         const object = b.addObject(.{ .name = "translated", .root_module = module });

@@ -15,3 +15,6 @@ EXPORTS
     GetCurrentProcessId
     GetCurrentThreadId
     ExitProcess
+    GetModuleHandleA
+    GetModuleHandleW
+    GetProcAddress

@@ -58,6 +58,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                 );
             }
             let program = Program::parse(&fs::read_to_string(model)?)?;
+            let executable_name = std::path::Path::new(image)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or("invalid executable file name")?;
             let image = win32wasmify::pe::Image::parse(fs::read(image)?)?;
             let (profile, base_option) = if options
                 .first()
@@ -91,7 +95,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                 &program,
                 &image,
                 base,
-                &libraries,
+                win32wasmify::loader::Inputs {
+                    executable_name,
+                    libraries: &libraries,
+                },
                 std::path::Path::new(output),
                 profile,
                 &hints,

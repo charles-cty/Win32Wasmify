@@ -26,6 +26,7 @@ const Image = struct {
     stack_bytes: u32,
     stop: u64,
     modules: []const Module,
+    lookup: []const @import("lookup.zig").Module,
     thunk_base: u64,
     imports: []const imports.Binding,
     thread: startup.Thread,
@@ -64,7 +65,7 @@ fn execute(model: []const u8, stages: []const u8, image: []const u8, bytes: []co
     if ((config.profile == .wani_native64) != memory.native64) return error.InvalidModel;
     var cpu = try X86.init(allocator, model, config.guest64);
     defer cpu.deinit();
-    var bridge: imports.Bridge = .{ .allocator = allocator, .guest64 = config.guest64, .entries = config.imports };
+    var bridge: imports.Bridge = .{ .allocator = allocator, .guest64 = config.guest64, .entries = config.imports, .registry = .{ .modules = config.lookup }, .last_error_address = config.thread.last_error };
     defer {
         last_staged = cpu.staged_instructions;
         last_fallback = cpu.fallback_instructions;
