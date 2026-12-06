@@ -591,6 +591,17 @@ query fixtures, including indirect calls through resolved PE exports. Dynamic
 LoadLibrary/FreeLibrary, full-path identities and general loader records remain
 open. See [module-query validation](validation-lookup-2026-12-06.md).
 
+The runtime PE image layer now reads DLL file bytes independently of the host
+translator. It checks headers and sections, applies PE32/PE32+ relocations,
+enumerates imports and TLS metadata, and maps merged page permissions. Complete
+image mappings can be released and reused. Supplied-byte sources also work in
+standard wasm32; native64 can read runtime files through the WANI SDK. Cross
+checks compare ten real images with the Rust loader, including both relocation
+directions and address boundaries. Windows WANI also reads and maps DLLs supplied
+after compilation. Binding this layer to dynamic module lifecycle, reference
+counts and callback reentry remains in progress. See the
+[runtime loader checks](validation-runtime-loader-2026-12-06.md).
+
 The generated native64 API project uses `build.zig` for both Zig object
 compilation and `zig cc` bridge compilation. Wasm LLD links the shared WANI
 memory import, static data above 64 KiB, the following 64 KiB stack, and TLS

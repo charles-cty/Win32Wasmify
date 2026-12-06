@@ -44,8 +44,51 @@ pub const Memory = struct {
         const copy = try self.allocator.dupe(u8, bytes);
         errdefer self.allocator.free(copy);
         try self.mappings.ensureUnusedCapacity(self.allocator, 1);
-        try self.backings.append(self.allocator, .{ .bytes = copy });
-        self.mappings.appendAssumeCapacity(.{ .start = address, .end = end, .backing = self.backings.items.len - 1, .offset = 0, .permissions = permissions });
+        var backing: ?usize = null;
+        for (self.backings.items, 0..) |*entry, index| {
+            if (entry.bytes.len == 0) {
+                entry.* = .{ .bytes = copy };
+                backing = index;
+                break;
+            }
+        }
+        if (backing == null) {
+            try self.backings.append(self.allocator, .{ .bytes = copy });
+            backing = self.backings.items.len - 1;
+        }
+        self.mappings.appendAssumeCapacity(.{ .start = address, .end = end, .backing = backing.?, .offset = 0, .permissions = permissions });
+    }
+
+    /// Release complete mappings in the requested range. Aliases outside it retain their bytes.
+    pub fn unmap(self: *Memory, address: u64, length: usize) Error!void {
+        if (length == 0) return error.InvalidModel;
+        const end = std.math.add(u64, address, length) catch return error.InvalidModel;
+        var cursor = address;
+        while (cursor < end) {
+            const entry = self.mapping(cursor) orelse return error.InvalidModel;
+            if (entry.start < address or entry.end > end) return error.InvalidModel;
+            cursor = entry.end;
+        }
+        var index: usize = 0;
+        while (index < self.mappings.items.len) {
+            const entry = self.mappings.items[index];
+            if (address <= entry.start and entry.end <= end) {
+                _ = self.mappings.orderedRemove(index);
+            } else {
+                index += 1;
+            }
+        }
+        for (self.backings.items, 0..) |*backing, id| {
+            var retained = false;
+            for (self.mappings.items) |entry| if (entry.backing == id) {
+                retained = true;
+                break;
+            };
+            if (!retained and backing.bytes.len != 0) {
+                self.allocator.free(backing.bytes);
+                backing.* = .{ .bytes = &.{} };
+            }
+        }
     }
 
     pub fn alias(self: *Memory, address: u64, source: u64, length: usize, permissions: Permissions) Error!void {

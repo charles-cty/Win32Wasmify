@@ -194,6 +194,7 @@ pub fn emit_runtime_with_entries(
         ("stages", "embedFile", "stages.bin"),
         ("abi", "import", "abi.zig"),
         ("lookup", "import", "lookup.zig"),
+        ("pe", "import", "pe.zig"),
     ] {
         module.bindings.push(Binding {
             name: name.into(),
@@ -284,6 +285,8 @@ pub fn emit_runtime_with_entries(
         ("imports.zig", include_str!("../runtime/imports.zig")),
         ("startup.zig", include_str!("../runtime/startup.zig")),
         ("lookup.zig", include_str!("../runtime/lookup.zig")),
+        ("pe.zig", include_str!("../runtime/pe.zig")),
+        ("library.zig", include_str!("../runtime/library.zig")),
     ] {
         fs::write(directory.join(name), source)?;
     }

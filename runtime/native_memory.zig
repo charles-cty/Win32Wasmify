@@ -15,7 +15,7 @@ pub const Permissions = packed struct(u8) {
 };
 pub const Fault = struct { address: u64, access: Access, completed: usize };
 pub const Mapping = struct { start: u64, end: u64, permissions: Permissions };
-const Allocation = struct { address: u64, bytes: u64 };
+const Allocation = struct { address: u64, bytes: u64, mapped_address: u64, mapped_bytes: usize };
 const Range = extern struct { address: u64, bytes: u64 };
 extern "wani_v5" fn vm_allocate(range: *Range, kind: u32, protection: u32) u32;
 extern "wani_v5" fn vm_free(range: *Range, kind: u32) u32;
@@ -75,7 +75,7 @@ pub const Memory = struct {
         try self.mappings.ensureUnusedCapacity(self.allocator, 1);
         var range: Range = .{ .address = address, .bytes = bytes.len };
         try self.status(vm_allocate(&range, 0x3000, 4));
-        self.allocations.appendAssumeCapacity(.{ .address = range.address, .bytes = range.bytes });
+        self.allocations.appendAssumeCapacity(.{ .address = range.address, .bytes = range.bytes, .mapped_address = address, .mapped_bytes = bytes.len });
         if (range.address > address or end - range.address > range.bytes) return error.InvalidModel;
         self.mappings.appendAssumeCapacity(.{ .start = address, .end = end, .permissions = .read_write });
         for (bytes, 0..) |byte, index| {
@@ -83,6 +83,27 @@ pub const Memory = struct {
             target.* = byte;
         }
         try self.protect(address, bytes.len, permissions);
+    }
+
+    pub fn unmap(self: *Memory, address: u64, length: usize) Error!void {
+        for (self.allocations.items, 0..) |allocation, index| {
+            if (allocation.mapped_address != address or allocation.mapped_bytes != length) continue;
+            var range: Range = .{ .address = allocation.address, .bytes = 0 };
+            try self.status(vm_free(&range, 0x8000));
+            _ = self.allocations.orderedRemove(index);
+            const end = address + length;
+            var mapping_index: usize = 0;
+            while (mapping_index < self.mappings.items.len) {
+                const entry = self.mappings.items[mapping_index];
+                if (address <= entry.start and entry.end <= end) {
+                    _ = self.mappings.orderedRemove(mapping_index);
+                } else {
+                    mapping_index += 1;
+                }
+            }
+            return;
+        }
+        return error.InvalidModel;
     }
 
     pub fn alias(self: *Memory, address: u64, source: u64, length: usize, permissions: Permissions) Error!void {

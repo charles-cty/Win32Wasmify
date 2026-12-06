@@ -6,6 +6,7 @@ param(
     [ValidateRange(1000, 3600000)][uint32]$TimeoutMs = 120000,
     [string]$ExpectedFile,
     [string]$ExpectedText,
+    [string]$InputSourceDirectory,
     [string]$WorkDirectory = (Join-Path $env:TEMP 'Win32Wasmify-wani-tests')
 )
 Set-StrictMode -Version 3.0
@@ -23,6 +24,11 @@ $module = Join-Path $runDirectory 'program.wasm'
 $inputDirectory = Join-Path $runDirectory 'input'
 $outputDirectory = Join-Path $runDirectory 'output'
 New-Item -ItemType Directory -Path $inputDirectory, $outputDirectory | Out-Null
+if ($InputSourceDirectory) {
+    foreach ($entry in Get-ChildItem -LiteralPath $InputSourceDirectory) {
+        Copy-Item -LiteralPath $entry.FullName -Destination $inputDirectory -Recurse
+    }
+}
 # A WSL source path is used only for this boundary copy.
 Copy-Item -LiteralPath $SourceModule -Destination $module
 $previousLocation = Get-Location
