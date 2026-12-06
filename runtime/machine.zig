@@ -54,6 +54,9 @@ pub const Machine = struct {
     compiled_calls: u64 = 0,
     lowered_enabled: bool = true,
     lowered_instructions: u64 = 0,
+    promotion_enabled: bool = true,
+    promoted_instructions: u64 = 0,
+    promotion: semantics.instruction_set.Promotion = .{},
     last_function: ?u32 = null,
     last_pc: usize = 0,
     last_message: []const u8 = "",
@@ -115,9 +118,18 @@ pub const Machine = struct {
     /// The returned value remains valid until the next call or deinit.
     pub fn call(self: *Machine, name: []const u8, arguments: []const Value) Error!Value {
         const function = self.symbols.get(name) orelse return error.Capability;
+        var storage = std.heap.ArenaAllocator.init(self.allocator);
+        defer storage.deinit();
+        const inputs = if (self.promotion.hasWrites()) inputs: {
+            const copies = try storage.allocator().alloc(Value, arguments.len);
+            for (arguments, copies) |argument, *copy| copy.* = try values.clone(storage.allocator(), argument);
+            break :inputs copies;
+        } else arguments;
+        try self.materialize();
+        self.promotion.invalidate();
         self.last_message = "";
         self.frames.clearRetainingCapacity();
-        const result = self.invoke(function, arguments) catch |failure| {
+        const result = self.invoke(function, inputs) catch |failure| {
             _ = try self.finish(.unit);
             return failure;
         };
@@ -133,6 +145,8 @@ pub const Machine = struct {
     pub fn resumeStage(self: *Machine, entry: Node) Error!bool {
         if (!try self.stageMatches(entry)) return false;
         if (try self.loweredStage(entry)) return true;
+        try self.materialize();
+        self.promotion.invalidate();
         self.restore(entry) catch |failure| {
             _ = try self.finish(.unit);
             return failure;
@@ -146,7 +160,9 @@ pub const Machine = struct {
         while (iterator.next()) |input| {
             const symbol = std.fmt.parseInt(u32, input.key_ptr.*, 10) catch return error.InvalidModel;
             const expected = try values.literal(self.work.allocator(), input.value_ptr.*);
-            if (!values.equal(try self.global(symbol), expected)) return false;
+            if (self.promotion.matches(symbol, expected)) |matches| {
+                if (!matches) return false;
+            } else if (!values.equal(try self.rawGlobal(symbol), expected)) return false;
         }
         const fetches = try items(try object(entry, "fetches"));
         for (0..fetches.len) |index| {
@@ -181,8 +197,23 @@ pub const Machine = struct {
             const entries = try object(try model_data.root(semantics.stages), "entries");
             const expected = try object(entries, compiled.key);
             if (!model_data.sameObject(entry, expected)) return false;
+            var context: PromotionState = .{ .machine = self, .entry = entry };
+            if (self.promotion_enabled and try compiled.promote(&self.promotion, .{
+                .context = &context,
+                .read = PromotionState.read,
+                .begin = PromotionState.begin,
+                .log = PromotionState.log,
+            })) {
+                self.instructions_executed = std.math.add(u64, self.instructions_executed, compiled.steps) catch return error.Limit;
+                self.lowered_instructions = std.math.add(u64, self.lowered_instructions, 1) catch return error.Limit;
+                self.promoted_instructions = std.math.add(u64, self.promoted_instructions, 1) catch return error.Limit;
+                _ = self.work.reset(.retain_capacity);
+                return true;
+            }
+            try self.materialize();
+            self.promotion.invalidate();
             const arguments = try self.work.allocator().alloc(Value, compiled.inputs.len);
-            for (compiled.inputs, arguments) |symbol, *argument| argument.* = try self.global(symbol);
+            for (compiled.inputs, arguments) |symbol, *argument| argument.* = try self.rawGlobal(symbol);
             const result = try compiled.call(self.work.allocator(), &self.program, arguments) orelse return false;
             self.last_message = "";
             self.frames.clearRetainingCapacity();
@@ -285,8 +316,8 @@ pub const Machine = struct {
     }
 
     fn checkException(self: *Machine) Error!void {
-        if (try (try self.global(4)).boolValue()) {
-            const exception = try self.global(3);
+        if (try (try self.rawGlobal(4)).boolValue()) {
+            const exception = try self.rawGlobal(3);
             if (exception == .variant and exception.variant.payload.* == .string) {
                 const message = exception.variant.payload.string;
                 self.last_message = message;
@@ -301,6 +332,18 @@ pub const Machine = struct {
     fn finish(self: *Machine, result: Value) Error!Value {
         var next = std.heap.ArenaAllocator.init(self.allocator);
         errdefer next.deinit();
+        const retained = try values.clone(next.allocator(), result);
+        const message = try next.allocator().dupe(u8, self.last_message);
+        try self.persistGlobals();
+        self.last_message = message;
+        self.state.deinit();
+        self.state = next;
+        self.frames.clearRetainingCapacity();
+        _ = self.work.reset(.retain_capacity);
+        return retained;
+    }
+
+    fn persistGlobals(self: *Machine) Error!void {
         const Saved = struct { index: usize, value: Value, storage: std.heap.ArenaAllocator };
         var saved: std.ArrayList(Saved) = .empty;
         defer saved.deinit(self.allocator);
@@ -314,8 +357,6 @@ pub const Machine = struct {
             const value = try values.clone(storage.allocator(), entry.value);
             try saved.append(self.allocator, .{ .index = index, .value = value, .storage = storage });
         }
-        const retained = try values.clone(next.allocator(), result);
-        const message = try next.allocator().dupe(u8, self.last_message);
         for (saved.items) |entry| {
             const destination = &self.globals.items[entry.index];
             destination.storage.deinit();
@@ -323,20 +364,43 @@ pub const Machine = struct {
             destination.value = entry.value;
             destination.dirty = false;
         }
-        self.last_message = message;
-        self.state.deinit();
-        self.state = next;
-        self.frames.clearRetainingCapacity();
-        _ = self.work.reset(.retain_capacity);
-        return retained;
     }
 
-    pub fn global(self: *const Machine, symbol: u32) Error!Value {
+    fn rawGlobal(self: *const Machine, symbol: u32) Error!Value {
         for (self.globals.items) |entry| if (entry.symbol == symbol) return entry.value;
         return error.InvalidModel;
     }
 
-    pub fn register(self: *const Machine, name: []const u8) Error!Value {
+    pub fn materialize(self: *Machine) Error!void {
+        if (!self.promotion.hasWrites()) return;
+        const writes = try self.promotion.materialize(self.work.allocator());
+        for (writes) |write_| {
+            var found = false;
+            for (self.globals.items) |*entry| if (entry.symbol == write_.symbol) {
+                entry.value = write_.value;
+                entry.dirty = true;
+                found = true;
+                break;
+            };
+            if (!found) return error.InvalidModel;
+        }
+        try self.persistGlobals();
+        self.promotion.saved();
+        _ = self.work.reset(.retain_capacity);
+    }
+
+    pub fn global(self: *Machine, symbol: u32) Error!Value {
+        try self.materialize();
+        return self.rawGlobal(symbol);
+    }
+
+    pub fn scalarRegister(self: *const Machine, name: []const u8) Error!u64 {
+        const symbol = self.symbols.get(name) orelse return error.Capability;
+        if (try self.promotion.scalar(symbol)) |value| return value;
+        return (try (try self.rawGlobal(symbol)).bv()).data.toInt(u64) catch error.InvalidModel;
+    }
+
+    pub fn register(self: *Machine, name: []const u8) Error!Value {
         return self.global(self.symbols.get(name) orelse return error.Capability);
     }
 
@@ -347,6 +411,8 @@ pub const Machine = struct {
             errdefer storage.deinit();
             const value = try self.program.coerce(storage.allocator(), source, entry.ty);
             const retained = try values.clone(storage.allocator(), value);
+            try self.materialize();
+            self.promotion.invalidate();
             entry.storage.deinit();
             entry.storage = storage;
             entry.value = retained;
@@ -491,7 +557,7 @@ pub const Machine = struct {
     fn raw(self: *const Machine, current: *const Frame, symbol: u32) Error!Value {
         for (current.locals.items) |entry| if (entry.symbol == symbol) return entry.value;
         if (symbol == 9) return .{ .list = &.{} };
-        if (self.global(symbol)) |value| return value else |_| {}
+        if (self.rawGlobal(symbol)) |value| return value else |_| {}
         const ty = try natural(try self.program.auxiliary("enum_members", symbol));
         return .{ .enumeration = .{ .ty = ty, .member = symbol } };
     }
@@ -586,7 +652,7 @@ pub const Machine = struct {
         if (std.mem.eql(u8, tag.name, "Dereference")) {
             const base = try self.load(current, tag.payload);
             if (base != .reference) return error.InvalidModel;
-            return self.global(base.reference);
+            return self.rawGlobal(base.reference);
         }
         return error.InvalidModel;
     }
@@ -663,6 +729,29 @@ pub const Machine = struct {
         } else |_| {}
         const primitive = try values.text(try self.program.auxiliary("primitives", function));
         return self.program.coerce(self.work.allocator(), try primitives.execute(self, primitive, arguments, result), result);
+    }
+};
+
+const PromotionState = struct {
+    machine: *Machine,
+    entry: Node,
+
+    fn read(context: *anyopaque, symbol: u32) Error!Value {
+        const self: *PromotionState = @ptrCast(@alignCast(context));
+        return self.machine.rawGlobal(symbol);
+    }
+
+    fn begin(context: *anyopaque) Error!void {
+        const self: *PromotionState = @ptrCast(@alignCast(context));
+        self.machine.last_message = "";
+        self.machine.frames.clearRetainingCapacity();
+        const events = try items(try object(self.entry, "events"));
+        for (0..events.len) |index| try self.machine.log(try values.text(try events.at(index)));
+    }
+
+    fn log(context: *anyopaque, message: []const u8) Error!void {
+        const self: *PromotionState = @ptrCast(@alignCast(context));
+        try self.machine.log(message);
     }
 };
 

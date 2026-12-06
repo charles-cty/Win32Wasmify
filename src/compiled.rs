@@ -72,7 +72,7 @@ pub fn instructions<'a>(
         functions,
         report,
         binding: Binding {
-            name: "instructions".into(),
+            name: "instruction_set".into(),
             public: true,
             value: Expression::Block {
                 label: "instructions".into(),
@@ -83,7 +83,7 @@ pub fn instructions<'a>(
                 result: Box::new(Expression::Call(
                     Box::new(Expression::Member(
                         Box::new(Expression::Identifier("abi".into())),
-                        "stateTable".into(),
+                        "instructionSet".into(),
                     )),
                     vec![Expression::Tuple(entries)],
                 )),

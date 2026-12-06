@@ -205,6 +205,14 @@ pub fn emit_runtime_with_entries(
     compiled.module.functions.extend(instructions.functions);
     compiled.module.bindings.push(instructions.binding);
     compiled.module.bindings.push(Binding {
+        name: "instructions".into(),
+        public: true,
+        value: Expression::Member(
+            Box::new(Expression::Identifier("instruction_set".into())),
+            "instructions".into(),
+        ),
+    });
+    compiled.module.bindings.push(Binding {
         name: "stages".into(),
         public: true,
         value: Expression::Builtin("embedFile", vec![Expression::String("stages.bin".into())]),
@@ -502,6 +510,7 @@ pub fn emit_pe_with_hints(
         ("translation_fallback", "last_fallback"),
         ("translation_compiled", "last_compiled"),
         ("translation_lowered", "last_lowered"),
+        ("translation_promoted", "last_promoted"),
         ("translation_imports", "last_imports"),
     ] {
         module.functions.push(Function {

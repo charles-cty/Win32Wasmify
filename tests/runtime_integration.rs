@@ -406,6 +406,85 @@ fn staged_instruction_prefixes_resume_exact_state_and_validate_guards() {
             );
         }
     }
+    let mut chains = Vec::new();
+    for guest64 in [false, true] {
+        let address = if guest64 { 0x400000 } else { 0x300000 };
+        let code = vec![
+            0xb8, 0xff, 0xff, 0xff, 0xff, // mov eax, 0xffffffff
+            0x83, 0xc0, 1, // add eax, 1
+            0x83, 0xd0, 0, // adc eax, 0
+            0x75, 2, // jnz over the byte write
+            0xb0, 0xff, // mov al, 0xff
+            0x83, 0xe8, 2, // sub eax, 2
+            0x50, 0x58, 0x90, // push, pop, nop
+        ];
+        for offset in [0, 5, 8, 11, 13, 15, 18, 19, 20] {
+            let mut cpu = if guest64 {
+                X86::user64(program)
+            } else {
+                X86::user32(program)
+            }
+            .unwrap();
+            cpu.machine
+                .memory
+                .map(address, code.clone(), Permissions::READ_EXECUTE)
+                .unwrap();
+            entries.insert(
+                address + offset,
+                win32wasmify::stage::instruction(cpu, address + offset)
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        let mut reference = if guest64 {
+            X86::user64(program)
+        } else {
+            X86::user32(program)
+        }
+        .unwrap();
+        reference
+            .machine
+            .memory
+            .map(address, code.clone(), Permissions::READ_EXECUTE)
+            .unwrap();
+        reference
+            .machine
+            .memory
+            .map(0x20000, vec![0; 256], Permissions::READ_WRITE)
+            .unwrap();
+        reference.configure("rip", address.into()).unwrap();
+        reference.configure("rsp", 0x20100.into()).unwrap();
+        reference.configure("rflags", 2.into()).unwrap();
+        reference.machine.events.clear();
+        for _ in 0..8 {
+            reference.step().unwrap();
+        }
+        let announcements: Vec<_> = reference
+            .machine
+            .memory
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                win32wasmify::memory::MemoryEvent::AnnounceWrite { address, length } => {
+                    Some(serde_json::json!({ "address": address, "length": length }))
+                }
+                _ => None,
+            })
+            .collect();
+        let globals: BTreeMap<_, _> = reference
+            .machine
+            .globals
+            .iter()
+            .filter(|(symbol, _)| program.registers.contains_key(symbol))
+            .map(|(symbol, value)| (*symbol, Literal::from(value)))
+            .collect();
+        chains.push(serde_json::json!({
+            "address": address, "code": code, "rax": "0", "rflags": 2,
+            "globals": globals, "stack": reference.machine.memory.read(0x200f8,8).unwrap(),
+            "events": reference.machine.events, "guest64": guest64,
+            "announcements": announcements,
+        }));
+    }
     let directory = directory("staged");
     backend::emit_runtime_with_entries(program, &directory, backend::Profile::Standard32, entries)
         .unwrap();
@@ -425,16 +504,31 @@ fn staged_instruction_prefixes_resume_exact_state_and_validate_guards() {
         win32wasmify::archive::encode(&serde_json::to_value(&expected).unwrap()).unwrap(),
     )
     .unwrap();
+    fs::write(
+        directory.join("chains.bin"),
+        win32wasmify::archive::encode(&serde_json::to_value(chains).unwrap()).unwrap(),
+    )
+    .unwrap();
     use win32wasmify::zig::{Binding, Expression, Module};
     let fixture = Module {
-        bindings: vec![Binding {
-            name: "data".into(),
-            public: true,
-            value: Expression::Builtin(
-                "embedFile",
-                vec![Expression::String("expected.bin".into())],
-            ),
-        }],
+        bindings: vec![
+            Binding {
+                name: "data".into(),
+                public: true,
+                value: Expression::Builtin(
+                    "embedFile",
+                    vec![Expression::String("expected.bin".into())],
+                ),
+            },
+            Binding {
+                name: "chains".into(),
+                public: true,
+                value: Expression::Builtin(
+                    "embedFile",
+                    vec![Expression::String("chains.bin".into())],
+                ),
+            },
+        ],
         ..Module::default()
     };
     fs::write(directory.join("fixture.zig"), fixture.to_string()).unwrap();

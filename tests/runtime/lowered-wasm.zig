@@ -5,6 +5,7 @@ const vm = model.runtime;
 const v = vm.values;
 
 fn check() !u32 {
+    try @import("staged.zig").checkChains(std.heap.wasm_allocator);
     const expected = try vm.model_data.root(fixture.data);
     var iterator = expected.object.iterator();
     var checked: u32 = 0;

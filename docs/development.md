@@ -188,6 +188,11 @@ to `standard32`; `wani-native64` selects the WANI v5 memory64 contract. A load
 base can be decimal or hexadecimal. The output is
 `build/generated/zig-out/bin/program.wasm`.
 
+Release builds remove debug information by default. Use `-Dstrip=false` to
+retain it. Debug builds retain it by default. The final module still contains
+the model archive and residual interpreter; stripping removes compiler debug
+sections, not model coverage.
+
 The generated project contains `stages.bin` for guarded model continuations,
 `stages.json` for their addresses and evaluation work, `blocks.zig` for tail-call
 entries, and `regions.zig` for labelled-switch groups. `semantics.zig` contains
@@ -201,6 +206,13 @@ representation:
 zig build --build-file build/generated/build.zig -Dregions=true
 zig build --build-file build/generated/build.zig -Dregions=false
 ```
+
+The `translation_staged`, `translation_fallback`, `translation_compiled`,
+`translation_lowered` and `translation_promoted` exports report runtime path
+counts. Configuration calls are excluded from the compiled and instruction
+counts. Promoted instructions keep finite register values in typed storage
+across guest instructions; generic execution and host writes synchronize that
+storage with canonical model values.
 
 Hints use image-relative RVAs in decimal JSON integers. For example:
 

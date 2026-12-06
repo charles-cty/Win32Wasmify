@@ -9,5 +9,6 @@ for (let iteration = 0; iteration < 2; iteration++) {
     assert.ok(exports.translation_staged() > 0n, "PE entry did not use instruction staging");
     assert.ok(exports.translation_compiled() > 0n, "PE execution did not call typed model functions");
     assert.ok(exports.translation_lowered() > 0n, "PE execution did not use complete typed instructions");
+    assert.ok(exports.translation_promoted() > 0n, "PE execution did not retain typed register state");
 }
 console.log(`PE-to-Zig-to-wasm32: returned ${process.argv[3]} twice`);

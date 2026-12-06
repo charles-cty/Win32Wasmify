@@ -17,6 +17,12 @@ register zleft : %bv64
 register zright : %bv64
 register zcondition : %bool
 register zconfiguration : %bool
+register znumber : %i
+register zseed : %i64
+register zwide : %bv128
+register ztext : %string
+val zconcat = "append" : (%bv, %bv) -> %bv
+val zinteger = "%i64->%i" : (%i64) -> %i
 val zexecute : (%unit) -> %unit
 fn zexecute(zu) {
     jump zcondition goto 4;
@@ -53,12 +59,72 @@ fn zcontinuation(zu) {
     return = ();
     end;
 }
+val zrotate : (%unit) -> %unit
+fn zrotate(zu) {
+    zsaved : %bv64;
+    zsaved = zleft;
+    zleft = zright;
+    zright = zsaved;
+    zcondition = @not(zcondition);
+    zu = zlog("rotate");
+    return = ();
+    end;
+}
+val zincrement : (%unit) -> %unit
+fn zincrement(zu) {
+    znumber = zinteger(zseed);
+    znumber = @iadd(znumber, 1);
+    zcondition = @not(zcondition);
+    zu = zlog("increment");
+    return = ();
+    end;
+}
+val zflip_configuration : (%unit) -> %unit
+fn zflip_configuration(zu) {
+    zconfiguration = @not(zconfiguration);
+    return = ();
+    end;
+}
+val zclear_configuration : (%unit) -> %unit
+fn zclear_configuration(zu) {
+    zconfiguration = false;
+    return = ();
+    end;
+}
+val ztextual : (%unit) -> %unit
+fn ztextual(zu) {
+    ztext = "constant";
+    zleft = zright;
+    return = ();
+    end;
+}
+val zwide_write : (%unit) -> %unit
+fn zwide_write(zu) {
+    zwide = zconcat(0x0000000000000001, 0x0000000000000005);
+    return = ();
+    end;
+}
+val zidentity : (%bv64) -> %bv64
+fn zidentity(zvalue) {
+    return = zvalue;
+    end;
+}
 "#,
     )
     .unwrap();
     let unit = program.find("u").unwrap();
     let mut entries = BTreeMap::new();
-    for (address, name) in [(0, "execute"), (1, "twice"), (2, "guarded")] {
+    for (address, name) in [
+        (0, "execute"),
+        (1, "twice"),
+        (2, "guarded"),
+        (4, "rotate"),
+        (5, "increment"),
+        (6, "flip_configuration"),
+        (7, "clear_configuration"),
+        (8, "textual"),
+        (9, "wide_write"),
+    ] {
         entries.insert(
             address,
             Entry {
@@ -145,7 +211,11 @@ fn zcontinuation(zu) {
     backend::emit_runtime_with_entries(&program, &directory, Profile::Standard32, entries).unwrap();
     let report: serde_json::Value =
         serde_json::from_slice(&fs::read(directory.join("instructions.json")).unwrap()).unwrap();
-    assert_eq!(report["accepted"].as_object().unwrap().len(), 4, "{report}");
+    assert_eq!(
+        report["accepted"].as_object().unwrap().len(),
+        10,
+        "{report}"
+    );
     fs::write(
         directory.join("alternative.bin"),
         win32wasmify::archive::encode(

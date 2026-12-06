@@ -6,7 +6,7 @@ pub const Parameter = enum { u32, u64, pointer, handle };
 pub const Result = enum { void, u32, u64, handle };
 
 pub fn register(machine: *const vm.Machine, name: []const u8) v.Error!u64 {
-    return (try (try machine.register(name)).bv()).data.toInt(u64) catch error.InvalidModel;
+    return machine.scalarRegister(name);
 }
 
 pub fn arguments(allocator: v.Allocator, machine: *vm.Machine, guest64: bool, parameters: []const Parameter) v.Error![]const u64 {

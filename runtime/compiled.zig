@@ -11,26 +11,45 @@ pub const Entry = struct {
     bit_width: u32,
 };
 
-pub const StateEntry = struct {
-    address: u64,
-    key: []const u8,
-    inputs: []const u32,
-    call: *const fn (v.Allocator, *const Program, []const v.Value) v.Error!?StateResult,
-    steps: u64,
-    frames: usize,
-    bit_width: u32,
+pub const PromotionContext = struct {
+    context: *anyopaque,
+    read: *const fn (*anyopaque, u32) v.Error!v.Value,
+    begin: *const fn (*anyopaque) v.Error!void,
+    log: *const fn (*anyopaque, []const u8) v.Error!void,
 };
+
+pub fn StateEntry(comptime Bank: type) type {
+    return struct {
+        address: u64,
+        key: []const u8,
+        inputs: []const u32,
+        call: *const fn (v.Allocator, *const Program, []const v.Value) v.Error!?StateResult,
+        promote: *const fn (*Bank, PromotionContext) v.Error!bool,
+        steps: u64,
+        frames: usize,
+        bit_width: u32,
+    };
+}
 
 pub const Diagnostic = struct { enabled: bool, message: []const u8 };
 pub const StateResult = struct { writes: []const v.Field, events: []const Diagnostic };
 
-pub fn stateTable(comptime functions: anytype) [functions.len]StateEntry {
-    var result: [functions.len]StateEntry = undefined;
+pub fn instructionSet(comptime functions: anytype) type {
+    return struct {
+        pub const Promotion = RegisterBank(registers(functions));
+        pub const instructions = stateTable(functions, Promotion);
+    };
+}
+
+fn stateTable(comptime functions: anytype, comptime Bank: type) [functions.len]StateEntry(Bank) {
+    @setEvalBranchQuota(1_000_000);
+    var result: [functions.len]StateEntry(Bank) = undefined;
     for (functions, 0..) |function, index| result[index] = .{
         .address = function.address,
         .key = function.key,
         .inputs = StateAdapter(function).symbols[0..],
         .call = StateAdapter(function).call,
+        .promote = PromotedAdapter(function, Bank).call,
         .steps = function.steps,
         .frames = function.frames,
         .bit_width = function.bit_width,
@@ -67,6 +86,236 @@ fn StateAdapter(comptime function: anytype) type {
                 next += 1;
             }
             return .{ .writes = writes, .events = events };
+        }
+    };
+}
+
+fn promotable(comptime Shape: type) bool {
+    return switch (Shape.tag) {
+        .unit, .boolean, .integer, .bits => true,
+        .record => blk: {
+            for (Shape.fields) |field| if (!promotable(field[1])) break :blk false;
+            break :blk true;
+        },
+        else => false,
+    };
+}
+
+const Register = struct { symbol: u32, Shape: type };
+
+fn registerCount(comptime functions: anytype) usize {
+    @setEvalBranchQuota(1_000_000);
+    comptime var capacity = 0;
+    for (functions) |function| capacity += function.parameters.len + function.results.len;
+    var symbols: [capacity]u32 = undefined;
+    var count: usize = 0;
+    for (functions) |function| {
+        for (.{ function.parameters, function.results }) |fields| for (fields) |field| {
+            if (!promotable(field[1])) continue;
+            if (std.mem.indexOfScalar(u32, symbols[0..count], field[0]) != null) continue;
+            symbols[count] = field[0];
+            count += 1;
+        };
+    }
+    return count;
+}
+
+fn registers(comptime functions: anytype) [registerCount(functions)]Register {
+    @setEvalBranchQuota(1_000_000);
+    var result: [registerCount(functions)]Register = undefined;
+    var count: usize = 0;
+    for (functions) |function| {
+        for (.{ function.parameters, function.results }) |fields| for (fields) |field| {
+            if (!promotable(field[1])) continue;
+            var exists = false;
+            for (result[0..count]) |entry| if (entry.symbol == field[0]) {
+                exists = true;
+                break;
+            };
+            if (!exists) {
+                result[count] = .{ .symbol = field[0], .Shape = field[1] };
+                count += 1;
+            }
+        };
+    }
+    return result;
+}
+
+fn leafTypes(comptime Shape: type) [Shape.leaves]type {
+    var result: [Shape.leaves]type = undefined;
+    switch (Shape.tag) {
+        .unit => {},
+        .boolean => result[0] = bool,
+        .integer => result[0] = i64,
+        .bits => result[0] = std.meta.Int(.unsigned, Shape.width),
+        .record => {
+            var offset: usize = 0;
+            for (Shape.fields) |field| {
+                for (leafTypes(field[1])) |Leaf| {
+                    result[offset] = Leaf;
+                    offset += 1;
+                }
+            }
+        },
+        else => @compileError("Register promotion requires a finite shape"),
+    }
+    return result;
+}
+
+fn Slot(comptime Shape: type) type {
+    return struct {
+        value: std.meta.Tuple(&leafTypes(Shape)) = undefined,
+        valid: bool = false,
+        dirty: bool = false,
+    };
+}
+
+fn RegisterBank(comptime entries: anytype) type {
+    const Types = blk: {
+        var result: [entries.len]type = undefined;
+        for (entries, 0..) |entry, index| result[index] = Slot(entry.Shape);
+        break :blk result;
+    };
+    return struct {
+        const Self = @This();
+        slots: std.meta.Tuple(&Types) = initial: {
+            var initial: std.meta.Tuple(&Types) = undefined;
+            for (Types, 0..) |_, index| initial[index] = .{};
+            break :initial initial;
+        },
+
+        pub fn accepts(comptime symbol: u32, comptime Shape: type) bool {
+            for (entries) |entry| if (entry.symbol == symbol) return entry.Shape == Shape;
+            return false;
+        }
+
+        fn indexOf(comptime symbol: u32) usize {
+            for (entries, 0..) |entry, index| if (entry.symbol == symbol) return index;
+            @compileError("Promoted symbol is missing from its register bank");
+        }
+
+        pub fn invalidate(self: *Self) void {
+            inline for (0..entries.len) |index| self.slots[index] = .{};
+        }
+
+        pub fn hasWrites(self: *const Self) bool {
+            inline for (0..entries.len) |index| if (self.slots[index].dirty) return true;
+            return false;
+        }
+
+        pub fn saved(self: *Self) void {
+            inline for (0..entries.len) |index| self.slots[index].dirty = false;
+        }
+
+        pub fn materialize(self: *const Self, allocator: v.Allocator) v.Error![]const v.Field {
+            var result: std.ArrayList(v.Field) = .empty;
+            inline for (entries, 0..) |entry, index| {
+                const slot = &self.slots[index];
+                if (slot.dirty) try result.append(allocator, .{
+                    .symbol = entry.symbol,
+                    .value = try encode(entry.Shape, allocator, slot.value, 0),
+                });
+            }
+            return result.items;
+        }
+
+        pub fn matches(self: *const Self, symbol: u32, value: v.Value) ?bool {
+            inline for (entries, 0..) |entry, index| {
+                const slot = &self.slots[index];
+                if (symbol == entry.symbol and slot.valid) {
+                    var expected: @TypeOf(slot.value) = undefined;
+                    if (!decode(entry.Shape, value, &expected, 0)) return false;
+                    return std.meta.eql(expected, slot.value);
+                }
+            }
+            return null;
+        }
+
+        pub fn scalar(self: *const Self, symbol: u32) v.Error!?u64 {
+            inline for (entries, 0..) |entry, index| {
+                const slot = &self.slots[index];
+                if (symbol == entry.symbol and slot.valid) {
+                    if (comptime entry.Shape.tag == .bits) {
+                        return std.math.cast(u64, slot.value[0]) orelse error.InvalidModel;
+                    } else return error.InvalidModel;
+                }
+            }
+            return null;
+        }
+
+        fn load(self: *Self, comptime symbol: u32, comptime Shape: type, context: PromotionContext, output: anytype, comptime offset: usize) v.Error!bool {
+            const slot = &self.slots[comptime indexOf(symbol)];
+            if (!slot.valid) {
+                const source = try context.read(context.context, symbol);
+                if (!decode(Shape, source, &slot.value, 0)) return false;
+                slot.valid = true;
+            }
+            inline for (0..Shape.leaves) |leaf| {
+                const Destination = @TypeOf(output.*[offset + leaf]);
+                if (comptime Destination == bool) {
+                    output.*[offset + leaf] = slot.value[leaf];
+                } else output.*[offset + leaf] = std.math.cast(Destination, slot.value[leaf]) orelse return false;
+            }
+            return true;
+        }
+
+        fn ValueType(comptime symbol: u32) type {
+            return @FieldType(Types[indexOf(symbol)], "value");
+        }
+
+        fn convert(comptime symbol: u32, input: anytype, comptime offset: usize) ?ValueType(symbol) {
+            var output: ValueType(symbol) = undefined;
+            inline for (0..output.len) |leaf| {
+                const Destination = @TypeOf(output[leaf]);
+                if (comptime Destination == bool) {
+                    output[leaf] = input[offset + leaf];
+                } else output[leaf] = std.math.cast(Destination, input[offset + leaf]) orelse return null;
+            }
+            return output;
+        }
+
+        fn store(self: *Self, comptime symbol: u32, value: anytype) void {
+            self.slots[comptime indexOf(symbol)] = .{ .value = value, .valid = true, .dirty = true };
+        }
+    };
+}
+
+fn PromotedAdapter(comptime function: anytype, comptime Bank: type) type {
+    return struct {
+        const supported = supported: {
+            for (.{ function.parameters, function.results }) |fields| for (fields) |field| {
+                if (!Bank.accepts(field[0], field[1])) break :supported false;
+            };
+            break :supported true;
+        };
+        fn call(bank: *Bank, context: PromotionContext) v.Error!bool {
+            if (comptime !supported) return false;
+            var inputs: std.meta.ArgsTuple(@TypeOf(function.function)) = undefined;
+            comptime var offset: usize = 0;
+            inline for (function.parameters) |parameter| {
+                if (!try bank.load(parameter[0], parameter[1], context, &inputs, offset)) return false;
+                offset += parameter[1].leaves;
+            }
+            const outputs = @call(.auto, function.function, inputs);
+            const ResultTypes = comptime result: {
+                var result: [function.results.len]type = undefined;
+                for (function.results, 0..) |field, index| result[index] = Bank.ValueType(field[0]);
+                break :result result;
+            };
+            var writes: std.meta.Tuple(&ResultTypes) = undefined;
+            comptime var next: usize = 0;
+            inline for (function.results, 0..) |field, index| {
+                writes[index] = Bank.convert(field[0], outputs, next) orelse return false;
+                next += field[1].leaves;
+            }
+            // No architectural writes occur until every result fits the bank.
+            try context.begin(context.context);
+            inline for (function.events) |message| {
+                if (outputs[next]) try context.log(context.context, message);
+                next += 1;
+            }
+            inline for (function.results, 0..) |field, index| bank.store(field[0], writes[index]);
+            return true;
         }
     };
 }

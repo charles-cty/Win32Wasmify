@@ -23,6 +23,94 @@ pub fn setup(allocator: std.mem.Allocator, source: v.Node, guest64: bool) !X86 {
     return cpu;
 }
 
+pub fn checkChains(allocator: std.mem.Allocator) !void {
+    const cases = try v.items(try vm.model_data.root(fixture.chains));
+    for (0..cases.len) |index| {
+        const case = try cases.at(index);
+        const guest64 = (try v.object(case, "guest64")).bool;
+        var cpu = try setup(allocator, case, guest64);
+        defer cpu.deinit();
+        for (0..8) |step| {
+            try cpu.step();
+            if (step < 5) {
+                if (!cpu.machine.promotion.hasWrites()) return error.MissingPromotion;
+                if (cpu.machine.promoted_instructions != step + 1) return error.MissingPromotion;
+            }
+        }
+        // The final three instructions include memory continuations. They
+        // must consume the promoted stack pointer and register values.
+        if (cpu.machine.promoted_instructions < 5) return error.MissingPromotion;
+        if (try cpu.pc() != try v.address(try v.object(case, "address")) + 21) return error.IncorrectPC;
+        if (try cpu.machine.scalarRegister("rax") != 0xffffffff) return error.IncorrectArithmetic;
+        if (try cpu.machine.scalarRegister("rsp") != 0x20100) return error.IncorrectStack;
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        var registers = (try v.object(case, "globals")).object.iterator();
+        while (registers.next()) |register| {
+            const symbol = try std.fmt.parseInt(u32, register.key_ptr.*, 10);
+            const expected = try v.literal(arena.allocator(), register.value_ptr.*);
+            if (!v.equal(try cpu.machine.global(symbol), expected)) return error.IncorrectState;
+        }
+        const bytes = try cpu.machine.memory.read(arena.allocator(), 0x200f8, 8, false);
+        const independent = if (guest64) [_]u8{ 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0 } else [_]u8{ 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff };
+        if (!std.mem.eql(u8, bytes, &independent)) return error.IncorrectStack;
+        const stack = try v.items(try v.object(case, "stack"));
+        for (bytes, 0..) |byte, offset| if (byte != try v.natural(try stack.at(offset))) return error.IncorrectState;
+        const events = try v.items(try v.object(case, "events"));
+        const writes = try v.items(try v.object(case, "announcements"));
+        var logs: usize = 0;
+        var announcements: usize = 0;
+        for (cpu.machine.events.items) |event| switch (event) {
+            .log => |message| {
+                if (logs >= events.len or !std.mem.eql(u8, message, try v.text(try events.at(logs)))) return error.IncorrectTrace;
+                logs += 1;
+            },
+            .announce_write => |write| {
+                if (announcements >= writes.len) return error.IncorrectWriteAnnouncement;
+                const expected = try writes.at(announcements);
+                if (write.address != try v.address(try v.object(expected, "address")) or write.length != try v.natural(try v.object(expected, "length"))) return error.IncorrectWriteAnnouncement;
+                announcements += 1;
+            },
+        };
+        if (logs != events.len or announcements != writes.len) return error.IncorrectTrace;
+    }
+}
+
+test "promoted x86 state crosses flag-dependent branches and memory continuations" {
+    try checkChains(std.testing.allocator);
+}
+
+test "an unknown next PC consumes the preceding promoted instruction state" {
+    const case = try v.object(try vm.model_data.root(fixture.data), "add64_clear");
+    var cpu = try setup(std.testing.allocator, case, true);
+    defer cpu.deinit();
+    const address = try v.address(try v.object(case, "address"));
+    try cpu.machine.memory.map(address + 4, &.{ 0x48, 0x83, 0xc0, 2 }, .read_execute);
+    try cpu.step();
+    try std.testing.expect(cpu.machine.promotion.hasWrites());
+    try std.testing.expectEqual(@as(u64, 0), try cpu.machine.scalarRegister("rax"));
+    try cpu.step();
+    try std.testing.expectEqual(@as(u64, 1), cpu.machine.promoted_instructions);
+    try std.testing.expectEqual(@as(u64, 1), cpu.fallback_instructions);
+    try std.testing.expectEqual(@as(u64, 2), try cpu.machine.scalarRegister("rax"));
+    try std.testing.expectEqual(address + 8, try cpu.pc());
+}
+
+test "a fetch fault after promotion retains all preceding instruction effects" {
+    const case = try v.object(try vm.model_data.root(fixture.data), "add64_clear");
+    var cpu = try setup(std.testing.allocator, case, true);
+    defer cpu.deinit();
+    const address = try v.address(try v.object(case, "address"));
+    try cpu.step();
+    try std.testing.expect(cpu.machine.promotion.hasWrites());
+    try std.testing.expectError(error.MemoryFault, cpu.step());
+    try std.testing.expectEqual(address + 4, cpu.machine.memory.fault.?.address);
+    try std.testing.expectEqual(vm.memory.Access.execute, cpu.machine.memory.fault.?.access);
+    try std.testing.expectEqual(address + 4, try cpu.pc());
+    try std.testing.expectEqual(@as(u64, 0), try (try cpu.machine.register("rax")).bits.data.toInt(u64));
+    try std.testing.expectEqual(@as(u64, 1), cpu.machine.promoted_instructions);
+}
+
 test "staged execution agrees with original host model on complete register state and stack" {
     const expected = try vm.model_data.root(fixture.data);
     var iterator = expected.object.iterator();

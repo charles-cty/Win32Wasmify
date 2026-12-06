@@ -101,9 +101,9 @@ and resource limits separately.
 | --- | --- |
 | Semantic validation | Type verification, complete external preconditions, execution profile, broader independent comparisons |
 | PE runtime | Loader validation beyond the current fixtures, delayed imports, startup, TLS setup, and DLL lifecycle |
-| Zig backend | Direct stateful model lowering, typed control flow, generic-runtime coverage and optimization |
-| Partial evaluation | Direct dynamic lowering after guarded instruction prefixes, automatic pure-function integration, code-size policy |
-| Control-flow optimization | Larger block formation, typed register promotion, richer annotation validation, precise state materialization |
+| Zig backend | Direct lowering of remaining state and memory effects, generic-runtime coverage and optimization |
+| Partial evaluation | Dynamic memory and residual external operations, specialization code-size policy |
+| Control-flow optimization | Larger block formation, local register allocation within regions, richer annotation validation, fault and callback state materialization |
 | WANI integration | Joint module ABI, stack and initialization contract, machine ABI adapters, callbacks and re-entry |
 | Width profiles | Native alias lifecycle, PE32 API pointer and layout conversion, broader memory-contract validation |
 | Faults and concurrency | Native permission enforcement, precise state, SEH, mutation through aliases, selected atomic and memory-order behavior |
@@ -271,6 +271,46 @@ both Wasm widths compile and validate. Boundary checks modify a late immediate
 through an alias, remove execute permission from required and unused immediates,
 change a late configuration input, and replace saved locals at the same address.
 The PE runner checks `translation_lowered` after configuration has completed.
+
+## Persistent typed architectural registers
+
+The generated instruction set supplies a typed register bank. Zig `comptime`
+collects register symbols and finite shapes from accepted instruction parameters
+and results. Booleans, fixed-width bitvectors, bounded integers and finite records
+use scalar tuples. Each slot records whether it has a value and whether that
+value differs from canonical boxed storage. The bank is machine-owned, so its
+lifetime covers both labelled-switch regions and mandatory tail transfers.
+
+A specialized instruction loads each uncached input once and keeps its results
+in typed slots across subsequent instructions. PC dispatch, machine ABI scalar
+reads and configuration guards consult these slots directly. They do not require
+boxing the register state. All output conversions complete before diagnostics
+or architectural writes. An integer result outside the bank's `i64` range selects
+the boxed adapter, which preserves the generated function's wider integer result.
+Unsupported shapes also keep boxed execution. Model-derived functions retain
+their existing budget, code, configuration and archive-identity conditions.
+
+Generic model calls, residual continuations and host register writes materialize
+pending values and invalidate typed slots. Public aggregate register reads
+materialize pending writes and retain valid slots. Materialization preserves the
+previous public call's return storage. Inputs borrowed from canonical register
+storage are copied before a boundary can replace that storage. A failed guard
+leaves promoted writes intact; generic execution starts at the current guest PC.
+
+The `translation_promoted` export counts instructions that use this path after
+guest configuration. Native integration checks compare a 257-instruction
+sequence with generic execution. Boundary cases cover configuration changed in
+the bank, host mutation, unsupported output shapes, integer overflow, a 128-bit
+scalar, different snapshots at one address, borrowed inputs and allocation
+failures. Continuous x86 sequences exercise carry between instructions,
+conditional branches, both guest widths and residual stack-memory operations.
+Unknown following addresses and fetch faults also preserve preceding promoted
+effects.
+
+This removes per-instruction register boxing for the accepted finite shapes.
+The bank still resides in memory across runtime dispatch calls. Local SSA values
+across a whole generated region, direct memory-effect lowering and allocation-free
+archive guards remain optimization work.
 
 ## Automatic typed model calls
 

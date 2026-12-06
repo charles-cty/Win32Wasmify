@@ -404,3 +404,91 @@ specialization tests and one state-lowering test passed separately. The alias
 case also passed after it was added. Rustdoc, Clippy, Rust formatting, Zig
 formatting and Git whitespace checks passed. Temporary benchmark files and
 failed fixture directories were removed before commit.
+
+## Persistent typed register state
+
+The emitted instruction set now builds a finite register bank with Zig comptime.
+Accepted instructions keep scalar and finite-record values between instructions.
+The PC, ABI scalar access and stage guards consult that bank. Generic calls,
+residual continuations and host writes synchronize it with canonical model
+storage. Aggregate observations synchronize dirty values without discarding
+valid slots. A 64-bit scalar read cannot use stale canonical storage when a
+promoted bitvector exceeds `u64`.
+
+Each adapter converts all outputs before it replays diagnostics or stores a
+register. Integers that exceed the bank's `i64` representation use the boxed
+adapter. The boxed adapter retains the generated result width. Different
+register shapes also select boxed execution. Register persistence uses separate
+storage from public call results. Host inputs borrowed from old register storage
+are copied before synchronization can replace it.
+
+Native integration checks compare 257 model instructions with generic execution,
+with promotion both enabled and disabled. Further checks cover changed guarded
+configuration, generic and boxed boundaries, host mutation, a 128-bit scalar,
+signed integer endpoints, borrowed inputs, result lifetime, alternative snapshots
+at the same address, and every injected backing-allocation failure. The x86 chain
+adds carry production and consumption, a conditional branch, push/pop memory
+continuations and a final PC check for both guest widths. Its expected complete
+state and diagnostics come from the independent Rust model executor. Separate
+arithmetic and stack-byte checks derive the result directly from the instruction
+sequence. Write announcements are compared in order with reference events.
+Additional boundary checks leave promoted writes pending before an unknown next
+PC or a fetch fault. They check that fallback uses the current register values
+and that the fault retains the preceding instruction's committed result.
+
+Wasm text inspection of the PE32+ constant instruction at `0x14000122d` shows
+direct constant stores of its result and next PC into the typed bank, plus its
+prefix diagnostic boundary. That adapter contains no value boxing or allocator
+call. This establishes the local lowering for that adapter. Archive guards,
+dynamic model calls and residual memory operations remain in the whole module.
+
+Release builds now remove debug information by default. `-Dstrip=false` retains
+it, and Debug builds retain it by default. PE32 and PE32+ API modules are
+12,049,388 and 12,032,480 bytes. The PE32+ module has 1,090,205 bytes of Wasm code
+and 10,812,798 bytes of data. Model and stage archives are byte-identical to the
+preceding indexed modules at both guest widths.
+
+Intermediate issues resolved during this change:
+
+- The first adapters had a Zig declaration-name collision and a tuple type query
+  that used the wrong result offset. The conversion helper now exposes its result
+  type independently of the input tuple.
+- A test used an oversized hexadecimal literal, which Isla's `B64` parser rejects.
+  It now constructs the 128-bit value with the model's concatenation primitive.
+  Another test attempted an unbounded integer input; it now uses a checked
+  machine-integer input and an unbounded result.
+- Larger emitted instruction sets exceeded Zig's default 1,000 comptime branches.
+  Register collection and table construction now have explicit finite budgets.
+- The first x86 chain comparison mixed log events and write announcements. A
+  second assertion assumed one announcement for a whole push. The pinned Sail
+  model announces byte writes, so the final check compares reference announcements
+  and logs separately.
+- Zig parsed an unparenthesized `orelse` default before the comparison in the
+  build's strip option. The default expression is now parenthesized.
+- WANI rejected the unstripped 17,029,183-byte module at its 16 MiB input limit.
+  Section inspection found about 5 MiB of debug information. The release build
+  removes those sections and retains the name section. No model coverage is
+  removed.
+- Optional probes used assumed source paths, an incorrect staged-output prefix,
+  or ran before PE emission completed. Subsequent checks used the actual source
+  and emitted paths after completion.
+  One documentation patch had stale context and was reapplied with exact context.
+
+All 42 host integration tests and rustdoc passed with the final runtime. The
+additional unknown-PC and fault checks passed in a separate final rerun, including
+the existing native, wasm32 execution and both-width validation paths. Clippy,
+Rust formatting, Zig formatting and Git whitespace checks passed. The two
+unchanged upstream Isla warnings remain visible in the logs. Temporary failed
+fixtures were removed.
+
+The PE32+ API module passed twice on Windows WANI v5. Both runs returned 13 and
+verified the exact output file. Worker times were 90508.6277 and 86029.4474 ms,
+with the AOT cache disabled. These measurements establish fixture execution;
+the small sample and earlier timing variation support no application speedup
+claim.
+
+The PE32 API module also passed twice with exact output and return-code checks.
+Its worker times were 127840.8794 and 127568.0584 ms. The PE32 module uses tail
+entries; PE32+ uses labelled-switch regions. Both execute through WANI's native64
+profile with a 256 MiB quota. No dependency, opam switch or WANI ABI change was
+needed for typed register persistence.

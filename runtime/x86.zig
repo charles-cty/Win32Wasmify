@@ -51,7 +51,7 @@ pub const X86 = struct {
     }
 
     pub fn pc(self: *const X86) v.Error!u64 {
-        return (try (try self.machine.register("rip")).bv()).data.toInt(u64) catch error.InvalidModel;
+        return self.machine.scalarRegister("rip");
     }
 
     pub fn step(self: *X86) v.Error!void {
