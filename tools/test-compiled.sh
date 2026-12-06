@@ -15,17 +15,17 @@ build_module() {
 # Reuse the model objects for all fixtures and both flow representations.
 for width in 64 32; do
     target/debug/win32wasmify emit-pe build/model/x86.ir \
-        "build/fixtures/image$width.exe" "$output"
+        "build/fixtures/image$width.exe" "$output" standard32
     for regions in true false; do
         build_module "-Dregions=$regions"
         node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 13
     done
     target/debug/win32wasmify emit-pe build/model/x86.ir \
-        "build/fixtures/tls$width.exe" "$output"
+        "build/fixtures/tls$width.exe" "$output" standard32
     build_module
     node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 13 4
     target/debug/win32wasmify emit-pe build/model/x86.ir \
-        "build/fixtures/lookup$width.exe" "$output" \
+        "build/fixtures/lookup$width.exe" "$output" standard32 \
         --dll "exports.dll=build/fixtures/exports$width.dll"
     build_module
     node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 13

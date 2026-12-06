@@ -89,7 +89,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                     options.get(1),
                 )
             } else if options.len() <= 1 {
-                (win32wasmify::backend::Profile::Standard32, options.first())
+                (
+                    win32wasmify::backend::Profile::WaniNative64,
+                    options.first(),
+                )
             } else {
                 return Err("expected PROFILE followed by an optional load base".into());
             };
@@ -245,7 +248,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 "       win32wasmify emit-pe MODEL.ir IMAGE.exe OUTPUT_DIRECTORY [PROFILE] [LOAD_BASE] [--hints FILE] [--dll NAME=PATH ...] [--runtime-dll NAME=PATH ...]\n",
                 "values: (), true, false, 0xHEX, decimal integer, flags:0xHEX\n",
                 "specialization arguments: ? for dynamic input, a value for static input\n",
-                "profiles: standard32, wani-native64",
+                "profiles: wani-native64 (default for emit-pe), standard32",
             )
             .into());
         }

@@ -2,6 +2,7 @@ param(
     [Parameter(Mandatory)][string]$Runtime,
     [Parameter(Mandatory)][string]$SourceModule,
     [uint32]$ExpectedExitCode = 13,
+    [ValidateSet(32, 64)][uint32]$ExpectedAddressBits = 64,
     [ValidateRange(16, 256)][uint32]$MemoryMiB = 256,
     [ValidateRange(1000, 3600000)][uint32]$TimeoutMs = 120000,
     [ValidateRange(1, [long]::MaxValue)][ulong]$Fuel = 50000000000,
@@ -55,6 +56,9 @@ try {
             throw "Output file $ExpectedFile has unexpected contents."
         }
         $metrics = Get-Content -LiteralPath $metricsPath -Raw | ConvertFrom-Json
+        if ($metrics.address_bits -ne $ExpectedAddressBits) {
+            throw "WANI used $($metrics.address_bits)-bit addresses; expected $ExpectedAddressBits."
+        }
         "Run $iteration`: address_bits=$($metrics.address_bits) compile_ms=$($metrics.compile_ms) worker_ms=$($metrics.worker_ms)"
     }
     "WANI integration: two runs returned $ExpectedExitCode."

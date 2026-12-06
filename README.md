@@ -38,7 +38,7 @@ cargo run --locked -- emit-pe build/model/x86.ir build/fixtures/image64.exe buil
 zig build --build-file build/example/build.zig
 ```
 
-Use the `wani-native64` output profile and the WANI wasm64 SDK for native Windows
-execution. PE32 retains 32-bit guest pointers with that output profile. Standard
+`emit-pe` defaults to `wani-native64`. Use the WANI wasm64 SDK when the image
+needs SDK APIs. PE32 retains 32-bit guest pointers with that output profile. Standard
 memory64 and WANI native64 have different memory contracts; matching address
 width alone does not establish equivalent behavior.
