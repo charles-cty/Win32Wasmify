@@ -41,5 +41,16 @@ separate validity argument.
 
 The first compiler backend remains Zig and LLVM. Compilation latency is managed
 with persistent model loading, bounded translation requests and a code cache.
+The standard host owns one JSON compiler service in a worker thread. The WANI
+broker owns one binary compiler service per session. Binary frames use a
+little-endian u32 length, followed by JSON request bytes or Wasm response bytes.
+Requests have a 32768-byte limit, include trace mode and contain up to 128
+available executable bytes. A module can provide up to 16 entries. The compiler
+uses nearby decode suggestions to select candidates, then independently stages
+and guards each entry with Sail. It shares equal residual helpers across entries.
+The loader obtains addresses from `w32w_code_count()` and
+`w32w_code_address(index)` and registers each guarded variant. Discovery across
+an unavailable trailing instruction must preserve architectural fault metadata.
+
 WANI owns runtime module registration; Win32Wasmify owns PE semantics and model
 specialization. Windows runtime validation uses Windows-local workspaces.

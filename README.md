@@ -10,10 +10,10 @@ request compilation from a shared host service. The host loads the new Wasm code
 into the application memory and function table. CFG recovery improves structure
 without restricting valid execution.
 
-The backend now emits compiled typed functions and guarded continuations. The earlier
-prototype is checkpointed at `eb7b085`. Its Sail IR interpreter, model archive
-and runtime stage restoration have been removed from the production path.
-Application modules also exclude the general x86 decoder and executor.
+The backend emits specialized typed functions with entry guards. Static regions
+call those entries directly. Runtime misses use a persistent host compiler, which
+can register up to 16 entries in one Wasm module. Release output removes model
+trace operations and function names. Use `emit-pe --trace` for model diagnostics.
 The current validation status is recorded in [implementation.md](docs/implementation.md).
 
 - [Design](docs/design.md)
@@ -33,10 +33,9 @@ zig build check-compiled
 cargo test --locked -p win32wasmify
 ```
 
-Generate a typed model or a PE project:
+Generate and build a PE project:
 
 ```sh
-cargo run --locked -- emit-runtime build/model/x86.ir build/compiled-model
 cargo run --locked -- emit-pe build/model/x86.ir build/fixtures/image64.exe build/example
 zig build --build-file build/example/build.zig
 ```

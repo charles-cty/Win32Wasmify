@@ -133,7 +133,7 @@ Use three representations that share canonical state and semantics:
 
 | Representation | Use |
 | --- | --- |
-| Generated model executor | Unknown instruction addresses or work that cannot be specialized |
+| Host-compiled code module | Missing or stale instruction entries; compile limits report a capability error |
 | One Zig function per block | Known blocks with incomplete surrounding structure |
 | A Zig function with a labelled switch | A region whose entries and exits can be represented correctly |
 

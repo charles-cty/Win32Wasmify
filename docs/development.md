@@ -171,10 +171,9 @@ cargo clippy --locked -p win32wasmify --all-targets --no-deps -- -D warnings
 cargo test --locked -p win32wasmify
 ```
 
-Generate typed model functions or a standalone PE project:
+Generate a standalone PE project:
 
 ```sh
-cargo run --locked -- emit-runtime build/model/x86.ir build/compiled-model
 cargo run --locked -- emit-pe build/model/x86.ir build/fixtures/image64.exe build/generated
 zig build --build-file build/generated/build.zig -Doptimize=ReleaseSafe
 ```
@@ -185,6 +184,10 @@ No model archive or runtime IR interpreter is linked. Build with `-Dregions=true
 for labelled switches or `-Dregions=false` for block tail transfers.
 `emit-pe` defaults to `wani-native64`. Select `standard32` explicitly for
 standard Wasm execution checks.
+`--trace` retains model diagnostic events during translation. It is disabled by
+default and applies to both application entries and runtime code modules.
+Release linking strips function names. Use `-Dstrip=false` to retain application
+debug information and names.
 `-Dstack-bytes` sets the generated Wasm stack reservation. The default is
 16 MiB. This stack is separate from the architectural x86 stack.
 `zig build check-loader` checks static DLL lifecycle, embedded dynamic DLLs,
@@ -219,8 +222,18 @@ from standard Wasm execution.
 
 `serve MODEL.ir CACHE_DIRECTORY PROFILE` reads one JSON request per line and
 writes one JSON response per line. Model loading persists for that process.
-`compile-module MODEL.ir CACHE_DIRECTORY PROFILE` reads one bounded JSON request
-and writes the compiled Wasm bytes. WANI invokes the latter in its broker.
+`serve-binary MODEL.ir CACHE_DIRECTORY PROFILE` reads repeated frames, each with a
+little-endian u32 JSON byte length followed by the request. Each response has a
+little-endian u32 Wasm byte length followed by the module. Request lengths must
+be 1 through 32768. Clean EOF ends the service. Diagnostics use stderr; a compile
+failure ends the binary service with a nonzero status. WANI retains one binary
+service per session. The Node integration host retains one JSON service in a
+worker thread. Both retain the parsed model across requests.
+
+Requests include the trace mode and up to 128 available executable bytes.
+The compiler independently specializes up to 16 suggested entries and shares
+equal residual helpers in one code module. Discovery is bounded and optional;
+each entry has its own code and decode-context guards.
 
 Configure Windows WANI with `--translator`, `--translation-model` and
 `--translation-cache`. Use Windows-local absolute paths and a native Windows
