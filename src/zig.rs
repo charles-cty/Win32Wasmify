@@ -11,6 +11,7 @@ pub enum Type {
     Tuple(Vec<Type>),
     Named(Vec<String>),
     Pointer(Box<Type>),
+    ErrorUnion(Box<Type>, Box<Type>),
     Bool,
     Unsigned(u32),
     Signed(u32),
@@ -56,6 +57,7 @@ pub enum Expression {
     BoolNot(Box<Expression>),
     BitNot(Box<Expression>),
     Select(Box<Expression>, Box<Expression>, Box<Expression>),
+    Try(Box<Expression>),
 }
 
 impl Expression {
@@ -75,6 +77,15 @@ pub enum Statement {
     Constant {
         name: String,
         ty: Type,
+        value: Expression,
+    },
+    Variable {
+        name: String,
+        ty: Type,
+        value: Expression,
+    },
+    Assign {
+        name: String,
         value: Expression,
     },
     Discard(Expression),
@@ -173,11 +184,20 @@ fn statements(f: &mut fmt::Formatter<'_>, body: &[Statement], level: usize) -> f
             f.write_str("    ")?;
         }
         match statement {
-            Statement::Constant { name, ty, value } => {
-                f.write_str("const ")?;
+            Statement::Constant { name, ty, value } | Statement::Variable { name, ty, value } => {
+                f.write_str(if matches!(statement, Statement::Variable { .. }) {
+                    "var "
+                } else {
+                    "const "
+                })?;
                 identifier(f, name)?;
                 f.write_str(": ")?;
                 type_(f, ty)?;
+                f.write_str(" = ")?;
+                expression(f, value)?;
+            }
+            Statement::Assign { name, value } => {
+                identifier(f, name)?;
                 f.write_str(" = ")?;
                 expression(f, value)?;
             }
@@ -291,6 +311,11 @@ fn type_(f: &mut fmt::Formatter<'_>, ty: &Type) -> fmt::Result {
             f.write_char('*')?;
             type_(f, child)
         }
+        Type::ErrorUnion(errors, payload) => {
+            type_(f, errors)?;
+            f.write_char('!')?;
+            type_(f, payload)
+        }
         Type::Bool => f.write_str("bool"),
         Type::Unsigned(width) => write!(f, "u{width}"),
         Type::Signed(width) => write!(f, "i{width}"),
@@ -299,6 +324,10 @@ fn type_(f: &mut fmt::Formatter<'_>, ty: &Type) -> fmt::Result {
 
 fn expression(f: &mut fmt::Formatter<'_>, value: &Expression) -> fmt::Result {
     match value {
+        Expression::Try(value) => {
+            f.write_str("try ")?;
+            expression(f, value)
+        }
         Expression::Block {
             label,
             body,

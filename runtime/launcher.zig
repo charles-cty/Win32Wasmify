@@ -10,6 +10,7 @@ pub var last_staged: u64 = 0;
 pub var last_fallback: u64 = 0;
 pub var last_compiled: u64 = 0;
 pub var last_lowered: u64 = 0;
+pub var last_effects: u64 = 0;
 pub var last_promoted: u64 = 0;
 pub var last_imports: u64 = 0;
 const Protection = struct { start: u32, length: u32, read: bool, write: bool, execute: bool };
@@ -35,6 +36,7 @@ pub fn run(model: []const u8, stages: []const u8, image: []const u8, bytes: []co
     last_fallback = 0;
     last_compiled = 0;
     last_lowered = 0;
+    last_effects = 0;
     last_promoted = 0;
     last_imports = 0;
     return execute(model, stages, image, bytes, thunks) catch |err| {
@@ -57,6 +59,7 @@ fn execute(model: []const u8, stages: []const u8, image: []const u8, bytes: []co
         last_fallback = cpu.fallback_instructions;
         last_compiled = cpu.machine.compiled_calls;
         last_lowered = cpu.machine.lowered_instructions;
+        last_effects = cpu.machine.effect_instructions;
         last_promoted = cpu.machine.promoted_instructions;
         last_imports = bridge.calls;
     }
@@ -89,6 +92,7 @@ fn execute(model: []const u8, stages: []const u8, image: []const u8, bytes: []co
     try cpu.configure("rsp", pointer);
     cpu.machine.compiled_calls = 0;
     cpu.machine.lowered_instructions = 0;
+    cpu.machine.effect_instructions = 0;
     cpu.machine.promoted_instructions = 0;
     var context: @import("flow.zig").Context = .{ .cpu = &cpu, .stop = config.stop, .remaining = 10_000_000 };
     if (@import("execution_options").regions) {

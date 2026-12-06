@@ -102,7 +102,7 @@ and resource limits separately.
 | Semantic validation | Type verification, complete external preconditions, execution profile, broader independent comparisons |
 | PE runtime | Loader validation beyond the current fixtures, delayed imports, startup, TLS setup, and DLL lifecycle |
 | Zig backend | Direct lowering of remaining state and memory effects, generic-runtime coverage and optimization |
-| Partial evaluation | Dynamic memory and residual external operations, specialization code-size policy |
+| Partial evaluation | Unbounded effectful loops, residual external operations, specialization code-size policy |
 | Control-flow optimization | Larger block formation, local register allocation within regions, richer annotation validation, fault and callback state materialization |
 | WANI integration | Joint module ABI, stack and initialization contract, machine ABI adapters, callbacks and re-entry |
 | Width profiles | Native alias lifecycle, PE32 API pointer and layout conversion, broader memory-contract validation |
@@ -309,8 +309,62 @@ effects.
 
 This removes per-instruction register boxing for the accepted finite shapes.
 The bank still resides in memory across runtime dispatch calls. Local SSA values
-across a whole generated region, direct memory-effect lowering and allocation-free
+across a whole generated region, larger effectful loops and allocation-free
 archive guards remain optimization work.
+
+## Ordered instruction effects
+
+Complete instruction lowering also supports finite sequences of model memory
+reads, memory writes, write announcements, register writes and diagnostics. Each
+operation carries its model path condition. The emitter keeps their order and
+places pure scalar expressions before the first effect that needs them. Each
+memory read has a distinct expression identity, including overwritten reads and
+reads of an address used earlier in the instruction.
+
+Dynamic branches explore each alternative from the common register state. Both
+effect streams remain in the generated function with separate predicates.
+Inactive reads receive a defined local value for later SSA selections and perform
+no access. Register writes commit where the model performs them. A memory fault
+therefore retains earlier register writes, messages, announcements and completed
+byte writes. The canonical value store persists committed state when the typed
+function returns an error. It never restarts an instruction after a committed
+effect.
+
+The backend can exclude an unsupported model path with an input precondition.
+It first proves that the predicate contains no dynamic memory read. Comptime
+adapters check every such precondition before prefix events or instruction
+effects. A mismatch resumes the original saved continuation. Unsupported paths
+that depend on a memory result keep generic execution. This currently includes
+many 64-bit return-address fault checks. A fetch reached after a dynamic memory
+write also keeps generic execution, so a prior byte guard cannot authorize a
+stale later fetch.
+
+The pinned Sail model reports noncanonical data and stack addresses as model
+errors. Input-guard fallback preserves that capability result and its complete
+state. Exact architectural exception generation for those cases remains model
+acceptance work, followed by guest exception delivery in the runtime.
+
+Memory accesses retain the model's fixed byte width and order. The shared memory
+interface supplies allocation-free reads into caller storage. The standard
+profile checks software mappings. The native64 profile uses the same logical
+permission checks and volatile byte accesses through integer guest addresses.
+The compiler generates no x86-specific address or register update rules.
+
+Diagnostics can contain finite concatenations of static text, decimal integers
+and fixed-width bitvectors. Generated code uses the generic runtime's formatting
+rules and emits a message at its original effect position. Diagnostic allocation
+and canonical register boxing remain runtime costs on this path.
+
+`instructions.json` reports the number of ordered operations for each accepted
+entry. `translation_effects` counts successfully completed instructions on this
+path. The current API fixtures have 68 such entries for PE32 and 26 for PE32+.
+Together with register-only lowering, they have 147 and 126 accepted entries.
+
+Native integration checks compare model memory effects, branches, aliases,
+diagnostics, input-guard fallback, byte-progress faults and allocation failures
+with generic execution. The real x86 differential suite includes complete call,
+load and store lowering. Both Wasm widths compile and validate, and standard
+wasm32 repeats the complete-state checks.
 
 ## Automatic typed model calls
 

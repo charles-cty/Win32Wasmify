@@ -5,7 +5,7 @@ const Value = v.Value;
 const Error = v.Error;
 const Node = v.Node;
 
-fn bitsString(allocator: std.mem.Allocator, bits: v.Bits) Error![]const u8 {
+pub fn bitsString(allocator: std.mem.Allocator, bits: v.Bits) Error![]const u8 {
     const hexadecimal = bits.width % 4 == 0;
     const digits = if (hexadecimal) bits.width / 4 else bits.width;
     const number = try bits.data.toStringAlloc(allocator, if (hexadecimal) 16 else 2, .upper);

@@ -316,7 +316,7 @@ fn staged_instruction_prefixes_resume_exact_state_and_validate_guards() {
         ("mov8", &[0xb0, 0x5a], 0x1122334455667788, true),
         ("mov64", &[0xb8, 0x5a, 0xa5, 0x3c, 0xc3], u64::MAX, true),
         ("branch", &[0x75, 3], 0x1234, true),
-        ("call", &[0xe8, 0, 0, 0, 0], 0x1234, false),
+        ("call", &[0xe8, 0, 0, 0, 0], 0x1234, true),
         ("add8", &[0x80, 0xc0, 1], 0x112233445566777f, true),
         ("adc64", &[0x48, 0x83, 0xd0, 1], u64::MAX, true),
         ("sub32", &[0x83, 0xe8, 1], 0xffffffff80000000, true),
@@ -327,8 +327,8 @@ fn staged_instruction_prefixes_resume_exact_state_and_validate_guards() {
             0x1122334455667788,
             true,
         ),
-        ("load64", &[0x48, 0x8b, 0x00], 0x200f8, false),
-        ("store64", &[0x48, 0x89, 0x00], 0x200f8, false),
+        ("load64", &[0x48, 0x8b, 0x00], 0x200f8, true),
+        ("store64", &[0x48, 0x89, 0x00], 0x200f8, true),
     ];
     let mut entries = BTreeMap::new();
     let mut expected = BTreeMap::new();

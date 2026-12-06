@@ -132,11 +132,15 @@ pub const Memory = struct {
 
     pub fn read(self: *Memory, allocator: Allocator, address: u64, length: usize, execute: bool) Error![]const u8 {
         const bytes = try allocator.alloc(u8, length);
+        try self.readInto(address, bytes, execute);
+        return bytes;
+    }
+
+    pub fn readInto(self: *Memory, address: u64, bytes: []u8, execute: bool) Error!void {
         for (bytes, 0..) |*byte, completed| {
             const entry = try self.access(address, if (execute) .execute else .read, completed);
             byte.* = self.backings.items[entry.backing].bytes[entry.offset + @as(usize, @intCast(address + completed - entry.start))];
         }
-        return bytes;
     }
 
     pub fn checkRange(self: *Memory, address: u64, length: usize, kind: Access) Error!void {

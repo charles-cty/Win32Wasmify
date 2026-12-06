@@ -208,11 +208,17 @@ zig build --build-file build/generated/build.zig -Dregions=false
 ```
 
 The `translation_staged`, `translation_fallback`, `translation_compiled`,
-`translation_lowered` and `translation_promoted` exports report runtime path
+`translation_lowered`, `translation_effects` and `translation_promoted` exports report runtime path
 counts. Configuration calls are excluded from the compiled and instruction
 counts. Promoted instructions keep finite register values in typed storage
 across guest instructions; generic execution and host writes synchronize that
 storage with canonical model values.
+
+Ordered effect functions execute model loads, stores, register writes and
+diagnostics in sequence. Their entry preconditions run before any effect.
+`instructions.json` records their operation counts. A rejected specialization
+retains its generic continuation, including when its failure condition depends
+on a dynamic memory result.
 
 Hints use image-relative RVAs in decimal JSON integers. For example:
 

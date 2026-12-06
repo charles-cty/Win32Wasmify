@@ -54,6 +54,7 @@ pub const Machine = struct {
     compiled_calls: u64 = 0,
     lowered_enabled: bool = true,
     lowered_instructions: u64 = 0,
+    effect_instructions: u64 = 0,
     promotion_enabled: bool = true,
     promoted_instructions: u64 = 0,
     promotion: semantics.instruction_set.Promotion = .{},
@@ -214,7 +215,28 @@ pub const Machine = struct {
             self.promotion.invalidate();
             const arguments = try self.work.allocator().alloc(Value, compiled.inputs.len);
             for (compiled.inputs, arguments) |symbol, *argument| argument.* = try self.rawGlobal(symbol);
-            const result = try compiled.call(self.work.allocator(), &self.program, arguments) orelse return false;
+            if (compiled.effect) |effect| {
+                const executed = effect(self.work.allocator(), &self.program, arguments, .{
+                    .allocator = self.work.allocator(),
+                    .context = &context,
+                    .memory = &self.memory,
+                    .begin = PromotionState.begin,
+                    .write = PromotionState.write,
+                    .message = PromotionState.log,
+                    .announcement = PromotionState.announce,
+                }) catch |failure| {
+                    _ = try self.finish(.unit);
+                    return failure;
+                };
+                if (!executed) return false;
+                self.instructions_executed = std.math.add(u64, self.instructions_executed, compiled.steps) catch return error.Limit;
+                self.lowered_instructions = std.math.add(u64, self.lowered_instructions, 1) catch return error.Limit;
+                self.effect_instructions = std.math.add(u64, self.effect_instructions, 1) catch return error.Limit;
+                _ = try self.finish(.unit);
+                return true;
+            }
+            const call_ = compiled.call orelse return error.InvalidModel;
+            const result = try call_(self.work.allocator(), &self.program, arguments) orelse return false;
             self.last_message = "";
             self.frames.clearRetainingCapacity();
             const events = try items(try object(entry, "events"));
@@ -735,6 +757,21 @@ pub const Machine = struct {
 const PromotionState = struct {
     machine: *Machine,
     entry: Node,
+
+    fn write(context: *anyopaque, symbol: u32, value: Value) Error!void {
+        const self: *PromotionState = @ptrCast(@alignCast(context));
+        for (self.machine.globals.items) |*entry| if (entry.symbol == symbol) {
+            entry.value = value;
+            entry.dirty = true;
+            return;
+        };
+        return error.InvalidModel;
+    }
+
+    fn announce(context: *anyopaque, address: u64, length: usize) Error!void {
+        const self: *PromotionState = @ptrCast(@alignCast(context));
+        try self.machine.events.append(self.machine.allocator, .{ .announce_write = .{ .address = address, .length = length } });
+    }
 
     fn read(context: *anyopaque, symbol: u32) Error!Value {
         const self: *PromotionState = @ptrCast(@alignCast(context));

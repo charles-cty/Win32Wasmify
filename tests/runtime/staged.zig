@@ -242,3 +242,35 @@ test "a required guarded immediate faults through normal execution" {
     try std.testing.expectEqual(@as(u64, 0), cpu.machine.lowered_instructions);
     try std.testing.expectEqual(std.math.maxInt(u64), try (try cpu.machine.register("rax")).bits.data.toInt(u64));
 }
+
+test "noncanonical memory inputs fail through the original model before typed effects" {
+    for ([_][]const u8{ "load64_clear", "store64_clear", "call_clear" }) |name| {
+        const case = try v.object(try vm.model_data.root(fixture.data), name);
+        var cpu = try setup(std.testing.allocator, case, true);
+        defer cpu.deinit();
+        var generic = try setup(std.testing.allocator, case, true);
+        defer generic.deinit();
+        generic.machine.compiled_enabled = false;
+        const register = if (std.mem.eql(u8, name, "call_clear")) "rsp" else "rax";
+        for ([_]*X86{ &cpu, &generic }) |current| try current.configure(register, 0x0000800000000010);
+        try std.testing.expectError(error.Capability, generic.step());
+        try std.testing.expectError(error.Capability, cpu.step());
+        try std.testing.expectEqual(@as(u64, 0), cpu.machine.lowered_instructions);
+        try std.testing.expectEqual(@as(u64, 0), cpu.machine.effect_instructions);
+        var globals = (try v.object(cpu.machine.program.archive, "global_types")).object.iterator();
+        while (globals.next()) |global| {
+            const symbol = try std.fmt.parseInt(u32, global.key_ptr.*, 10);
+            try std.testing.expect(v.equal(try generic.machine.global(symbol), try cpu.machine.global(symbol)));
+        }
+        try std.testing.expectEqualStrings(generic.machine.last_message, cpu.machine.last_message);
+        try std.testing.expect(std.mem.startsWith(u8, cpu.machine.last_message, "Model error: "));
+        try std.testing.expectEqual(generic.machine.events.items.len, cpu.machine.events.items.len);
+        for (generic.machine.events.items, cpu.machine.events.items) |a, b| {
+            try std.testing.expectEqual(std.meta.activeTag(a), std.meta.activeTag(b));
+            switch (a) {
+                .log => |message| try std.testing.expectEqualStrings(message, b.log),
+                .announce_write => |write| try std.testing.expectEqual(write, b.announce_write),
+            }
+        }
+    }
+}

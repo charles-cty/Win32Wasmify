@@ -510,6 +510,7 @@ pub fn emit_pe_with_hints(
         ("translation_fallback", "last_fallback"),
         ("translation_compiled", "last_compiled"),
         ("translation_lowered", "last_lowered"),
+        ("translation_effects", "last_effects"),
         ("translation_promoted", "last_promoted"),
         ("translation_imports", "last_imports"),
     ] {

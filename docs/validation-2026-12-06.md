@@ -492,3 +492,91 @@ Its worker times were 127840.8794 and 127568.0584 ms. The PE32 module uses tail
 entries; PE32+ uses labelled-switch regions. Both execute through WANI's native64
 profile with a 256 MiB quota. No dependency, opam switch or WANI ABI change was
 needed for typed register persistence.
+
+## Ordered model memory effects
+
+The specializer now records register writes, memory reads, memory writes,
+write announcements and diagnostics in model order. Dynamic branches retain
+both effect streams with path predicates. Every memory read has a separate
+identity. Register writes commit before the next operation that can fail, and
+the runtime persists them when an effect returns an error.
+
+Input-only preconditions can exclude an unsupported model path. The compiler
+checks that each predicate has no dynamic memory-read dependency. All adapters
+test the resulting guard before any prefix message or instruction effect.
+Conditions that require a memory result retain the original continuation.
+Fetches after a dynamic memory write also retain generic execution.
+
+The independent effect fixture checks loads and stores at asymmetric values,
+aliases, overwritten loads, inactive branches with invalid addresses, branches
+on loaded values, exact diagnostics, precondition fallback, zero-length accesses
+at `u64::MAX`, and each injected backing-allocation failure. Fault tests place a
+protection boundary after zero, one, three and four bytes of a four-byte access.
+They compare complete model state, ordered messages and write announcements,
+fault address and progress, and observable memory with generic execution.
+Separate checks derive the stored bytes and register status without the emitter.
+
+The real x86 differential suite now accepts complete call, load and store
+lowering. All sixty complete-state cases pass against the Rust evaluator and
+generic Zig execution. Continuous instruction chains also pass. Native tests,
+standard wasm32 execution and wasm32/wasm64 validation cover this path.
+
+The API fixture has 147 accepted entries for PE32, including 68 with ordered
+effects. PE32+ has 126 accepted entries, including 26 with ordered effects.
+The pure-function table remains at 282 accepted model functions. The
+`translation_effects` export records completed ordered-effect instructions after
+configuration. Generated PE execution asserts that this counter is nonzero.
+
+Both API modules compile and validate. Their sizes are 12,486,819 bytes for PE32
+and 12,290,791 bytes for PE32+. Wasm inspection of load adapter
+`instruction_14000107e` finds byte-load instructions and a call to
+`memory.Memory.readInto`, with no call to model-frame execution in that adapter.
+Register boxing, diagnostic allocation and interpreter coverage remain in the
+whole module.
+
+Intermediate issues resolved during implementation:
+
+- A Zig parameter named `bits` collided with the shape-constructor declaration.
+  The parameter now has a distinct name. A test helper used Zig's reserved
+  `resume` keyword; it now uses `executeStage`.
+- The first memory attempt reached dynamic `BitsString` operations in the model's
+  diagnostics. Finite formatting now uses the generic runtime's exact rules.
+- Model address-fault branches contain `arbitrary`. Input preconditions now keep
+  unsupported paths in the original model before any effect begins. A predicate
+  based on an executed memory read still rejects specialization.
+- The model's byte-address loop uses `add_bits_int`. It now lowers through exact
+  mathematical addition and explicit bitvector reduction.
+- Existing differential expectations marked call, load and store as residual.
+  They now require complete lowering and still compare complete state.
+- The empty-bitvector token has different lexer and grammar spellings in Isla.
+  The zero-length fixture uses the model's `zeros` primitive. Its first helper
+  name also violated Sail z-encoding; the replacement name decodes correctly.
+- Optional source probes used an incorrect native-memory filename. Later checks
+  use `runtime/native_memory.zig`. One test patch was reapplied with exact context.
+- A boundary test first expected an architectural fault for noncanonical data
+  and stack addresses. Source inspection of `ea_to_la` and `add_to_sptr` showed
+  that the pinned Sail model calls `x86_model_error` for these inputs. The final
+  check requires the same capability result, complete state and diagnostic
+  message after input-guard fallback. Precise CPU fault generation for these
+  cases remains a model gap.
+
+PE32+ passed twice on Windows WANI v5 with exact output and return-code checks.
+Worker times were 67669.2466 and 72273.6977 ms, compared with 90508.6277 and
+86029.4474 ms for the preceding typed-register module. All runs disabled the
+AOT cache and used a 256 MiB quota. This small sample establishes fixture
+execution and a workload-specific change; broader performance acceptance remains
+open.
+
+PE32 also passed twice with exact output and return-code checks. Its worker
+times were 64472.6541 and 64429.0002 ms; the preceding typed-register pair was
+127840.8794 and 127568.0584 ms. These runs use tail entries. PE32+ uses
+labelled-switch regions. Both use WANI's native64 profile; guest widths stay
+independent of that memory contract.
+
+All 43 host integration tests and rustdoc passed with the final runtime. The
+noncanonical-input check also passed in its separate final rerun. It compares
+the complete capability failure state and message for load, store and call.
+Clippy, Rust formatting, Zig formatting and Git whitespace checks passed. The
+two upstream Isla warnings remain unchanged. Failed temporary fixtures were
+removed before commit. No dependency or WANI ABI change was needed for this
+effect-lowering path.

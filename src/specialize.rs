@@ -105,6 +105,7 @@ enum Term {
     ToBits(NodeId, u32),
     Slice(NodeId, u32, u32),
     Select(NodeId, NodeId, NodeId),
+    MemoryRead(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -116,9 +117,12 @@ struct Node {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Abstract {
+    // An input precondition sends this path back to the original model.
+    Excluded,
     Scalar(NodeId),
     Unit,
     String(String),
+    Formatted(Vec<FormatPart>),
     Struct(Symbol, Vec<(Symbol, Abstract)>),
     Enum(Symbol, Symbol),
     Union(Symbol, Symbol, Box<Abstract>),
@@ -126,6 +130,13 @@ enum Abstract {
     List(Vec<Abstract>),
     Reference(Symbol),
     Uninitialized(TypeKey),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum FormatPart {
+    Text(String),
+    Integer(NodeId),
+    Bits(NodeId, u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -148,6 +159,7 @@ pub struct Manifest {
     pub outputs: Vec<Port>,
     pub residual_nodes: usize,
     pub model_steps: u64,
+    pub ordered_effects: usize,
 }
 
 pub struct Generated {
@@ -266,6 +278,7 @@ pub fn function_with_arguments(
             outputs: ports,
             residual_nodes: compiler.nodes.len(),
             model_steps: compiler.steps,
+            ordered_effects: 0,
         },
     })
 }
@@ -300,6 +313,7 @@ pub(crate) struct Internal {
 
 pub(crate) struct StateGenerated {
     pub function: zig::Function,
+    pub guard: Option<zig::Function>,
     pub entry: Z,
     pub guards: BTreeMap<Symbol, crate::residual::Literal>,
     pub fetches: Vec<crate::stage::Fetch>,
@@ -329,6 +343,9 @@ pub(crate) fn instruction<'a>(
         code: entry.code.clone(),
         fetches: vec![],
         events: vec![],
+        effects: vec![],
+        effectful: false,
+        preconditions: vec![],
     });
     let result = (|| {
         for (symbol, literal) in &entry.inputs {
@@ -385,6 +402,9 @@ pub(crate) fn instruction<'a>(
         if returned.is_some() {
             return Err(unsupported("suspended return has no parent"));
         }
+        if compiler.excluded {
+            return Err(unsupported("instruction has no supported specialized path"));
+        }
         let exception = compiler.read_global(crate::model::HAVE_EXCEPTION)?;
         let id = compiler.scalar(&exception)?;
         if compiler.known(id).is_none_or(|value| !value.is_zero()) {
@@ -415,13 +435,48 @@ pub(crate) fn instruction<'a>(
             outputs.push((vec![format!("diagnostic_{index}")], event.condition));
         }
         let name = format!("instruction_{:x}", entry.address);
-        let function = compiler.aggregate_function(name.clone(), &outputs);
+        let guarded = !state.preconditions.is_empty();
+        let mut valid = compiler.constant(ScalarKind::Bool, 1.into())?;
+        let preconditions = compiler.state.as_ref().unwrap().preconditions.clone();
+        for condition in preconditions {
+            valid = compiler.binary(
+                Binary::BoolAnd,
+                &valid,
+                &Abstract::Scalar(condition),
+                ScalarKind::Bool,
+            )?;
+        }
+        let state = compiler.state.as_ref().unwrap();
+        let guard_name = format!("guard_{:x}", entry.address);
+        let guard = if guarded {
+            Some(
+                compiler
+                    .aggregate_function(guard_name.clone(), &[(vec![], compiler.scalar(&valid)?)]),
+            )
+        } else {
+            None
+        };
+        let function = if state.effectful {
+            compiler.effect_function(name.clone())?
+        } else {
+            compiler.aggregate_function(name.clone(), &outputs)
+        };
         let metadata = Z::Struct(vec![
             ("address".into(), Z::Integer(entry.address.into())),
             ("key".into(), Z::String(entry.address.to_string())),
             ("parameters".into(), Z::Tuple(inputs)),
             ("results".into(), Z::Tuple(shapes)),
             ("function".into(), Z::Identifier(name)),
+            ("effectful".into(), Z::Bool(state.effectful)),
+            ("guarded".into(), Z::Bool(guarded)),
+            (
+                "guard".into(),
+                if guarded {
+                    Z::Identifier(guard_name)
+                } else {
+                    Z::Tuple(vec![])
+                },
+            ),
             ("steps".into(), Z::Integer(compiler.cost.into())),
             (
                 "frames".into(),
@@ -441,6 +496,7 @@ pub(crate) fn instruction<'a>(
         ]);
         Ok(StateGenerated {
             function,
+            guard,
             entry: metadata,
             guards: state.guards.clone(),
             fetches: state.fetches.clone(),
@@ -465,6 +521,11 @@ pub(crate) fn instruction<'a>(
                     .collect(),
                 residual_nodes: compiler.nodes.len(),
                 model_steps: compiler.steps,
+                ordered_effects: if state.effectful {
+                    state.effects.len()
+                } else {
+                    0
+                },
             },
         })
     })();
@@ -541,6 +602,7 @@ pub(crate) fn internal<'a>(
                     .collect(),
                 residual_nodes: compiler.nodes.len(),
                 model_steps: compiler.steps,
+                ordered_effects: 0,
             },
         })
     })();
@@ -604,6 +666,8 @@ struct Compiler<'a, 'r> {
     steps: u64,
     cost: u64,
     depth: usize,
+    condition: Option<NodeId>,
+    excluded: bool,
 }
 
 struct RegisterState {
@@ -617,6 +681,34 @@ struct RegisterState {
     code: BTreeMap<u64, u8>,
     fetches: Vec<crate::stage::Fetch>,
     events: Vec<Diagnostic>,
+    effects: Vec<Effect>,
+    effectful: bool,
+    preconditions: Vec<NodeId>,
+}
+
+struct Effect {
+    condition: Option<NodeId>,
+    kind: EffectKind,
+}
+
+enum EffectKind {
+    Register(Symbol, Abstract),
+    Log(String),
+    Formatted(Vec<FormatPart>),
+    Read {
+        address: NodeId,
+        width: u32,
+        result: NodeId,
+    },
+    Write {
+        address: NodeId,
+        width: u32,
+        value: NodeId,
+    },
+    Announce {
+        address: NodeId,
+        length: u32,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -634,6 +726,262 @@ struct Frame {
 }
 
 impl<'a, 'r> Compiler<'a, 'r> {
+    fn effect(&mut self, kind: EffectKind) {
+        if let Some(state) = &mut self.state {
+            state.effects.push(Effect {
+                condition: self.condition,
+                kind,
+            });
+        }
+    }
+
+    fn memory_address(&self, value: &Abstract) -> Result<NodeId> {
+        let id = self.scalar(value)?;
+        let bounds = &self.nodes[id].bounds;
+        if bounds.low < BigInt::zero() || bounds.high > BigInt::from(u64::MAX) {
+            return Err(unsupported("memory address does not fit u64"));
+        }
+        Ok(id)
+    }
+
+    fn format_parts(&self, value: &Abstract) -> Result<Vec<FormatPart>> {
+        match value {
+            Abstract::String(text) => Ok(vec![FormatPart::Text(text.clone())]),
+            Abstract::Formatted(parts) => Ok(parts.clone()),
+            _ => Err(unsupported("diagnostic text requires a finite format")),
+        }
+    }
+
+    fn memory_effect(&mut self, kind: EffectKind) {
+        self.state.as_mut().unwrap().effectful = true;
+        self.effect(kind);
+    }
+
+    fn path_condition(
+        &mut self,
+        parent: Option<NodeId>,
+        branch: NodeId,
+        taken: bool,
+    ) -> Result<NodeId> {
+        let value = Abstract::Scalar(branch);
+        let value = if taken {
+            value
+        } else {
+            self.primitive(Primitive::Not, &[value], None)?
+        };
+        if let Some(parent) = parent {
+            let combined = self.binary(
+                Binary::BoolAnd,
+                &Abstract::Scalar(parent),
+                &value,
+                ScalarKind::Bool,
+            )?;
+            self.scalar(&combined)
+        } else {
+            self.scalar(&value)
+        }
+    }
+
+    fn effect_roots(&self, effect: &Effect) -> Result<Vec<NodeId>> {
+        let mut result: Vec<_> = effect.condition.into_iter().collect();
+        match &effect.kind {
+            EffectKind::Register(_, value) => {
+                let mut leaves = Vec::new();
+                self.flatten_state(value, vec![], &mut leaves)?;
+                result.extend(leaves.into_iter().map(|(_, id)| id));
+            }
+            EffectKind::Read { address, .. } | EffectKind::Announce { address, .. } => {
+                result.push(*address)
+            }
+            EffectKind::Write { address, value, .. } => result.extend([*address, *value]),
+            EffectKind::Log(_) => {}
+            EffectKind::Formatted(parts) => {
+                result.extend(parts.iter().filter_map(|part| match part {
+                    FormatPart::Text(_) => None,
+                    FormatPart::Integer(id) | FormatPart::Bits(id, _) => Some(*id),
+                }))
+            }
+        }
+        Ok(result)
+    }
+
+    fn effect_function(&self, name: String) -> Result<zig::Function> {
+        use zig::Statement as S;
+        let effects = &self.state.as_ref().unwrap().effects;
+        let mut needed = BTreeSet::new();
+        for effect in effects {
+            for root in self.effect_roots(effect)? {
+                self.dependencies(root, &mut needed);
+            }
+        }
+        let mut body = Vec::new();
+        for (input, id) in &self.inputs {
+            if !needed.contains(id) {
+                body.push(S::Discard(Z::Identifier(input.name.clone())));
+            }
+        }
+        let mut emitted = BTreeSet::new();
+        for effect in effects {
+            let mut dependencies = BTreeSet::new();
+            for root in self.effect_roots(effect)? {
+                self.dependencies(root, &mut dependencies);
+            }
+            for id in dependencies {
+                if !emitted.insert(id) {
+                    continue;
+                }
+                match self.nodes[id].term {
+                    Term::Input(_) | Term::Constant(_) => continue,
+                    Term::MemoryRead(_) => {
+                        return Err(unsupported("effect dependency precedes its memory read"));
+                    }
+                    _ => {}
+                }
+                body.push(S::Constant {
+                    name: format!("n{id}"),
+                    ty: self.representation(id),
+                    value: self.zig_expression(id),
+                });
+            }
+            let invoke = |method: &str, arguments| {
+                Z::Try(Box::new(Z::Call(
+                    Box::new(Z::Member(
+                        Box::new(Z::Identifier("context".into())),
+                        method.into(),
+                    )),
+                    arguments,
+                )))
+            };
+            let statement = match &effect.kind {
+                EffectKind::Register(symbol, value) => {
+                    let mut leaves = Vec::new();
+                    self.flatten_state(value, vec![], &mut leaves)?;
+                    S::Evaluate(invoke(
+                        "commit",
+                        vec![
+                            Z::Integer(symbol.0.into()),
+                            self.state_shape(value)?,
+                            Z::Tuple(
+                                leaves
+                                    .iter()
+                                    .map(|(_, id)| self.zig_reference(*id))
+                                    .collect(),
+                            ),
+                        ],
+                    ))
+                }
+                EffectKind::Log(message) => {
+                    S::Evaluate(invoke("log", vec![Z::String(message.clone())]))
+                }
+                EffectKind::Formatted(parts) => {
+                    let mut shapes = Vec::new();
+                    let mut inputs = Vec::new();
+                    for part in parts {
+                        shapes.push(match part {
+                            FormatPart::Text(text) => abi("string", vec![Z::String(text.clone())]),
+                            FormatPart::Integer(id) => {
+                                inputs.push(self.zig_reference(*id));
+                                abi("integer", vec![])
+                            }
+                            FormatPart::Bits(id, width) => {
+                                inputs.push(self.zig_reference(*id));
+                                abi("bits", vec![Z::Integer((*width).into())])
+                            }
+                        });
+                    }
+                    S::Evaluate(invoke("format", vec![Z::Tuple(shapes), Z::Tuple(inputs)]))
+                }
+                EffectKind::Announce { address, length } => S::Evaluate(invoke(
+                    "announce",
+                    vec![
+                        self.zig_reference(*address).cast(zig::Type::Unsigned(64)),
+                        Z::Integer((*length).into()),
+                    ],
+                )),
+                EffectKind::Write {
+                    address,
+                    width,
+                    value,
+                } => S::Evaluate(invoke(
+                    "writeBits",
+                    vec![
+                        Z::Integer((*width).into()),
+                        self.zig_reference(*address).cast(zig::Type::Unsigned(64)),
+                        self.zig_reference(*value),
+                    ],
+                )),
+                EffectKind::Read {
+                    address,
+                    width,
+                    result,
+                } => {
+                    let read = invoke(
+                        "readBits",
+                        vec![
+                            Z::Integer((*width).into()),
+                            self.zig_reference(*address).cast(zig::Type::Unsigned(64)),
+                        ],
+                    );
+                    emitted.insert(*result);
+                    if !needed.contains(result) {
+                        S::Discard(read)
+                    } else if effect.condition.is_some() {
+                        // Inactive reads need a defined value for later SSA
+                        // selections. Their guards suppress the memory access.
+                        body.push(S::Variable {
+                            name: format!("n{result}"),
+                            ty: self.representation(*result),
+                            value: Z::Integer(0.into()),
+                        });
+                        S::Assign {
+                            name: format!("n{result}"),
+                            value: read,
+                        }
+                    } else {
+                        body.push(S::Constant {
+                            name: format!("n{result}"),
+                            ty: self.representation(*result),
+                            value: read,
+                        });
+                        continue;
+                    }
+                }
+            };
+            if let Some(condition) = effect.condition {
+                body.push(S::If {
+                    condition: self.zig_reference(condition),
+                    body: vec![statement],
+                });
+            } else {
+                body.push(statement);
+            }
+        }
+        body.push(S::ReturnVoid);
+        let mut parameters = vec![(
+            "context".into(),
+            zig::Type::Pointer(Box::new(zig::Type::Named(vec![
+                "abi".into(),
+                "EffectContext".into(),
+            ]))),
+        )];
+        parameters.extend(
+            self.inputs
+                .iter()
+                .map(|(port, id)| (port.name.clone(), self.representation(*id))),
+        );
+        Ok(zig::Function {
+            name,
+            exported: false,
+            c_calling_convention: false,
+            parameters,
+            result: zig::Type::ErrorUnion(
+                Box::new(zig::Type::Named(vec!["abi".into(), "Error".into()])),
+                Box::new(zig::Type::Void),
+            ),
+            body,
+        })
+    }
+
     fn aggregate_function(&self, name: String, outputs: &[(Vec<String>, NodeId)]) -> zig::Function {
         let mut needed = BTreeSet::new();
         for (_, id) in outputs {
@@ -829,6 +1177,10 @@ impl<'a, 'r> Compiler<'a, 'r> {
             .ok_or_else(|| unsupported("untyped architectural write"))?;
         let value = self.coerce(value, ty)?;
         let state = self.state.as_mut().unwrap();
+        state.effects.push(Effect {
+            condition: self.condition,
+            kind: EffectKind::Register(symbol, value.clone()),
+        });
         state.current.insert(symbol, value);
         state.writes.insert(symbol);
         Ok(())
@@ -903,6 +1255,8 @@ impl<'a, 'r> Compiler<'a, 'r> {
             steps: 0,
             cost: 0,
             depth: 0,
+            condition: None,
+            excluded: false,
         }
     }
 
@@ -1053,7 +1407,7 @@ impl<'a, 'r> Compiler<'a, 'r> {
         let result = result.map_err(|error| {
             unsupported(format!("{}: {error}", self.program.decoded_name(symbol)))
         })?;
-        if independent {
+        if independent && !self.excluded {
             self.cache.insert(
                 key,
                 Cached {
@@ -1158,6 +1512,28 @@ impl<'a, 'r> Compiler<'a, 'r> {
                 Primitive::PrintInteger | Primitive::PrintBits | Primitive::PrintLine
             )
         {
+            if args
+                .iter()
+                .any(|argument| self.concrete(argument).is_none())
+            {
+                let mut parts = self.format_parts(&args[0])?;
+                match primitive {
+                    Primitive::PrintInteger => {
+                        parts.push(FormatPart::Integer(self.scalar(&args[1])?))
+                    }
+                    Primitive::PrintBits => {
+                        let id = self.scalar(&args[1])?;
+                        let ScalarKind::Bits(width) = self.nodes[id].kind else {
+                            return Err(unsupported("print bits requires a bitvector"));
+                        };
+                        parts.push(FormatPart::Bits(id, width));
+                    }
+                    _ => {}
+                }
+                self.state.as_mut().unwrap().effectful = true;
+                self.effect(EffectKind::Formatted(parts));
+                return Ok(Abstract::Unit);
+            }
             let arguments = args
                 .iter()
                 .map(|argument| self.concrete(argument))
@@ -1170,6 +1546,10 @@ impl<'a, 'r> Compiler<'a, 'r> {
                 .map_err(|error| unsupported(error.to_string()))?;
             let enabled = self.constant(ScalarKind::Bool, 1.into())?;
             let condition = self.scalar(&enabled)?;
+            let messages = self.reference.events.clone();
+            for message in &messages {
+                self.effect(EffectKind::Log(message.clone()));
+            }
             self.state
                 .as_mut()
                 .unwrap()
@@ -1190,6 +1570,9 @@ impl<'a, 'r> Compiler<'a, 'r> {
     fn path(&mut self, function: Symbol, mut frame: Frame) -> Result<Abstract> {
         let body = &self.program.functions[&function].body;
         loop {
+            if self.excluded {
+                return Ok(Abstract::Excluded);
+            }
             self.steps += 1;
             self.cost = self
                 .cost
@@ -1228,6 +1611,9 @@ impl<'a, 'r> Compiler<'a, 'r> {
                         .map(|argument| self.expression(&frame, argument))
                         .collect::<Result<Vec<_>>>()?;
                     let value = self.call(*function, arguments)?;
+                    if self.excluded {
+                        return Ok(Abstract::Excluded);
+                    }
                     self.assign(&mut frame, destination, value)?;
                 }
                 InstructionKind::Branch(condition, target) => {
@@ -1259,18 +1645,55 @@ impl<'a, 'r> Compiler<'a, 'r> {
                             let before_events =
                                 self.state.as_ref().map(|state| state.events.clone());
                             let before_event_count = before_events.as_ref().map_or(0, Vec::len);
+                            let before_condition = self.condition;
+                            self.condition = if self.state.is_some() {
+                                Some(self.path_condition(before_condition, id, true)?)
+                            } else {
+                                None
+                            };
                             let left = self.path(function, taken)?;
+                            self.excluded = false;
                             let after_left = self
                                 .state
                                 .as_ref()
                                 .map(|state| (state.current.clone(), state.writes.clone()));
                             let left_events = self.state.as_ref().map(|state| state.events.clone());
+                            // Explore the second path from the common register
+                            // state. Effect predicates keep both streams ordered.
                             if let (Some(state), Some(before)) = (&mut self.state, &before) {
                                 state.current = before.0.clone();
                                 state.writes = before.1.clone();
                                 state.events = before_events.unwrap();
                             }
+                            self.condition = if self.state.is_some() {
+                                Some(self.path_condition(before_condition, id, false)?)
+                            } else {
+                                None
+                            };
                             let right = self.path(function, frame)?;
+                            self.excluded = false;
+                            self.condition = before_condition;
+                            if left == Abstract::Excluded || right == Abstract::Excluded {
+                                if right == Abstract::Excluded {
+                                    if let (Some(state), Some(left_state)) =
+                                        (&mut self.state, after_left)
+                                    {
+                                        state.current = left_state.0;
+                                        state.writes = left_state.1;
+                                        state.events = left_events.unwrap();
+                                    }
+                                }
+                                if left == Abstract::Excluded && right == Abstract::Excluded {
+                                    self.excluded = true;
+                                    return Ok((Abstract::Excluded, Abstract::Excluded));
+                                }
+                                let value = if left == Abstract::Excluded {
+                                    right
+                                } else {
+                                    left
+                                };
+                                return Ok((value.clone(), value));
+                            }
                             if let Some(left_events) = left_events {
                                 let right_events = self.state.as_ref().unwrap().events.clone();
                                 if left_events != right_events {
@@ -1327,7 +1750,28 @@ impl<'a, 'r> Compiler<'a, 'r> {
                         .ok_or_else(|| unsupported("uninitialized model return value"));
                 }
                 InstructionKind::Arbitrary => {
-                    return Err(unsupported("arbitrary model path needs residual execution"));
+                    let condition =
+                        self.condition
+                            .filter(|_| self.state.is_some())
+                            .ok_or_else(|| {
+                                unsupported("arbitrary model path needs residual execution")
+                            })?;
+                    let mut dependencies = BTreeSet::new();
+                    self.dependencies(condition, &mut dependencies);
+                    // Test exclusions before any effect. A condition that uses
+                    // a memory result cannot serve as an entry precondition.
+                    if dependencies
+                        .iter()
+                        .any(|id| matches!(self.nodes[*id].term, Term::MemoryRead(_)))
+                    {
+                        return Err(unsupported(
+                            "unsupported path depends on an executed memory read",
+                        ));
+                    }
+                    let valid = self.path_condition(None, condition, false)?;
+                    self.state.as_mut().unwrap().preconditions.push(valid);
+                    self.excluded = true;
+                    return Ok(Abstract::Excluded);
                 }
                 InstructionKind::Exit(_) => {
                     return Err(unsupported("a dynamic path can exit the model"));
@@ -1500,6 +1944,9 @@ impl<'a, 'r> Compiler<'a, 'r> {
     }
 
     fn coerce(&self, value: Abstract, ty: &Type) -> Result<Abstract> {
+        if value == Abstract::Excluded {
+            return Ok(value);
+        }
         match (&value, ty) {
             (Abstract::Scalar(id), Type::Integer)
                 if self.nodes[*id].kind == ScalarKind::Integer =>
@@ -1589,7 +2036,8 @@ impl<'a, 'r> Compiler<'a, 'r> {
             (Abstract::Uninitialized(source), ty) if *source == TypeKey(format!("{ty:?}")) => {
                 Ok(value)
             }
-            (Abstract::Unit, Type::Unit) | (Abstract::String(_), Type::String) => Ok(value),
+            (Abstract::Unit, Type::Unit)
+            | (Abstract::String(_) | Abstract::Formatted(_), Type::String) => Ok(value),
             _ => Err(unsupported(format!(
                 "residual coercion to {ty:?} is not justified"
             ))),
@@ -1757,7 +2205,9 @@ impl<'a, 'r> Compiler<'a, 'r> {
                     .collect::<Option<_>>()?,
             ),
             Abstract::Reference(symbol) => Value::Reference(*symbol),
-            Abstract::Uninitialized(_) => return None,
+            Abstract::Uninitialized(_) | Abstract::Formatted(_) | Abstract::Excluded => {
+                return None;
+            }
         })
     }
 
@@ -2220,12 +2670,78 @@ impl<'a, 'r> Compiler<'a, 'r> {
                 };
                 self.read_global(symbol)
             }
+            AddBitsInteger => {
+                let id = self.scalar(&args[0])?;
+                let ScalarKind::Bits(width) = self.nodes[id].kind else {
+                    return Err(unsupported("bitvector addition requires a fixed width"));
+                };
+                let left = self.unsigned(&args[0])?;
+                let sum = self.binary(Binary::Add, &left, &args[1], ScalarKind::Integer)?;
+                self.lower_bits(&sum, width)
+            }
+            BitsString if self.state.is_some() => {
+                let id = self.scalar(&args[0])?;
+                let ScalarKind::Bits(width) = self.nodes[id].kind else {
+                    return Err(unsupported("bit formatting requires a bitvector"));
+                };
+                Ok(Abstract::Formatted(vec![FormatPart::Bits(id, width)]))
+            }
+            DecimalString if self.state.is_some() => {
+                let id = self.scalar(&args[0])?;
+                if self.nodes[id].kind != ScalarKind::Integer {
+                    return Err(unsupported("decimal formatting requires an integer"));
+                }
+                Ok(Abstract::Formatted(vec![FormatPart::Integer(id)]))
+            }
+            ConcatString if self.state.is_some() => {
+                let mut parts = self.format_parts(&args[0])?;
+                parts.extend(self.format_parts(&args[1])?);
+                Ok(Abstract::Formatted(parts))
+            }
             ReadMemory if self.state.is_some() => {
                 let Abstract::Enum(_, member) = args[0] else {
                     return Err(unsupported("memory access kind is not static"));
                 };
-                if self.program.decoded_name(member) != "Read_ifetch" {
-                    return Err(unsupported("data memory read remains dynamic"));
+                let kind = self.program.decoded_name(member);
+                if kind == "Read_plain" {
+                    let address = self.memory_address(&args[2])?;
+                    let length = self.number(&args[3])?;
+                    let width = length
+                        .checked_mul(8)
+                        .filter(|width| *width <= 65535)
+                        .ok_or_else(|| {
+                            unsupported("memory read width exceeds finite lowering limit")
+                        })?;
+                    if width == 0 {
+                        return self.constant(ScalarKind::Bits(0), 0.into());
+                    }
+                    let index = self.state.as_ref().unwrap().effects.len();
+                    let result = self.node(
+                        ScalarKind::Bits(width),
+                        Bounds::unsigned(width),
+                        Term::MemoryRead(index),
+                    )?;
+                    self.memory_effect(EffectKind::Read {
+                        address,
+                        width,
+                        result,
+                    });
+                    return Ok(Abstract::Scalar(result));
+                }
+                if kind != "Read_ifetch" {
+                    return Err(unsupported("memory read kind needs residual execution"));
+                }
+                if self
+                    .state
+                    .as_ref()
+                    .unwrap()
+                    .effects
+                    .iter()
+                    .any(|effect| matches!(effect.kind, EffectKind::Write { .. }))
+                {
+                    return Err(unsupported(
+                        "instruction fetch after a dynamic memory write needs residual execution",
+                    ));
                 }
                 let address = self
                     .known(self.scalar(&args[2])?)
@@ -2257,6 +2773,31 @@ impl<'a, 'r> Compiler<'a, 'r> {
                     ScalarKind::Bits(length * 8),
                     BigInt::from(num_bigint::BigUint::from_bytes_le(&bytes)),
                 )
+            }
+            WriteMemory | AnnounceWrite if self.state.is_some() => {
+                let address = self.memory_address(&args[2])?;
+                let length = self.number(&args[3])?;
+                let width = length
+                    .checked_mul(8)
+                    .filter(|width| *width <= 65535)
+                    .ok_or_else(|| {
+                        unsupported("memory write width exceeds finite lowering limit")
+                    })?;
+                if primitive == AnnounceWrite {
+                    self.memory_effect(EffectKind::Announce { address, length });
+                    Ok(Abstract::Unit)
+                } else {
+                    let value = self.scalar(&args[4])?;
+                    if self.nodes[value].kind != ScalarKind::Bits(width) {
+                        return Err(unsupported("memory write value has the wrong width"));
+                    }
+                    self.memory_effect(EffectKind::Write {
+                        address,
+                        width,
+                        value,
+                    });
+                    self.constant(ScalarKind::Bool, 1.into())
+                }
             }
             UndefinedBool if self.state.is_some() => self.constant(ScalarKind::Bool, 0.into()),
             UndefinedNatural if self.state.is_some() => {

@@ -1,0 +1,130 @@
+enum zread_kind { zRead_plain, zRead_ifetch }
+enum zwrite_kind { zWrite_plain }
+val zread = "platform_read_mem" : (%enum zread_kind, %i64, %bv, %i) -> %bv
+val zannounce = "platform_write_mem_ea" : (%enum zwrite_kind, %i64, %bv, %i) -> %unit
+val zwrite = "platform_write_mem" : (%enum zwrite_kind, %i64, %bv, %i, %bv) -> %bool
+val zlog = "print_endline" : (%string) -> %unit
+val zbits = "string_of_bits" : (%bv) -> %string
+val zconcat = "concat_str" : (%string, %string) -> %string
+val zmake_empty = "zeros" : (%i) -> %bv
+register zaddress : %bv64
+register zother : %bv64
+register zvalue : %bv32
+register zloaded : %bv32
+register zstatus : %bv64
+register zcondition : %bool
+
+val zroundtrip : (%unit) -> %unit
+fn zroundtrip(zu) {
+    zsuccess : %bool;
+    ztext : %string;
+    zstatus = 0x0000000000000011;
+    zu = zlog("before");
+    zloaded = zread(zRead_plain, 0, zaddress, 4);
+    zu = zannounce(zWrite_plain, 0, zother, 4);
+    zsuccess = zwrite(zWrite_plain, 0, zother, 4, zloaded);
+    zstatus = 0x0000000000000022;
+    ztext = zbits(zloaded);
+    ztext = zconcat("value=", ztext);
+    zu = zlog(ztext);
+    return = ();
+    end;
+}
+
+val zbranch : (%unit) -> %unit
+fn zbranch(zu) {
+    zstatus = 0x0000000000000011;
+    jump zcondition goto 6;
+    zloaded = zread(zRead_plain, 0, zaddress, 4);
+    zu = zlog("false");
+    zstatus = 0x0000000000000022;
+    goto 10;
+    zloaded = zread(zRead_plain, 0, zother, 4);
+    zu = zlog("true");
+    zstatus = 0x0000000000000033;
+    goto 10;
+    return = ();
+    end;
+}
+
+val zalias : (%unit) -> %unit
+fn zalias(zu) {
+    zsuccess : %bool;
+    zloaded = zread(zRead_plain, 0, zaddress, 4);
+    zu = zannounce(zWrite_plain, 0, zother, 4);
+    zsuccess = zwrite(zWrite_plain, 0, zother, 4, zvalue);
+    zloaded = zread(zRead_plain, 0, zaddress, 4);
+    return = ();
+    end;
+}
+
+val zdependent : (%unit) -> %unit
+fn zdependent(zu) {
+    zloaded = zread(zRead_plain, 0, zaddress, 4);
+    jump @eq(zloaded, 0x00000000) goto 5;
+    zstatus = 0x0000000000000011;
+    zu = zlog("nonzero");
+    goto 7;
+    zstatus = 0x0000000000000022;
+    zu = zlog("zero");
+    return = ();
+    end;
+}
+
+val zfault : (%unit) -> %unit
+fn zfault(zu) {
+    zsuccess : %bool;
+    zstatus = 0x0000000000000011;
+    zu = zlog("before");
+    zu = zannounce(zWrite_plain, 0, zother, 4);
+    zsuccess = zwrite(zWrite_plain, 0, zother, 4, zvalue);
+    zstatus = 0x0000000000000022;
+    zloaded = zread(zRead_plain, 0, zaddress, 4);
+    zstatus = 0x0000000000000033;
+    return = ();
+    end;
+}
+
+val zlate_fetch : (%unit) -> %unit
+fn zlate_fetch(zu) {
+    zsuccess : %bool;
+    zsuccess = zwrite(zWrite_plain, 0, zother, 4, zvalue);
+    zloaded = zread(zRead_ifetch, 0, 0x0000000000001000, 4);
+    return = ();
+    end;
+}
+
+val zguarded : (%unit) -> %unit
+fn zguarded(zu) {
+    zstatus = 0x0000000000000011;
+    zu = zlog("before");
+    jump zcondition goto 6;
+    zloaded = zread(zRead_plain, 0, zaddress, 4);
+    zstatus = 0x0000000000000022;
+    goto 8;
+    zstatus = 0x0000000000000033;
+    arbitrary;
+    return = ();
+    end;
+}
+
+val zdependent_guard : (%unit) -> %unit
+fn zdependent_guard(zu) {
+    zloaded = zread(zRead_plain, 0, zaddress, 4);
+    jump @eq(zloaded, 0x00000000) goto 4;
+    return = ();
+    end;
+    arbitrary;
+}
+
+val zempty : (%unit) -> %unit
+fn zempty(zu) {
+    zdiscard : %bv;
+    zsuccess : %bool;
+    zdiscard = zread(zRead_plain, 0, zaddress, 0);
+    zu = zannounce(zWrite_plain, 0, zother, 0);
+    zdiscard = zmake_empty(0);
+    zsuccess = zwrite(zWrite_plain, 0, zother, 0, zdiscard);
+    return = ();
+    end;
+}

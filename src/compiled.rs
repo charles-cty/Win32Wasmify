@@ -53,6 +53,9 @@ pub fn instructions<'a>(
             &mut report.usage,
         ) {
             Ok(generated) => {
+                if let Some(guard) = generated.guard {
+                    functions.push(guard);
+                }
                 functions.push(generated.function);
                 entries.push(generated.entry);
                 stage.inputs.extend(generated.guards);

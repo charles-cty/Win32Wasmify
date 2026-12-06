@@ -2,6 +2,8 @@
 const std = @import("std");
 const v = @import("value.zig");
 const Program = @import("program.zig").Program;
+const Memory = @import("memory.zig").Memory;
+pub const Error = v.Error;
 const Tag = enum { unit, boolean, integer, bits, record, string, enumeration, variant, vector, list };
 
 pub const Entry = struct {
@@ -18,12 +20,70 @@ pub const PromotionContext = struct {
     log: *const fn (*anyopaque, []const u8) v.Error!void,
 };
 
+pub const EffectContext = struct {
+    allocator: v.Allocator,
+    context: *anyopaque,
+    memory: *Memory,
+    begin: *const fn (*anyopaque) Error!void,
+    write: *const fn (*anyopaque, u32, v.Value) Error!void,
+    message: *const fn (*anyopaque, []const u8) Error!void,
+    announcement: *const fn (*anyopaque, u64, usize) Error!void,
+
+    pub fn commit(self: *EffectContext, comptime symbol: u32, comptime Shape: type, inputs: anytype) Error!void {
+        try self.write(self.context, symbol, try encode(Shape, self.allocator, inputs, 0));
+    }
+
+    pub fn log(self: *EffectContext, text: []const u8) Error!void {
+        try self.message(self.context, text);
+    }
+
+    pub fn format(self: *EffectContext, comptime parts: anytype, inputs: anytype) Error!void {
+        var result: std.ArrayList(u8) = .empty;
+        comptime var offset: usize = 0;
+        inline for (parts) |Shape| {
+            const value = try encode(Shape, self.allocator, inputs, offset);
+            const part = switch (Shape.tag) {
+                .string => value.string,
+                .integer => try value.integer.toStringAlloc(self.allocator, 10, .lower),
+                .bits => try @import("primitive.zig").bitsString(self.allocator, value.bits),
+                else => @compileError("Unsupported diagnostic format"),
+            };
+            try result.appendSlice(self.allocator, part);
+            offset += Shape.leaves;
+        }
+        try self.log(result.items);
+    }
+
+    pub fn announce(self: *EffectContext, address: u64, length: usize) Error!void {
+        try self.announcement(self.context, address, length);
+    }
+
+    pub fn readBits(self: *EffectContext, comptime width: u32, address: u64) Error!std.meta.Int(.unsigned, @max(width, 1)) {
+        if (width % 8 != 0) @compileError("Memory reads require a byte width");
+        const Result = std.meta.Int(.unsigned, @max(width, 1));
+        var bytes: [width / 8]u8 = undefined;
+        try self.memory.readInto(address, &bytes, false);
+        var result: Result = 0;
+        for (bytes, 0..) |byte, index| result |= @as(Result, byte) << @intCast(index * 8);
+        return result;
+    }
+
+    pub fn writeBits(self: *EffectContext, comptime width: u32, address: u64, bit_value: anytype) Error!void {
+        if (width % 8 != 0) @compileError("Memory writes require a byte width");
+        if (comptime width == 0) return self.memory.write(address, &.{});
+        var bytes: [width / 8]u8 = undefined;
+        for (&bytes, 0..) |*byte, index| byte.* = @truncate(bit_value >> @intCast(index * 8));
+        try self.memory.write(address, &bytes);
+    }
+};
+
 pub fn StateEntry(comptime Bank: type) type {
     return struct {
         address: u64,
         key: []const u8,
         inputs: []const u32,
-        call: *const fn (v.Allocator, *const Program, []const v.Value) v.Error!?StateResult,
+        call: ?*const fn (v.Allocator, *const Program, []const v.Value) v.Error!?StateResult,
+        effect: ?*const fn (v.Allocator, *const Program, []const v.Value, EffectContext) Error!bool,
         promote: *const fn (*Bank, PromotionContext) v.Error!bool,
         steps: u64,
         frames: usize,
@@ -48,13 +108,39 @@ fn stateTable(comptime functions: anytype, comptime Bank: type) [functions.len]S
         .address = function.address,
         .key = function.key,
         .inputs = StateAdapter(function).symbols[0..],
-        .call = StateAdapter(function).call,
+        .call = if (function.effectful) null else StateAdapter(function).call,
+        .effect = if (function.effectful) EffectAdapter(function).call else null,
         .promote = PromotedAdapter(function, Bank).call,
         .steps = function.steps,
         .frames = function.frames,
         .bit_width = function.bit_width,
     };
     return result;
+}
+
+fn EffectAdapter(comptime function: anytype) type {
+    return struct {
+        fn call(allocator: v.Allocator, program: *const Program, arguments: []const v.Value, source: EffectContext) Error!bool {
+            if (arguments.len != function.parameters.len) return error.InvalidModel;
+            var context = source;
+            var inputs: std.meta.ArgsTuple(@TypeOf(function.function)) = undefined;
+            inputs[0] = &context;
+            comptime var offset: usize = 1;
+            inline for (function.parameters, 0..) |parameter, index| {
+                const value = try program.coerce(allocator, arguments[index], try program.auxiliary("global_types", parameter[0]));
+                if (!decode(parameter[1], value, &inputs, offset)) return false;
+                offset += parameter[1].leaves;
+            }
+            if (comptime function.guarded) {
+                var guard_inputs: std.meta.ArgsTuple(@TypeOf(function.guard)) = undefined;
+                inline for (0..guard_inputs.len) |index| guard_inputs[index] = inputs[index + 1];
+                if (!@call(.auto, function.guard, guard_inputs)[0]) return false;
+            }
+            try context.begin(context.context);
+            try @call(.auto, function.function, inputs);
+            return true;
+        }
+    };
 }
 
 fn StateAdapter(comptime function: anytype) type {
@@ -72,6 +158,9 @@ fn StateAdapter(comptime function: anytype) type {
                 const value = try program.coerce(allocator, arguments[index], try program.auxiliary("global_types", parameter[0]));
                 if (!decode(parameter[1], value, &inputs, offset)) return null;
                 offset += parameter[1].leaves;
+            }
+            if (comptime function.guarded) {
+                if (!@call(.auto, function.guard, inputs)[0]) return null;
             }
             const outputs = @call(.auto, function.function, inputs);
             const writes = try allocator.alloc(v.Field, function.results.len);
@@ -283,6 +372,7 @@ fn RegisterBank(comptime entries: anytype) type {
 fn PromotedAdapter(comptime function: anytype, comptime Bank: type) type {
     return struct {
         const supported = supported: {
+            if (function.effectful) break :supported false;
             for (.{ function.parameters, function.results }) |fields| for (fields) |field| {
                 if (!Bank.accepts(field[0], field[1])) break :supported false;
             };
@@ -295,6 +385,9 @@ fn PromotedAdapter(comptime function: anytype, comptime Bank: type) type {
             inline for (function.parameters) |parameter| {
                 if (!try bank.load(parameter[0], parameter[1], context, &inputs, offset)) return false;
                 offset += parameter[1].leaves;
+            }
+            if (comptime function.guarded) {
+                if (!@call(.auto, function.guard, inputs)[0]) return false;
             }
             const outputs = @call(.auto, function.function, inputs);
             const ResultTypes = comptime result: {
