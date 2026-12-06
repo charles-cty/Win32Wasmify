@@ -8,3 +8,5 @@ for (let iteration = 0; iteration < 2; iteration++) {
     assert.equal(exports.translation_tls_callbacks(), BigInt(process.argv[4] ?? 0));
 }
 console.log(`PE-to-Zig-to-wasm32: returned ${process.argv[3]} twice`);
+
+runtime.close();

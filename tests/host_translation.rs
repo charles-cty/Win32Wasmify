@@ -25,7 +25,7 @@ fn specialized_effects_agree_with_model_for_flags_memory_and_branches() {
             .map(0x10000, code.clone(), Permissions::READ_EXECUTE)
             .unwrap();
         let entry = stage::instruction(staging, 0x10000).unwrap().unwrap();
-        let compiled = translate::instruction(&model, &entry).unwrap();
+        let compiled = translate::instruction(&model, &entry, false).unwrap();
         for (initial, flags) in [(0x7fffffffffffffffu64, 2u64), (0xffffffffffffffff, 0x43)] {
             let mut reference = X86::user64(&model).unwrap();
             for (name, value) in [
@@ -91,19 +91,14 @@ fn instruction_specialization_preserves_dynamic_registers_without_a_decoder() {
             .map(0x10000, code.clone(), Permissions::READ_EXECUTE)
             .unwrap();
         let entry = stage::instruction(cpu, 0x10000).unwrap().unwrap();
-        let compiled = translate::instruction(&model, &entry).unwrap();
-        let source = win32wasmify::direct::compile_translation(&compiled, &entry).unwrap();
+        let compiled = translate::instruction(&model, &entry, false).unwrap();
+        let source = win32wasmify::direct::compile_translation(&compiled, &entry, false).unwrap();
         let directory = root.join("build/host-translation");
         fs::create_dir_all(&directory).unwrap();
         fs::write(directory.join("semantics.zig"), source.to_string()).unwrap();
         for name in ["support.zig", "number.zig", "memory.zig"] {
             fs::copy(root.join("runtime").join(name), directory.join(name)).unwrap();
         }
-        fs::write(
-            directory.join("isa.zig"),
-            "pub const registers = @import(\"semantics.zig\").registers;\n",
-        )
-        .unwrap();
         assert!(
             !compiled
                 .program
@@ -229,6 +224,7 @@ fn instruction_specialization_preserves_dynamic_registers_without_a_decoder() {
                 "--export=status",
                 "--export=run_fault",
                 "--export=run32",
+                "--export=run_block",
                 "--export=w32w_application_abi",
                 "--export=w32w_reserve",
                 "--export=__stack_pointer",

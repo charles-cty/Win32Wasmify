@@ -1,3 +1,4 @@
+mod abstract_domain;
 pub mod api;
 pub mod backend;
 pub mod cfg;

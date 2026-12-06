@@ -1,15 +1,15 @@
 //! Integer argument placement at Windows machine ABI boundaries.
 const std = @import("std");
-const vm = @import("machine.zig");
-const v = vm.values;
+const vm = @import("semantics.zig");
+const v = vm.rt;
 pub const Parameter = enum { u32, u64, pointer, handle };
 pub const Result = enum { void, u32, u64, handle };
 
-pub fn register(machine: *const vm.Machine, name: []const u8) v.Error!u64 {
+pub fn register(machine: *const vm.Context, name: []const u8) v.Error!u64 {
     return machine.scalarRegister(name);
 }
 
-pub fn arguments(allocator: v.Allocator, machine: *vm.Machine, guest64: bool, parameters: []const Parameter) v.Error![]const u64 {
+pub fn arguments(allocator: v.Allocator, machine: *vm.Context, guest64: bool, parameters: []const Parameter) v.Error![]const u64 {
     const registers = [_][]const u8{ "rcx", "rdx", "r8", "r9" };
     const stack = try register(machine, "rsp");
     var offset: u64 = if (guest64) 40 else 4;
@@ -29,12 +29,12 @@ pub fn arguments(allocator: v.Allocator, machine: *vm.Machine, guest64: bool, pa
     return decoded;
 }
 
-pub fn setRegister(allocator: v.Allocator, machine: *vm.Machine, name: []const u8, value: u64) v.Error!void {
+pub fn setRegister(allocator: v.Allocator, machine: *vm.Context, name: []const u8, value: u64) v.Error!void {
     _ = allocator;
     try machine.setScalarRegister(name, value);
 }
 
-pub fn result(allocator: v.Allocator, machine: *vm.Machine, guest64: bool, kind: Result, value: u64) v.Error!void {
+pub fn result(allocator: v.Allocator, machine: *vm.Context, guest64: bool, kind: Result, value: u64) v.Error!void {
     switch (kind) {
         .void => {},
         .u32 => try setRegister(allocator, machine, "rax", @as(u32, @truncate(value))),

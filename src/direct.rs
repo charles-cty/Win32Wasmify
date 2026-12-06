@@ -126,7 +126,6 @@ struct Compiler<'a> {
     program: &'a Program,
     globals: BTreeMap<Symbol, Type>,
     locals: BTreeMap<Symbol, Type>,
-    seeds: BTreeMap<Symbol, Value>,
     local_storage: Option<String>,
     extra_functions: Vec<Function>,
     extra_bindings: Vec<Binding>,
@@ -333,11 +332,6 @@ impl Compiler<'_> {
         for (symbol, ty) in &self.locals {
             let value = if function.parameters.iter().any(|(id, _)| id == symbol) {
                 id(&name("a", *symbol))
-            } else if let Some(seed) = self.seeds.get(symbol) {
-                match seed {
-                    Value::Uninitialized(_) => E::Undefined,
-                    seed => self.literal(ty, seed)?,
-                }
             } else {
                 E::Undefined
             };
@@ -741,39 +735,25 @@ impl Compiler<'_> {
 }
 
 pub fn compile(program: &Program) -> Result<Module> {
-    compile_with_entries(program, &BTreeMap::new())
+    compile_with_entries(program, &BTreeMap::new(), true)
 }
 
 /// Compile one host-specialized instruction with its original validity guards.
 pub fn compile_translation(
     translation: &crate::translate::Translation,
     original: &crate::stage::Entry,
+    trace: bool,
 ) -> Result<Module> {
-    let mut entry = original.clone();
-    entry.inputs.extend(original.configuration.clone());
-    entry.frames = vec![crate::stage::Frame {
-        function: translation.entry,
-        pc: 0,
-        locals: vec![],
-        destination: None,
-    }];
-    entry.fetches = translation
-        .fetches
-        .iter()
-        .map(|(address, byte)| crate::stage::Fetch {
-            address: *address,
-            bytes: vec![*byte],
-        })
-        .collect();
+    let entry = translation.entry(original);
     let mut module = compile_with_entries(
         &translation.program,
         &BTreeMap::from([(entry.address, entry)]),
+        trace,
     )?;
     let compiler = Compiler {
         program: &translation.program,
         globals: translation.program.globals(),
         locals: BTreeMap::new(),
-        seeds: BTreeMap::new(),
         local_storage: None,
         extra_functions: vec![],
         extra_bindings: vec![],
@@ -804,8 +784,9 @@ pub fn compile_application(
     program: &Program,
     entries: &BTreeMap<u64, crate::stage::Entry>,
     guest64: bool,
+    trace: bool,
 ) -> Result<BTreeMap<String, Module>> {
-    let (mut specialized, entries) = crate::translate::batch(program, entries)?;
+    let (mut specialized, entries) = crate::translate::batch(program, entries, trace)?;
     let initial = if guest64 {
         crate::runtime::X86::user64(program)?
     } else {
@@ -832,48 +813,27 @@ pub fn compile_application(
             .collect(),
     }];
     let program = specialized;
-    let module = compile_with_entries(&program, &entries)?;
-    let mut roots = Module::default();
-    roots.bindings.push(Binding {
-        name: "roots".into(),
-        public: true,
-        value: E::AddressOf(Box::new(E::Tuple(vec![])))
-            .as_type(T::Slice(Box::new(T::Slice(Box::new(T::Unsigned(8)))))),
-    });
-    let mut alias = Module::default();
-    alias.bindings.push(Binding {
-        name: "registers".into(),
-        public: true,
-        value: member(
-            E::Builtin("import", vec![E::String("semantics.zig".into())]),
-            "registers",
-        ),
-    });
-    Ok(BTreeMap::from([
-        ("semantics.zig".into(), module),
-        ("model-units.zig".into(), roots),
-        ("isa.zig".into(), alias),
-    ]))
+    let module = compile_with_entries(&program, &entries, trace)?;
+    Ok(BTreeMap::from([("semantics.zig".into(), module)]))
 }
 
 pub fn compile_with_entries(
     program: &Program,
-    entries: &BTreeMap<u64, crate::stage::Entry>,
+    entries: &BTreeMap<u64, crate::translate::Entry>,
+    trace: bool,
 ) -> Result<Module> {
-    Ok(generate(program, entries)?.module)
+    generate(program, entries, trace)
 }
 
-struct Generated {
-    module: Module,
-    general: BTreeSet<String>,
-}
-
-fn generate(program: &Program, entries: &BTreeMap<u64, crate::stage::Entry>) -> Result<Generated> {
+fn generate(
+    program: &Program,
+    entries: &BTreeMap<u64, crate::translate::Entry>,
+    trace: bool,
+) -> Result<Module> {
     let mut compiler = Compiler {
         program,
         globals: program.globals(),
         locals: BTreeMap::new(),
-        seeds: BTreeMap::new(),
         local_storage: None,
         extra_functions: Vec::new(),
         extra_bindings: Vec::new(),
@@ -881,6 +841,11 @@ fn generate(program: &Program, entries: &BTreeMap<u64, crate::stage::Entry>) -> 
         specialized: BTreeSet::new(),
     };
     let mut module = Module::default();
+    module.bindings.push(Binding {
+        name: "trace_enabled".into(),
+        public: true,
+        value: E::Bool(trace),
+    });
     module.bindings.push(Binding {
         name: "model_identity".into(),
         public: true,
@@ -1014,6 +979,19 @@ fn generate(program: &Program, entries: &BTreeMap<u64, crate::stage::Entry>) -> 
         };
         module.functions.push(generated);
     }
+    module.bindings.push(Binding {
+        name: "entry_addresses".into(),
+        public: true,
+        value: E::AddressOf(Box::new(
+            E::Tuple(
+                entries
+                    .keys()
+                    .map(|address| E::Integer((*address).into()))
+                    .collect(),
+            )
+            .as_type(T::Array(entries.len(), Box::new(T::Unsigned(64)))),
+        )),
+    });
     let mut dispatch = vec![S::Discard(E::AddressOf(Box::new(context())))];
     let mut dispatch_arms = Vec::new();
     for entry in entries.values() {
@@ -1030,19 +1008,13 @@ fn generate(program: &Program, entries: &BTreeMap<u64, crate::stage::Entry>) -> 
                 body: vec![S::Return(E::Bool(false))],
             });
         }
-        for fetch in &entry.fetches {
+        for (address, byte) in &entry.fetches {
             body.push(S::If {
                 condition: E::BoolNot(Box::new(call(
                     member(member(context(), "memory"), "matches"),
                     vec![
-                        E::Integer(fetch.address.into()),
-                        E::AddressOf(Box::new(E::Tuple(
-                            fetch
-                                .bytes
-                                .iter()
-                                .map(|byte| E::Integer((*byte).into()))
-                                .collect(),
-                        ))),
+                        E::Integer((*address).into()),
+                        E::AddressOf(Box::new(E::Tuple(vec![E::Integer((*byte).into())]))),
                     ],
                 ))),
                 body: vec![S::Return(E::Bool(false))],
@@ -1054,83 +1026,22 @@ fn generate(program: &Program, entries: &BTreeMap<u64, crate::stage::Entry>) -> 
                 compiler.literal(&compiler.globals[symbol], literal)?,
             )?);
         }
-        for event in &entry.events {
+        for event in entry.events.iter().filter(|_| trace) {
             body.push(S::Evaluate(attempt(call(
                 member(context(), "log"),
                 vec![E::String(event.clone())],
             ))));
         }
-        let mut continuation: Option<E> = None;
-        for (index, frame) in entry.frames.iter().enumerate().rev() {
-            let mut function = program.functions[&frame.function].clone();
-            let function_name = format!("continuation_{:x}_{index}", entry.address);
-            let mut arguments = vec![context()];
-            function.parameters.clear();
-            if let Some(child) = continuation {
-                let child_frame = &entry.frames[index + 1];
-                let result_type = program.functions[&child_frame.function].result.clone();
-                let destination = child_frame
-                    .destination
-                    .as_ref()
-                    .ok_or("A child continuation has no destination")?
-                    .clone();
-                let temporary = Symbol(program.symbols.len() as u32);
-                function.parameters.push((temporary, result_type));
-                function.body[frame.pc].kind =
-                    InstructionKind::Copy(destination, Expression::Read(temporary));
-                arguments.push(child);
-            }
-            // A compiler-created jump selects the residual entry. Original
-            // back edges remain available and retain their model behavior.
-            for instruction in &mut function.body {
-                match &mut instruction.kind {
-                    InstructionKind::Jump(target) | InstructionKind::Branch(_, target) => {
-                        *target += 1
-                    }
-                    _ => {}
-                }
-            }
-            function.body.insert(
-                0,
-                model::Instruction {
-                    kind: InstructionKind::Jump(frame.pc + 1),
-                    origin: isla_lib::source_loc::SourceLoc::unknown(),
-                },
-            );
-            compiler.seeds = frame
-                .locals
-                .iter()
-                .map(|local| (local.symbol, local.value.clone()))
-                .collect();
-            // Parameters from suspended frames become ordinary initialized
-            // locals. This is source generation, not runtime frame restoration.
-            for local in &frame.locals {
-                function.body.insert(
-                    0,
-                    model::Instruction {
-                        kind: InstructionKind::Declare(local.symbol, local.ty.clone()),
-                        origin: isla_lib::source_loc::SourceLoc::unknown(),
-                    },
-                );
-                for instruction in &mut function.body[1..] {
-                    match &mut instruction.kind {
-                        InstructionKind::Jump(target) | InstructionKind::Branch(_, target) => {
-                            *target += 1
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            let mut generated = compiler.function(&function)?;
-            generated.name = function_name.clone();
-            module.functions.push(generated);
-            continuation = Some(attempt(call(id(&function_name), arguments)));
-        }
-        compiler.seeds.clear();
-        if let Some(continuation) = continuation {
-            body.push(S::Evaluate(continuation));
-        }
+        body.push(S::Evaluate(attempt(call(
+            id(&name("f", entry.function)),
+            vec![context()],
+        ))));
         body.push(S::Return(E::Bool(true)));
+        module.bindings.push(Binding {
+            name: format!("entry_{:x}", entry.address),
+            public: true,
+            value: id(&wrapper_name),
+        });
         module.functions.push(Function {
             name: wrapper_name.clone(),
             exported: false,
@@ -1209,356 +1120,7 @@ fn generate(program: &Program, entries: &BTreeMap<u64, crate::stage::Entry>) -> 
         public: true,
         value: id("initializeState"),
     });
-    let general = program
-        .functions
-        .keys()
-        .filter(|symbol| !compiler.specialized.contains(symbol))
-        .map(|symbol| name("f", *symbol))
-        .collect();
     module.bindings.extend(compiler.extra_bindings);
     module.functions.extend(compiler.extra_functions);
-    Ok(Generated { module, general })
-}
-
-fn identifiers(expression: &E, found: &mut BTreeSet<String>) {
-    match expression {
-        E::Identifier(name) => {
-            found.insert(name.clone());
-        }
-        E::Call(function, args) => {
-            identifiers(function, found);
-            for arg in args {
-                identifiers(arg, found);
-            }
-        }
-        E::Builtin(_, args) | E::Tuple(args) => {
-            for arg in args {
-                identifiers(arg, found);
-            }
-        }
-        E::Member(base, _)
-        | E::Try(base)
-        | E::BoolNot(base)
-        | E::BitNot(base)
-        | E::AddressOf(base)
-        | E::Dereference(base) => identifiers(base, found),
-        E::Binary(_, left, right) | E::Index(left, right) => {
-            identifiers(left, found);
-            identifiers(right, found);
-        }
-        E::Struct(fields) => {
-            for (_, value) in fields {
-                identifiers(value, found);
-            }
-        }
-        E::Select(condition, left, right) => {
-            identifiers(condition, found);
-            identifiers(left, found);
-            identifiers(right, found);
-        }
-        E::Block { body, result, .. } => {
-            statement_identifiers(body, found);
-            identifiers(result, found);
-        }
-        _ => {}
-    }
-}
-
-fn statement_identifiers(body: &[S], found: &mut BTreeSet<String>) {
-    for statement in body {
-        match statement {
-            S::Constant { value, .. }
-            | S::Variable { value, .. }
-            | S::Assign { value, .. }
-            | S::Discard(value)
-            | S::Return(value)
-            | S::Evaluate(value)
-            | S::Continue { value, .. } => identifiers(value, found),
-            S::Store { target, value } => {
-                identifiers(target, found);
-                identifiers(value, found);
-            }
-            S::If { condition, body } | S::While { condition, body } => {
-                identifiers(condition, found);
-                statement_identifiers(body, found);
-            }
-            S::Switch { value, arms } | S::LabelledSwitch { value, arms, .. } => {
-                identifiers(value, found);
-                for (_, body) in arms {
-                    statement_identifiers(body, found);
-                }
-            }
-            S::TailCall {
-                function,
-                arguments,
-            } => {
-                found.insert(function.clone());
-                for argument in arguments {
-                    identifiers(argument, found);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn import(name: &str, path: &str) -> Binding {
-    Binding {
-        name: name.into(),
-        public: false,
-        value: E::Builtin("import", vec![E::String(path.into())]),
-    }
-}
-
-/// Emit independently compiled typed model units and a specialization unit.
-pub fn compile_units(
-    program: &Program,
-    entries: &BTreeMap<u64, crate::stage::Entry>,
-) -> Result<BTreeMap<String, Module>> {
-    let Generated {
-        module,
-        mut general,
-    } = generate(program, entries)?;
-    let mut owned_groups = BTreeSet::new();
-    let mut schema_locals = BTreeSet::new();
-    for function in module
-        .functions
-        .iter()
-        .filter(|function| general.contains(&function.name))
-    {
-        let mut ids = BTreeSet::new();
-        statement_identifiers(&function.body, &mut ids);
-        let groups: BTreeSet<_> = ids
-            .into_iter()
-            .filter(|name| name.starts_with("model_group_"))
-            .collect();
-        for group in &groups {
-            let sequence = group
-                .strip_prefix("model_group_")
-                .unwrap()
-                .split('_')
-                .next()
-                .unwrap();
-            schema_locals.insert(format!("Locals_{sequence}"));
-        }
-        owned_groups.extend(groups.clone());
-    }
-    general.extend(owned_groups.iter().cloned());
-    let mut schema = Module::default();
-    let mut isa = Module::default();
-    let mut semantics = Module::default();
-    for binding in module.bindings {
-        match binding.name.as_str() {
-            "functions" | "initialize" => isa.bindings.push(binding),
-            "execute" => semantics.bindings.push(binding),
-            name if name.starts_with("Locals_") && !schema_locals.contains(name) => {
-                semantics.bindings.push(binding)
-            }
-            _ => schema.bindings.push(Binding {
-                public: true,
-                ..binding
-            }),
-        }
-    }
-    let mut functions: BTreeMap<_, _> = module
-        .functions
-        .into_iter()
-        .map(|function| (function.name.clone(), function))
-        .collect();
-    let mut units = BTreeMap::new();
-    let mut parts = Vec::new();
-    for (index, group) in general.iter().collect::<Vec<_>>().chunks(8).enumerate() {
-        let mut part = Module::default();
-        let filename = format!("isa-part-{index}.zig");
-        for function_name in group {
-            let mut implementation = functions
-                .remove(*function_name)
-                .expect("general model function exists");
-            let suffix = function_name
-                .strip_prefix("model_fn_")
-                .unwrap_or(function_name);
-            let args_name = format!("Arguments_{suffix}");
-            let result_name = format!("Result_{suffix}");
-            let result = match &implementation.result {
-                T::ErrorUnion(_, payload) => payload.as_ref().clone(),
-                _ => unreachable!(),
-            };
-            schema.bindings.push(Binding {
-                name: args_name.clone(),
-                public: true,
-                value: E::Container(
-                    Container::Struct,
-                    implementation
-                        .parameters
-                        .iter()
-                        .skip(1)
-                        .enumerate()
-                        .map(|(index, (_, ty))| (format!("a{index}"), Some(ty.clone())))
-                        .collect(),
-                ),
-            });
-            schema.bindings.push(Binding {
-                name: result_name.clone(),
-                public: true,
-                value: E::Type(result),
-            });
-            let external_name = format!("w32w_model_{suffix}");
-            let exported_name = format!("entry_{suffix}");
-            let prototype = Function {
-                name: external_name.clone(),
-                exported: false,
-                c_calling_convention: true,
-                parameters: vec![
-                    (
-                        "ctx".into(),
-                        T::Pointer(Box::new(T::Named(vec!["Context".into()]))),
-                    ),
-                    (
-                        "arguments".into(),
-                        T::ConstPointer(Box::new(T::Named(vec![args_name]))),
-                    ),
-                    (
-                        "result".into(),
-                        T::Pointer(Box::new(T::Named(vec![result_name]))),
-                    ),
-                ],
-                result: T::Unsigned(32),
-                body: vec![],
-            };
-            isa.external_functions.push(prototype.clone());
-            let wrapper = Function {
-                body: vec![S::Return(rt(
-                    "callModel",
-                    vec![
-                        id(&external_name),
-                        context(),
-                        E::Tuple(
-                            implementation
-                                .parameters
-                                .iter()
-                                .skip(1)
-                                .map(|(parameter, _)| id(parameter))
-                                .collect(),
-                        ),
-                    ],
-                ))],
-                ..implementation.clone()
-            };
-            isa.functions.push(wrapper);
-            implementation.name = format!("implementation_{suffix}");
-            part.functions.push(Function {
-                name: exported_name.clone(),
-                body: vec![S::Return(rt(
-                    "enterModel",
-                    vec![
-                        id(&implementation.name),
-                        context(),
-                        id("arguments"),
-                        id("result"),
-                    ],
-                ))],
-                ..prototype
-            });
-            part.comptime.push(S::Evaluate(E::Builtin(
-                "export",
-                vec![
-                    E::AddressOf(Box::new(id(&exported_name))),
-                    E::Struct(vec![
-                        ("name".into(), E::String(external_name)),
-                        ("visibility".into(), E::EnumLiteral("hidden".into())),
-                    ]),
-                ],
-            )));
-            part.functions.push(implementation);
-        }
-        parts.push(filename.clone());
-        units.insert(filename, part);
-    }
-    isa.bindings.push(Binding {
-        name: "groups".into(),
-        public: true,
-        value: E::Struct(
-            owned_groups
-                .iter()
-                .map(|name| (name.clone(), id(name)))
-                .collect(),
-        ),
-    });
-    for (_, function) in functions {
-        if function.name.starts_with("model_fn_") || function.name == "initializeState" {
-            isa.functions.push(function);
-        } else {
-            semantics.functions.push(function);
-        }
-    }
-    let aliases: Vec<_> = schema
-        .bindings
-        .iter()
-        .map(|binding| binding.name.clone())
-        .collect();
-    for target in [&mut isa, &mut semantics]
-        .into_iter()
-        .chain(units.values_mut())
-    {
-        target.bindings.insert(0, import("schema", "schema.zig"));
-        for name in &aliases {
-            target.bindings.push(Binding {
-                name: name.clone(),
-                public: true,
-                value: member(id("schema"), name),
-            });
-        }
-    }
-    for part in units.values_mut() {
-        part.bindings.insert(0, import("isa", "isa.zig"));
-        for symbol in program.functions.keys() {
-            part.bindings.push(Binding {
-                name: name("f", *symbol),
-                public: false,
-                value: member(
-                    member(id("isa"), "functions"),
-                    &program.decoded_name(*symbol),
-                ),
-            });
-        }
-        for group in &owned_groups {
-            part.bindings.push(Binding {
-                name: group.clone(),
-                public: false,
-                value: member(member(id("isa"), "groups"), group),
-            });
-        }
-    }
-    semantics.bindings.insert(0, import("isa", "isa.zig"));
-    for symbol in program.functions.keys() {
-        semantics.bindings.push(Binding {
-            name: name("f", *symbol),
-            public: false,
-            value: member(
-                member(id("isa"), "functions"),
-                &program.decoded_name(*symbol),
-            ),
-        });
-    }
-    for name in ["functions", "initialize"] {
-        semantics.bindings.push(Binding {
-            name: name.into(),
-            public: true,
-            value: member(id("isa"), name),
-        });
-    }
-    let mut build = Module::default();
-    build.bindings.push(Binding {
-        name: "roots".into(),
-        public: true,
-        value: E::AddressOf(Box::new(E::Tuple(
-            parts.into_iter().map(E::String).collect(),
-        )))
-        .as_type(T::Slice(Box::new(T::Slice(Box::new(T::Unsigned(8)))))),
-    });
-    units.insert("schema.zig".into(), schema);
-    units.insert("isa.zig".into(), isa);
-    units.insert("semantics.zig".into(), semantics);
-    units.insert("model-units.zig".into(), build);
-    Ok(units)
+    Ok(module)
 }

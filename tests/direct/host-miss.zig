@@ -37,6 +37,7 @@ export fn wani_main() u32 {
     if (run_fault() != 1) return 104;
     if (run32(0x123400000004) != 3) return 105;
     if (run(4, 7, 0) != 11) return 106;
+    if (run_block(0xfffffffffffffff9) != 9) return 107;
     return 13;
 }
 
@@ -72,4 +73,23 @@ export fn run_fault() u32 {
             fault.access == .read and @field(ctx.state, model.registers.rax) == 0x8123456789abcdef);
     };
     return 0;
+}
+
+export fn run_block(initial: u64) u64 {
+    var ctx = model.Context.init(std.heap.wasm_allocator);
+    defer ctx.deinit();
+    model.initialize(&ctx) catch return 0;
+    @field(ctx.state, model.registers.rax) = initial;
+    @field(ctx.state, model.registers.rip) = 0x50000000;
+    const flags = &@field(ctx.state, model.registers.rflags);
+    @field(flags, std.meta.fields(@TypeOf(flags.*))[0].name) = 2;
+    // An incomplete instruction after the executed block must not fault discovery.
+    ctx.memory.map(0x50000000, &.{ 0x48, 0x83, 0xc0, 7, 0x48, 0x83, 0xc0, 11, 0x48, 0x83, 0xe8, 3, 0x48, 0x83, 0xc0, 1, 0x0f }, .read_execute) catch return 0;
+    var count: usize = 0;
+    while (@field(ctx.state, model.registers.rip) < 0x50000010 and count < 4) : (count += 1) {
+        translation.resolve(&ctx, @field(ctx.state, model.registers.rip)) catch return 0;
+        model.rt.commit(&ctx, false) catch return 0;
+    }
+    if (ctx.memory.fault != null or ctx.events.items.len != 0 or count != 4) return 0;
+    return @field(ctx.state, model.registers.rax);
 }

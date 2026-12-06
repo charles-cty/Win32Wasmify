@@ -17,26 +17,14 @@ fn main() {
 fn run() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     match arguments.as_slice() {
-        [command, model, cache, profile] if command == "compile-module" => {
-            use std::io::{Read, Write};
+        [command, model, cache, profile] if command == "serve-binary" => {
             let program = Program::parse(&fs::read_to_string(model)?)?;
             let compiler = win32wasmify::service::Compiler::new(
                 program,
                 std::path::Path::new(cache),
                 win32wasmify::backend::Profile::parse(profile)?,
             )?;
-            let mut request = Vec::new();
-            std::io::stdin()
-                .lock()
-                .take(32769)
-                .read_to_end(&mut request)?;
-            if request.len() > 32768 {
-                return Err("Translation request exceeds the protocol limit".into());
-            }
-            let response = compiler.compile(serde_json::from_slice(&request)?)?;
-            std::io::stdout()
-                .lock()
-                .write_all(&fs::read(response.module)?)?;
+            compiler.serve_binary(std::io::stdin().lock(), std::io::stdout().lock())?;
         }
         [command, model, cache, profile] if command == "serve" => {
             let program = Program::parse(&fs::read_to_string(model)?)?;
@@ -49,12 +37,14 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         [command, model, image, output, options @ ..] if command == "emit-pe" => {
             let mut positional = Vec::new();
+            let mut trace = false;
             let mut hints = win32wasmify::hints::Hints::default();
             let mut libraries = Vec::new();
             let mut resources = Vec::new();
             let mut index = 0;
             while index < options.len() {
                 match options[index].as_str() {
+                    "--trace" => trace = true,
                     "--hints" => {
                         index += 1;
                         let path = options.get(index).ok_or("--hints requires a JSON path")?;
@@ -101,7 +91,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             let options = positional.as_slice();
             if options.len() > 2 {
                 return Err(
-                    "expected [PROFILE] [LOAD_BASE] [--hints FILE] [--dll NAME=PATH ...] [--runtime-dll NAME=PATH ...]".into(),
+                    "expected [PROFILE] [LOAD_BASE] [--trace] [--hints FILE] [--dll NAME=PATH ...] [--runtime-dll NAME=PATH ...]".into(),
                 );
             }
             let program = Program::parse(&fs::read_to_string(model)?)?;
@@ -151,20 +141,12 @@ fn run() -> Result<(), Box<dyn Error>> {
                     resources: &resources,
                 },
                 std::path::Path::new(output),
-                profile,
-                &hints,
+                win32wasmify::backend::EmitOptions {
+                    profile,
+                    hints: &hints,
+                    trace,
+                },
             )?;
-        }
-        [command, path, output, options @ ..]
-            if command == "emit-runtime" && options.len() <= 1 =>
-        {
-            let program = Program::parse(&fs::read_to_string(path)?)?;
-            let profile = options
-                .first()
-                .map(|value| win32wasmify::backend::Profile::parse(value))
-                .transpose()?
-                .unwrap_or(win32wasmify::backend::Profile::Standard32);
-            win32wasmify::backend::emit_runtime(&program, std::path::Path::new(output), profile)?;
         }
         [command, path, function, output, values @ ..] if command == "emit-function" => {
             let program = Program::parse(&fs::read_to_string(path)?)?;
@@ -274,10 +256,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                 "       win32wasmify inspect-pe IMAGE.exe\n",
                 "       win32wasmify eval-model MODEL.ir FUNCTION [VALUE ...]\n",
                 "       win32wasmify emit-function MODEL.ir FUNCTION OUTPUT.zig [ARGUMENT ...]\n",
-                "       win32wasmify emit-runtime MODEL.ir OUTPUT_DIRECTORY [PROFILE]\n",
                 "       win32wasmify serve MODEL.ir CACHE_DIRECTORY PROFILE\n",
-                "       win32wasmify compile-module MODEL.ir CACHE_DIRECTORY PROFILE\n",
-                "       win32wasmify emit-pe MODEL.ir IMAGE.exe OUTPUT_DIRECTORY [PROFILE] [LOAD_BASE] [--hints FILE] [--dll NAME=PATH ...] [--runtime-dll NAME=PATH ...]\n",
+                "       win32wasmify serve-binary MODEL.ir CACHE_DIRECTORY PROFILE\n",
+                "       win32wasmify emit-pe MODEL.ir IMAGE.exe OUTPUT_DIRECTORY [PROFILE] [LOAD_BASE] [--trace] [--hints FILE] [--dll NAME=PATH ...] [--runtime-dll NAME=PATH ...]\n",
                 "values: (), true, false, 0xHEX, decimal integer, flags:0xHEX\n",
                 "specialization arguments: ? for dynamic input, a value for static input\n",
                 "profiles: wani-native64 (default for emit-pe), standard32",

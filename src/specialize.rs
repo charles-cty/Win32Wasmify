@@ -29,48 +29,7 @@ enum ScalarKind {
     Bits(u32),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Bounds {
-    low: BigInt,
-    high: BigInt,
-}
-
-impl Bounds {
-    fn point(value: BigInt) -> Self {
-        Self {
-            low: value.clone(),
-            high: value,
-        }
-    }
-    fn unsigned(width: u32) -> Self {
-        Self {
-            low: BigInt::zero(),
-            high: (BigInt::one() << width) - 1,
-        }
-    }
-    fn signed(width: u32) -> Self {
-        let half = BigInt::one() << (width - 1);
-        Self {
-            low: -half.clone(),
-            high: half - 1,
-        }
-    }
-    fn union(&self, other: &Self) -> Self {
-        Self {
-            low: self.low.clone().min(other.low.clone()),
-            high: self.high.clone().max(other.high.clone()),
-        }
-    }
-    fn representation(&self) -> zig::Type {
-        if self.low >= BigInt::zero() {
-            zig::Type::Unsigned(self.high.bits().max(1) as u32)
-        } else {
-            let negative = (-self.low.clone() - BigInt::one()).bits() + 1;
-            let positive = self.high.bits() + 1;
-            zig::Type::Signed(negative.max(positive).max(1) as u32)
-        }
-    }
-}
+use crate::abstract_domain::{self, Bounds};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Binary {
@@ -683,18 +642,10 @@ impl<'a, 'r> Compiler<'a, 'r> {
 
     fn independent(&self, symbol: Symbol) -> bool {
         self.analysis.is_none_or(|analysis| {
-            analysis.effects.get(&symbol).is_some_and(|effect| {
-                effect.reads_state.is_empty()
-                    && effect.writes_state.is_empty()
-                    && !effect.takes_state_reference
-                    && !effect.reads_memory
-                    && !effect.writes_memory
-                    && !effect.announces_write
-                    && !effect.emits_event
-                    && !effect.may_raise
-                    && !effect.chooses_undefined
-                    && effect.unknown.is_empty()
-            })
+            analysis
+                .effects
+                .get(&symbol)
+                .is_some_and(abstract_domain::constant_effects)
         })
     }
 
@@ -710,9 +661,12 @@ impl<'a, 'r> Compiler<'a, 'r> {
                     self.budget.model_steps.saturating_sub(self.steps);
                 self.reference.limits.bit_width = 65535;
                 self.reference.limits.frames = self.budget.frames;
-                let value = self
-                    .reference
-                    .call_checked(&self.program.decoded_name(symbol), arguments);
+                let value = abstract_domain::call(
+                    self.reference,
+                    symbol,
+                    arguments,
+                    &self.program.signatures[&symbol].result,
+                );
                 self.steps += self.reference.instructions_executed - before;
                 self.cost = self
                     .cost

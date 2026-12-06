@@ -1,6 +1,6 @@
 //! A caller-owned context outlives each mandatory tail transfer.
 const X86 = @import("x86.zig").X86;
-const Error = @import("machine.zig").Error;
+const Error = @import("support.zig").Error;
 pub const Context = struct {
     cpu: *X86,
     stop: u64,
@@ -30,9 +30,9 @@ pub fn generic(context: *Context) void {
     };
 }
 
-pub fn staged(context: *Context, address: u64) void {
+pub fn staged(context: *Context, comptime address: u64, comptime instruction: anytype) void {
     context.remaining -= 1;
-    context.cpu.stepAt(address) catch |failure| {
+    context.cpu.stepKnown(address, instruction) catch |failure| {
         context.failure = failure;
     };
 }

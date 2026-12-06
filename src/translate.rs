@@ -16,7 +16,7 @@ use crate::primitive::Primitive;
 use crate::value::{Bits, Value};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-type Facts = BTreeMap<Symbol, Value>;
+use crate::abstract_domain::{self, Facts};
 
 pub struct Translation {
     pub program: Program,
@@ -24,45 +24,55 @@ pub struct Translation {
     pub fetches: BTreeMap<u64, u8>,
 }
 
+/// A compiled entry has a callable body and explicit validity conditions.
+#[derive(Clone)]
+pub struct Entry {
+    pub address: u64,
+    pub function: Symbol,
+    pub inputs: Facts,
+    pub writes: Facts,
+    pub fetches: BTreeMap<u64, u8>,
+    pub events: Vec<String>,
+}
+
+impl Translation {
+    pub fn entry(&self, original: &crate::stage::Entry) -> Entry {
+        let mut inputs = original.configuration.clone();
+        inputs.extend(original.inputs.clone());
+        Entry {
+            address: original.address,
+            function: self.entry,
+            inputs,
+            writes: original.writes.clone(),
+            fetches: self.fetches.clone(),
+            events: original.events.clone(),
+        }
+    }
+}
+
 /// Use one semantic operation for application entries and later code misses.
 pub fn batch(
     program: &Program,
     entries: &BTreeMap<u64, crate::stage::Entry>,
-) -> Result<(Program, BTreeMap<u64, crate::stage::Entry>)> {
+    trace: bool,
+) -> Result<(Program, BTreeMap<u64, Entry>)> {
     let mut namespace = program.clone();
     let mut combined = program.clone();
     combined.functions.clear();
     let mut compiled_entries = BTreeMap::new();
     for (address, entry) in entries {
-        let translation = instruction(&namespace, entry)?;
+        let translation = instruction(&namespace, entry, trace)?;
+        let compiled = translation.entry(entry);
         namespace.symbols = translation.program.symbols.clone();
         combined.symbols = translation.program.symbols;
         combined.signatures.extend(translation.program.signatures);
         combined.functions.extend(translation.program.functions);
         combined.initializers = translation.program.initializers;
-        let mut entry = entry.clone();
-        entry.inputs.extend(entry.configuration.clone());
-        entry.frames = vec![crate::stage::Frame {
-            function: translation.entry,
-            pc: 0,
-            locals: vec![],
-            destination: None,
-        }];
-        entry.fetches = translation
-            .fetches
-            .into_iter()
-            .map(|(address, byte)| crate::stage::Fetch {
-                address,
-                bytes: vec![byte],
-            })
-            .collect();
-        compiled_entries.insert(*address, entry);
+        compiled_entries.insert(*address, compiled);
     }
     let aliases = share_functions(&mut combined)?;
     for entry in compiled_entries.values_mut() {
-        for frame in &mut entry.frames {
-            frame.function = aliases[&frame.function];
-        }
+        entry.function = aliases[&entry.function];
     }
     Ok((combined, compiled_entries))
 }
@@ -143,38 +153,12 @@ struct Compiler<'a> {
     fetches: BTreeMap<u64, u8>,
     steps: usize,
     depth: usize,
+    trace: bool,
 }
 
 impl Compiler<'_> {
-    fn known(&self, value: &E, facts: &Facts) -> bool {
-        match value {
-            E::Read(id) => {
-                facts.get(id).is_some_and(|value| {
-                    !matches!(value, Value::Uninitialized(_) | Value::Reference(_))
-                }) || *id == crate::model::NULL
-                    || self
-                        .source
-                        .enums
-                        .values()
-                        .any(|members| members.contains(id))
-            }
-            E::Reference(_) => false,
-            E::Struct(_, fields) => fields.iter().all(|(_, value)| self.known(value, facts)),
-            E::ConstructorMismatch(_, value) | E::Unwrap(_, value) | E::Field(value, _) => {
-                self.known(value, facts)
-            }
-            E::Operation(_, args) => args.iter().all(|value| self.known(value, facts)),
-            E::Constant(_, value) => {
-                !matches!(value, Value::Uninitialized(_) | Value::Reference(_))
-            }
-            _ => true,
-        }
-    }
-
     fn value(&self, expression: &E, facts: &Facts) -> Option<Value> {
-        self.known(expression, facts)
-            .then(|| self.reference.constant_expression(expression, facts).ok())
-            .flatten()
+        abstract_domain::value(&self.reference, expression, facts)
     }
 
     fn expression(&self, expression: &E, facts: &Facts, expected: &Type) -> E {
@@ -257,27 +241,11 @@ impl Compiler<'_> {
     ) -> Option<Value> {
         let args = arguments.iter().cloned().collect::<Option<Vec<_>>>()?;
         let effect = self.effects.effects.get(&target)?;
-        if !effect.reads_state.is_empty()
-            || !effect.writes_state.is_empty()
-            || effect.takes_state_reference
-            || effect.reads_memory
-            || effect.writes_memory
-            || effect.announces_write
-            || effect.emits_event
-            || !effect.unknown.is_empty()
-        {
+        if !abstract_domain::constant_effects(effect) {
             return None;
         }
-        // Internal vector initialization intentionally contains uninitialized
-        // elements. Subsequent compile-time updates can complete the vector.
-        if self.source.functions.contains_key(&target) {
-            self.reference.limits.instructions = 100_000;
-            self.reference
-                .call(&self.source.decoded_name(target), args)
-                .ok()
-        } else {
-            self.reference.constant_external(target, args, ty).ok()
-        }
+        self.reference.limits.instructions = 100_000;
+        abstract_domain::call(&mut self.reference, target, args, ty).ok()
     }
 
     fn fetch(&mut self, target: Symbol, args: &[Option<Value>], ty: &Type) -> Option<Value> {
@@ -416,13 +384,23 @@ impl Compiler<'_> {
                     ..
                 } => {
                     let ty = self.location_type(destination, &types)?;
+                    let diagnostic = !self.trace
+                        && ty == Type::Unit
+                        && self
+                            .effects
+                            .effects
+                            .get(target)
+                            .is_some_and(|effect| effect.diagnostic_only());
                     let values: Vec<_> = arguments
                         .iter()
                         .map(|argument| self.value(argument, &facts))
                         .collect();
-                    let constant = self
-                        .fetch(*target, &values, &ty)
-                        .or_else(|| self.concrete_call(*target, &values, &ty));
+                    let constant = if diagnostic {
+                        Some(Value::Unit)
+                    } else {
+                        self.fetch(*target, &values, &ty)
+                            .or_else(|| self.concrete_call(*target, &values, &ty))
+                    };
                     if let Some(value) = constant {
                         self.assign(&mut facts, destination, Some(value.clone()));
                         instruction = I::Copy(destination.clone(), E::Constant(ty, value));
@@ -528,7 +506,11 @@ impl Compiler<'_> {
     }
 }
 
-pub fn instruction(program: &Program, entry: &crate::stage::Entry) -> Result<Translation> {
+pub fn instruction(
+    program: &Program,
+    entry: &crate::stage::Entry,
+    trace: bool,
+) -> Result<Translation> {
     let mut continuation_program = program.clone();
     let mut child = None;
     for frame in entry.frames.iter().rev() {
@@ -623,6 +605,7 @@ pub fn instruction(program: &Program, entry: &crate::stage::Entry) -> Result<Tra
         fetches: BTreeMap::new(),
         steps: 0,
         depth: 0,
+        trace,
     };
     let mut known = entry.configuration.clone();
     known.extend(entry.inputs.clone());

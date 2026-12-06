@@ -88,6 +88,7 @@ impl Default for Limits {
     }
 }
 
+#[derive(Clone)]
 pub struct Machine<'a> {
     pub program: &'a Program,
     pub globals: BTreeMap<Symbol, Value>,
@@ -262,18 +263,6 @@ impl<'a> Machine<'a> {
             destination: None,
         };
         self.expression(&frame, expression)
-    }
-
-    /// Evaluate an external primitive with a concrete, declared result type.
-    pub(crate) fn constant_external(
-        &mut self,
-        function: Symbol,
-        arguments: Vec<Value>,
-        result: &Type,
-    ) -> Result<Value, FailureKind> {
-        self.external(function, arguments, result)?
-            .coerce(result, self.program)
-            .map_err(Into::into)
     }
 
     fn frame(

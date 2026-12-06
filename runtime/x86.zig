@@ -13,11 +13,10 @@ pub const X86 = struct {
     imports: ?ImportHook = null,
     guest_instructions: u64 = 0,
 
-    pub fn init(allocator: std.mem.Allocator, guest64: bool) !X86 {
+    pub fn init(allocator: std.mem.Allocator) !X86 {
         var self: X86 = .{ .machine = model.Context.init(allocator) };
         errdefer self.machine.deinit();
         try model.initialize(&self.machine);
-        _ = guest64;
         return self;
     }
     pub fn deinit(self: *X86) void {
@@ -33,12 +32,19 @@ pub const X86 = struct {
         @field(self.machine.state, model.registers.seg_hidden_bases)[if (guest64) @as(usize, 5) else 4] = address;
         if (guest64) @field(self.machine.state, model.registers.msrs)[2] = address;
     }
-    pub fn step(self: *X86) rt.Error!void {
-        return self.stepAt(try self.pc());
+    fn begin(self: *X86, address: u64) rt.Error!bool {
+        if (self.imports) |hook| if (try hook.before(hook.context, &self.machine, address) == .redirect) return false;
+        return true;
     }
-    pub fn stepAt(self: *X86, address: u64) rt.Error!void {
-        if (self.imports) |hook| if (try hook.before(hook.context, &self.machine, address) == .redirect) return;
-        const known = model.execute(&self.machine, address) catch |failure| {
+    pub fn step(self: *X86) rt.Error!void {
+        const address = try self.pc();
+        if (try self.begin(address)) try self.complete(address, false);
+    }
+    pub fn stepKnown(self: *X86, comptime address: u64, comptime instruction: anytype) rt.Error!void {
+        if (try self.begin(address)) try self.complete(address, instruction(&self.machine));
+    }
+    fn complete(self: *X86, address: u64, result: rt.Error!bool) rt.Error!void {
+        const known = result catch |failure| {
             try rt.commit(&self.machine, false);
             return failure;
         };

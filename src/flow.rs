@@ -1,10 +1,15 @@
 //! Structured Zig control transfers. Guest destinations always come from the
-//! model's canonical PC, and an undiscovered destination selects generic code.
+//! model's canonical PC, and an undiscovered destination requests host code.
 use crate::zig::{Binding, Expression as E, Function, Module, Statement as S, Type};
 
 fn generate(groups: Vec<Vec<u64>>, regions: bool) -> Module {
     let context = || E::Identifier("context".into());
     let mut module = Module::default();
+    module.bindings.push(Binding {
+        name: "model".into(),
+        public: false,
+        value: E::Builtin("import", vec![E::String("semantics.zig".into())]),
+    });
     module.bindings.push(Binding {
         name: "runtime".into(),
         public: false,
@@ -57,7 +62,14 @@ fn generate(groups: Vec<Vec<u64>>, regions: bool) -> Module {
                     Box::new(E::Identifier("runtime".into())),
                     "staged".into(),
                 )),
-                vec![context(), E::Integer(address.into())],
+                vec![
+                    context(),
+                    E::Integer(address.into()),
+                    E::Member(
+                        Box::new(E::Identifier("model".into())),
+                        format!("entry_{address:x}"),
+                    ),
+                ],
             ))];
             if regions {
                 body.push(ready());

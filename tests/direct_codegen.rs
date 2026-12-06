@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use std::collections::BTreeMap;
-use win32wasmify::backend::{self, Profile};
 use win32wasmify::model::Program;
 use win32wasmify::model::{Location, Type};
 use win32wasmify::stage::{Entry, Fetch, Frame, Local};
@@ -19,34 +18,22 @@ fn check(command: &mut Command) {
     );
 }
 
-fn native_objects(directory: &std::path::Path) -> Vec<PathBuf> {
-    let mut sources: Vec<_> = fs::read_dir(directory)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            path.file_name()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .starts_with("isa-part-")
-                && path.extension().is_some_and(|extension| extension == "zig")
-        })
-        .collect();
-    sources.sort();
-    sources
-        .into_iter()
-        .map(|source| {
-            let object = source.with_extension("o");
-            check(
-                Command::new("zig")
-                    .arg("build-obj")
-                    .arg(&source)
-                    .args(["-O", "ReleaseSafe", "-fsingle-threaded"])
-                    .arg(format!("-femit-bin={}", object.display())),
-            );
-            object
-        })
-        .collect()
+fn emit_model(program: &Program, directory: &std::path::Path) {
+    fs::create_dir_all(directory).unwrap();
+    fs::write(
+        directory.join("semantics.zig"),
+        win32wasmify::direct::compile(program).unwrap().to_string(),
+    )
+    .unwrap();
+    for name in ["support.zig", "number.zig", "memory.zig"] {
+        fs::copy(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("runtime")
+                .join(name),
+            directory.join(name),
+        )
+        .unwrap();
+    }
 }
 
 #[test]
@@ -175,18 +162,16 @@ fn large_model_functions_use_compiled_control_flow_with_precise_errors() {
         "build/integration/direct-groups-{}",
         std::process::id()
     ));
-    backend::emit_runtime(&program, &directory, Profile::Standard32).unwrap();
+    emit_model(&program, &directory);
     fs::copy(
         root.join("tests/direct/groups.zig"),
         directory.join("test.zig"),
     )
     .unwrap();
-    let objects = native_objects(&directory);
     check(
         Command::new("zig")
             .arg("test")
             .arg(directory.join("test.zig"))
-            .args(&objects)
             .args(["-O", "ReleaseSafe", "-fsingle-threaded"]),
     );
     fs::remove_dir_all(directory).unwrap();
@@ -194,13 +179,19 @@ fn large_model_functions_use_compiled_control_flow_with_precise_errors() {
 
 #[test]
 fn typed_model_runs_without_runtime_ir_or_stage_archives() {
+    for trace in [false, true] {
+        check_typed_model(trace);
+    }
+}
+
+fn check_typed_model(trace: bool) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let program = Program::parse(include_str!("direct/types.ir")).unwrap();
     let output = root.join(format!(
         "build/integration/direct-types-{}",
         std::process::id()
     ));
-    backend::emit_runtime(&program, &output, Profile::Standard32).unwrap();
+    emit_model(&program, &output);
     let symbol = |name: &str| program.find(name).unwrap();
     let entry = Entry {
         address: 0x10000,
@@ -257,11 +248,16 @@ fn typed_model_runs_without_runtime_ir_or_stage_archives() {
         configuration: BTreeMap::new(),
         code: BTreeMap::new(),
     };
+    let translated = win32wasmify::translate::instruction(&program, &entry, trace).unwrap();
+    let compiled_entry = translated.entry(&entry);
+    let mut combined = translated.program;
+    combined.functions.extend(program.functions.clone());
     fs::write(
         output.join("semantics.zig"),
         win32wasmify::direct::compile_with_entries(
-            &program,
-            &BTreeMap::from([(entry.address, entry)]),
+            &combined,
+            &BTreeMap::from([(entry.address, compiled_entry)]),
+            trace,
         )
         .unwrap()
         .to_string(),

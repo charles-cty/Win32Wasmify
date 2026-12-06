@@ -19,6 +19,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub version: u32,
+    pub trace: bool,
     pub model: String,
     pub abi: serde_json::Value,
     pub address: serde_json::Value,
@@ -157,6 +158,7 @@ impl Compiler {
         for source in [
             &include_bytes!("service.rs")[..],
             &include_bytes!("translate.rs")[..],
+            &include_bytes!("abstract_domain.rs")[..],
             &include_bytes!("direct.rs")[..],
             &include_bytes!("execute.rs")[..],
             &include_bytes!("value.rs")[..],
@@ -192,7 +194,7 @@ impl Compiler {
         if request.version != 1
             || request.model != self.model.identity
             || request.code_length == 0
-            || request.code_length > 15
+            || request.code_length > 128
             || request.code_length > request.code.len()
         {
             return Err("Invalid host translation request".into());
@@ -226,18 +228,49 @@ impl Compiler {
             request.code[..request.code_length].to_vec(),
             crate::memory::Permissions::READ_EXECUTE,
         )?;
-        let entry = crate::stage::instruction(cpu, address)?
+        let mut entries = BTreeMap::new();
+        let entry = crate::stage::instruction(cpu.clone(), address)?
             .ok_or("Instruction is outside the model execution profile")?;
+        entries.insert(address, entry);
+        // Decoders only suggest nearby entries. Each entry is staged through
+        // Sail, guarded independently, and misses still accept any byte address.
+        let mut addresses = std::collections::BTreeSet::new();
+        for bitness in [32, 64] {
+            let mut decoder = iced_x86::Decoder::with_ip(
+                bitness,
+                &request.code[..request.code_length],
+                address,
+                iced_x86::DecoderOptions::NONE,
+            );
+            while decoder.can_decode() && addresses.len() < 16 {
+                let instruction = decoder.decode();
+                if !instruction.is_invalid() {
+                    addresses.insert(instruction.ip());
+                }
+            }
+        }
+        for candidate in addresses {
+            if candidate == address || entries.len() >= 16 {
+                continue;
+            }
+            if let Some(entry) = crate::stage::instruction(cpu.clone(), candidate)? {
+                entries.insert(candidate, entry);
+            }
+        }
+        let entry = &entries[&address];
         let key = serde_json::to_vec(&(
             &self.identity,
             &self.model.identity,
             1u32,
             abi,
             self.profile,
+            request.trace,
             address,
             &entry.inputs,
             &entry.configuration,
             &entry.code,
+            request.code_length,
+            &request.code,
         ))?;
         use sha2::Digest;
         let published = self
@@ -264,8 +297,18 @@ impl Compiler {
         let directory = &pending.0;
         fs::create_dir(directory)?;
         let output = directory.join("code.wasm");
-        let translation = crate::translate::instruction(&self.model, &entry)?;
-        let module = crate::direct::compile_translation(&translation, &entry)?;
+        let compile_entries = |entries: &BTreeMap<u64, crate::stage::Entry>| {
+            let (program, compiled) = crate::translate::batch(&self.model, entries, request.trace)?;
+            crate::direct::compile_with_entries(&program, &compiled, request.trace)
+        };
+        let module = compile_entries(&entries).or_else(|failure| {
+            if entries.len() == 1 {
+                return Err(failure);
+            }
+            // Optional discovery cannot make a supported current entry fail.
+            entries.retain(|pc, _| *pc == address);
+            compile_entries(&entries)
+        })?;
         fs::write(directory.join("semantics.zig"), module.to_string())?;
         for (name, source) in [
             ("main.zig", include_str!("../runtime/code-entry.zig")),
@@ -286,19 +329,6 @@ impl Compiler {
         ] {
             fs::write(directory.join(name), source)?;
         }
-        let mut alias = crate::zig::Module::default();
-        alias.bindings.push(crate::zig::Binding {
-            name: "registers".into(),
-            public: true,
-            value: crate::zig::Expression::Member(
-                Box::new(crate::zig::Expression::Builtin(
-                    "import",
-                    vec![crate::zig::Expression::String("semantics.zig".into())],
-                )),
-                "registers".into(),
-            ),
-        });
-        fs::write(directory.join("isa.zig"), alias.to_string())?;
         let target = if self.profile == Profile::WaniNative64 {
             "wasm64-freestanding"
         } else {
@@ -343,7 +373,13 @@ impl Compiler {
                 "--import-table",
                 "--export=w32w_code_enter",
                 "--export=w32w_code_abi",
-                "--strip-debug",
+                "--export=w32w_code_count",
+                "--export=w32w_code_address",
+                if request.trace {
+                    "--strip-debug"
+                } else {
+                    "--strip-all"
+                },
             ])
             .arg(&object)
             .arg("-o")
@@ -363,6 +399,31 @@ impl Compiler {
             abi: abi.to_string(),
             module: published_output,
         })
+    }
+
+    pub fn serve_binary(
+        &self,
+        mut input: impl std::io::Read,
+        mut output: impl Write,
+    ) -> Result<()> {
+        loop {
+            let mut header = [0u8; 4];
+            if input.read(&mut header[..1])? == 0 {
+                return Ok(());
+            }
+            input.read_exact(&mut header[1..])?;
+            let length = u32::from_le_bytes(header) as usize;
+            if length == 0 || length > 32768 {
+                return Err("Invalid translation frame length".into());
+            }
+            let mut request = vec![0; length];
+            input.read_exact(&mut request)?;
+            let response = self.compile(serde_json::from_slice(&request)?)?;
+            let module = fs::read(response.module)?;
+            output.write_all(&u32::try_from(module.len())?.to_le_bytes())?;
+            output.write_all(&module)?;
+            output.flush()?;
+        }
     }
 
     pub fn serve(&self, input: impl BufRead, mut output: impl Write) -> Result<()> {

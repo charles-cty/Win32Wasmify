@@ -32,12 +32,12 @@ test "partial evaluation becomes direct calls with guarded effects" {
     try model.functions.store(&ctx, try model.rt.integer(&ctx, "9"));
     try std.testing.expect(try model.execute(&ctx, 0x10000));
     try std.testing.expectEqual(@as(u32, 17), try @field(ctx.state, model.registers.wide).toInt(u32));
-    try std.testing.expectEqual(@as(usize, 1), ctx.events.items.len);
+    try std.testing.expectEqual(@as(usize, @intFromBool(model.trace_enabled)), ctx.events.items.len);
     try model.functions.store(&ctx, try model.rt.integer(&ctx, "9"));
     try ctx.memory.protect(0x10000, 1, .read_write);
     try ctx.memory.write(0x10000, &.{0x91});
     try ctx.memory.protect(0x10000, 1, .read_execute);
     try std.testing.expect(!try model.execute(&ctx, 0x10000));
     try std.testing.expectEqual(@as(u32, 9), try @field(ctx.state, model.registers.wide).toInt(u32));
-    try std.testing.expectEqual(@as(usize, 1), ctx.events.items.len);
+    try std.testing.expectEqual(@as(usize, @intFromBool(model.trace_enabled)), ctx.events.items.len);
 }

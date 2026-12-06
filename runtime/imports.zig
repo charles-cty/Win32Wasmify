@@ -1,7 +1,7 @@
 //! Loader-owned Win32 entries adapt APIs; architectural returns execute in Sail.
 const std = @import("std");
-const vm = @import("machine.zig");
-const v = vm.values;
+const vm = @import("semantics.zig");
+const v = vm.rt;
 const abi = @import("abi.zig");
 const X86 = @import("x86.zig").X86;
 const lookup = @import("lookup.zig");
@@ -79,7 +79,7 @@ pub const Bridge = struct {
     pub fn hook(self: *Bridge) X86.ImportHook {
         return .{ .context = self, .before = before, .after = after };
     }
-    fn before(context: *anyopaque, machine: *vm.Machine, address: u64) v.Error!X86.Action {
+    fn before(context: *anyopaque, machine: *vm.Context, address: u64) v.Error!X86.Action {
         const self: *Bridge = @ptrCast(@alignCast(context));
         if (self.loader) |manager| {
             if (manager.accepts(address)) {
@@ -124,7 +124,7 @@ pub const Bridge = struct {
         return .proceed;
     }
 
-    fn advanceLoader(self: *Bridge, machine: *vm.Machine) v.Error!X86.Action {
+    fn advanceLoader(self: *Bridge, machine: *vm.Context) v.Error!X86.Action {
         const manager = self.loader orelse return error.InvalidModel;
         const completed = (try manager.advance(machine)) orelse return .redirect;
         if (completed.kind == .notification) {
@@ -157,7 +157,7 @@ pub const Bridge = struct {
         return if (self.loader) |manager| manager.registry() else self.registry;
     }
 
-    fn lastError(self: *const Bridge, machine: *vm.Machine) v.Error!u32 {
+    fn lastError(self: *const Bridge, machine: *vm.Context) v.Error!u32 {
         var bytes: [4]u8 = undefined;
         try machine.memory.readInto(self.last_error_address, &bytes, false);
         return std.mem.readInt(u32, &bytes, .little);
@@ -167,15 +167,15 @@ pub const Bridge = struct {
         if (self.pending_return == address) self.pending_return = null;
     }
 
-    fn output(machine: *vm.Machine, address: u64, length: usize) v.Error!void {
+    fn output(machine: *vm.Context, address: u64, length: usize) v.Error!void {
         if (address != 0) try machine.memory.checkRange(address, length, .write);
     }
-    fn put64(machine: *vm.Machine, address: u64, value: u64) v.Error!void {
+    fn put64(machine: *vm.Context, address: u64, value: u64) v.Error!void {
         var bytes: [8]u8 = undefined;
         std.mem.writeInt(u64, &bytes, value, .little);
         try machine.memory.write(address, &bytes);
     }
-    fn string(allocator: v.Allocator, machine: *vm.Machine, address: u64, comptime wide: bool) v.Error!u64 {
+    fn string(allocator: v.Allocator, machine: *vm.Context, address: u64, comptime wide: bool) v.Error!u64 {
         if (address == 0) return 0;
         const Unit = if (wide) u16 else u8;
         var result: std.ArrayList(Unit) = .empty;
@@ -189,7 +189,7 @@ pub const Bridge = struct {
         return error.Limit;
     }
 
-    fn invoke(self: *Bridge, allocator: v.Allocator, machine: *vm.Machine, api: Api, args: []const u64) v.Error!u64 {
+    fn invoke(self: *Bridge, allocator: v.Allocator, machine: *vm.Context, api: Api, args: []const u64) v.Error!u64 {
         switch (api) {
             .get_last_error => {
                 var bytes: [4]u8 = undefined;
@@ -224,12 +224,12 @@ pub const Bridge = struct {
             else => return if (comptime profile.uses_sdk) self.invokeSdk(allocator, machine, api, args) else error.Capability,
         }
     }
-    fn setLastError(self: *Bridge, machine: *vm.Machine, value: u32) v.Error!void {
+    fn setLastError(self: *Bridge, machine: *vm.Context, value: u32) v.Error!void {
         var bytes: [4]u8 = undefined;
         std.mem.writeInt(u32, &bytes, value, .little);
         try machine.memory.write(self.last_error_address, &bytes);
     }
-    fn invokeSdk(self: *Bridge, allocator: v.Allocator, machine: *vm.Machine, api: Api, args: []const u64) v.Error!u64 {
+    fn invokeSdk(self: *Bridge, allocator: v.Allocator, machine: *vm.Context, api: Api, args: []const u64) v.Error!u64 {
         return switch (api) {
             .get_last_error, .set_last_error, .get_module_handle_a, .get_module_handle_w, .get_proc_address, .exit_process, .load_library_a, .load_library_w, .free_library => unreachable,
             .get_std_handle => w32w_GetStdHandle(@intCast(args[0])),

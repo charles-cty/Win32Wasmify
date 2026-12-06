@@ -49,7 +49,7 @@ pub fn run(config: Image, bytes: []const u8, thunks: []const u8, thread: []const
 fn execute(config: Image, bytes: []const u8, thunks: []const u8, thread: []const u8, files: []const u8) !i32 {
     const allocator = std.heap.wasm_allocator;
     if ((config.profile == .wani_native64) != memory.native64) return error.InvalidModel;
-    var cpu = try X86.init(allocator, config.guest64);
+    var cpu = try X86.init(allocator);
     defer cpu.deinit();
     var bridge: imports.Bridge = .{ .allocator = allocator, .guest64 = config.guest64, .entries = config.imports, .registry = .{ .modules = config.lookup }, .last_error_address = config.thread.last_error };
     defer {

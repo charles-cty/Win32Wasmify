@@ -17,3 +17,5 @@ for (let iteration = 0; iteration < 2; iteration++) {
     }
 }
 console.log(`Compiled loader: ${process.argv[3]} returned 13 twice`);
+
+runtime.close();

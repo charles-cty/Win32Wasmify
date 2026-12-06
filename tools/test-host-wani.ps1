@@ -21,7 +21,7 @@ if (![IO.Path]::IsPathFullyQualified($WorkDirectory) -or $WorkDirectory.StartsWi
 }
 New-Item -ItemType Directory -Path $WorkDirectory -Force | Out-Null
 # Source paths can cross the workspace boundary only for these copies.
-foreach ($name in @('semantics.zig', 'isa.zig')) {
+foreach ($name in @('semantics.zig')) {
     Copy-Item -LiteralPath (Join-Path $GeneratedSource $name) -Destination $WorkDirectory
 }
 foreach ($name in @('support.zig', 'number.zig', 'translation.zig', 'translation-exports.zig')) {

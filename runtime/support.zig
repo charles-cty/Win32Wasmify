@@ -21,30 +21,6 @@ pub fn statusError(status: u32) Error {
     return model_errors[status - 1];
 }
 
-fn ModelResult(comptime function: anytype) type {
-    const signature = @typeInfo(@TypeOf(function)).@"fn";
-    return @typeInfo(signature.params[2].type.?).pointer.child;
-}
-
-pub fn callModel(comptime function: anytype, ctx: anytype, input: anytype) Error!ModelResult(function) {
-    const signature = @typeInfo(@TypeOf(function)).@"fn";
-    const Arguments = @typeInfo(signature.params[1].type.?).pointer.child;
-    var arguments: Arguments = undefined;
-    inline for (std.meta.fields(Arguments), 0..) |field, offset| @field(arguments, field.name) = input[offset];
-    var result: ModelResult(function) = undefined;
-    const status = function(ctx, &arguments, &result);
-    if (status != 0) return if (status <= model_errors.len) model_errors[status - 1] else error.InvalidModel;
-    return result;
-}
-
-pub fn enterModel(comptime function: anytype, ctx: anytype, input: anytype, result: anytype) u32 {
-    var arguments: std.meta.ArgsTuple(@TypeOf(function)) = undefined;
-    arguments[0] = ctx;
-    inline for (std.meta.fields(@typeInfo(@TypeOf(input)).pointer.child), 0..) |field, offset| arguments[offset + 1] = @field(input.*, field.name);
-    result.* = @call(.never_inline, function, arguments) catch |failure| return modelStatus(failure);
-    return 0;
-}
-
 pub fn Context(comptime State: type) type {
     const fields = std.meta.fields(State);
     return struct {
@@ -70,12 +46,17 @@ pub fn Context(comptime State: type) type {
             self.work.deinit();
         }
         pub fn log(self: *Self, message: []const u8) Error!void {
+            if (comptime !@import("semantics.zig").trace_enabled) return;
+            _ = try self.record(message);
+        }
+        fn record(self: *Self, message: []const u8) Error![]const u8 {
             const owned = try self.allocator.dupe(u8, message);
             errdefer self.allocator.free(owned);
             try self.events.append(self.allocator, owned);
+            return owned;
         }
         pub fn scalarRegister(self: *const Self, wanted: []const u8) Error!u64 {
-            const model = @import("isa.zig");
+            const model = @import("semantics.zig");
             inline for (std.meta.fields(@TypeOf(model.registers))) |field| {
                 const state_field = @field(model.registers, field.name);
                 const T = @TypeOf(@field(self.state, state_field));
@@ -86,7 +67,7 @@ pub fn Context(comptime State: type) type {
             return error.InvalidModel;
         }
         pub fn setScalarRegister(self: *Self, wanted: []const u8, value: u64) Error!void {
-            const model = @import("isa.zig");
+            const model = @import("semantics.zig");
             inline for (std.meta.fields(@TypeOf(model.registers))) |field| {
                 const state_field = @field(model.registers, field.name);
                 const T = @TypeOf(@field(self.state, state_field));
@@ -106,8 +87,7 @@ pub fn Context(comptime State: type) type {
                 if (std.meta.activeTag(exception) == @field(std.meta.Tag(@TypeOf(exception)), field.name)) {
                     if (field.type == []const u8) {
                         const message = @field(exception, field.name);
-                        try self.log(message);
-                        self.last_message = self.events.items[self.events.items.len - 1];
+                        self.last_message = try self.record(message);
                         if (std.mem.startsWith(u8, message, "Model error: ")) return error.Capability;
                         if (std.mem.startsWith(u8, message, "Fault: ")) return error.ArchitecturalFault;
                         return error.ModelExit;
@@ -127,7 +107,7 @@ pub fn Context(comptime State: type) type {
         pub fn checkpoint(self: *Self) Error!Checkpoint {
             var result: Checkpoint = .{ .arena = .init(self.allocator), .state = self.state };
             errdefer result.deinit();
-            const model = @import("isa.zig");
+            const model = @import("semantics.zig");
             inline for (std.meta.fields(@TypeOf(model.registers))) |field| {
                 const state_field = @field(model.registers, field.name);
                 @field(result.state, state_field) = try clone(result.arena.allocator(), @field(self.state, state_field));
@@ -137,7 +117,7 @@ pub fn Context(comptime State: type) type {
             return result;
         }
         pub fn restoreCheckpoint(self: *Self, saved: *const Checkpoint) Error!void {
-            const model = @import("isa.zig");
+            const model = @import("semantics.zig");
             inline for (std.meta.fields(@TypeOf(model.registers))) |field| {
                 const state_field = @field(model.registers, field.name);
                 @field(self.state, state_field) = @field(saved.state, state_field);

@@ -14,6 +14,12 @@ pub enum Profile {
     WaniNative64,
 }
 
+pub struct EmitOptions<'a> {
+    pub profile: Profile,
+    pub hints: &'a crate::hints::Hints,
+    pub trace: bool,
+}
+
 fn configuration_expression(value: &serde_json::Value, field: &str) -> Expression {
     match value {
         serde_json::Value::Null => Expression::Null,
@@ -56,27 +62,16 @@ impl Profile {
     }
 }
 
-pub fn emit_runtime(
-    program: &Program,
-    directory: &Path,
-    profile: Profile,
-) -> Result<(), Box<dyn std::error::Error>> {
-    emit_units(program, directory, profile, &Default::default(), None)
-}
-
 fn emit_units(
     program: &Program,
     directory: &Path,
     profile: Profile,
     entries: &std::collections::BTreeMap<u64, crate::stage::Entry>,
-    guest64: Option<bool>,
+    guest64: bool,
+    trace: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(directory)?;
-    let units = if let Some(guest64) = guest64 {
-        crate::direct::compile_application(program, entries, guest64)?
-    } else {
-        crate::direct::compile_units(program, entries)?
-    };
+    let units = crate::direct::compile_application(program, entries, guest64, trace)?;
     for (name, unit) in units {
         fs::write(directory.join(name), unit.to_string())?;
     }
@@ -91,7 +86,6 @@ fn emit_units(
             "translation-exports.zig",
             include_str!("../runtime/translation-exports.zig"),
         ),
-        ("machine.zig", include_str!("../runtime/machine.zig")),
         ("x86.zig", include_str!("../runtime/x86.zig")),
         ("abi.zig", include_str!("../runtime/abi.zig")),
         ("imports.zig", include_str!("../runtime/imports.zig")),
@@ -203,8 +197,11 @@ pub fn emit_pe_with_hints(
             resources: &[],
         },
         directory,
-        profile,
-        hints,
+        EmitOptions {
+            profile,
+            hints,
+            trace: false,
+        },
     )
 }
 
@@ -214,9 +211,13 @@ pub fn emit_process(
     base: u64,
     inputs: crate::loader::Inputs<'_>,
     directory: &Path,
-    profile: Profile,
-    hints: &crate::hints::Hints,
+    options: EmitOptions<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let EmitOptions {
+        profile,
+        hints,
+        trace,
+    } = options;
     hints.validate()?;
     use crate::pe::{Architecture, PeError};
     let mut resource_bytes = Vec::new();
@@ -427,7 +428,8 @@ pub fn emit_process(
         directory,
         profile,
         &entries,
-        Some(image.architecture == Architecture::X64),
+        image.architecture == Architecture::X64,
+        trace,
     )?;
     fs::write(
         directory.join("blocks.zig"),

@@ -7,3 +7,5 @@ for (let iteration = 0; iteration < 2; iteration++) {
     assert.equal(runtime.instance.exports.translation_failure(), 0);
 }
 console.log(`Host-compiled PE returned 13 twice; ${runtime.compilations} runtime code modules.`);
+
+runtime.close();

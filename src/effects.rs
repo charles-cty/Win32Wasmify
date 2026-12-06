@@ -23,6 +23,19 @@ pub struct Effects {
 }
 
 impl Effects {
+    pub fn diagnostic_only(&self) -> bool {
+        self.emits_event
+            && self.writes_state.is_empty()
+            && !self.takes_state_reference
+            && !self.reads_memory
+            && !self.writes_memory
+            && !self.announces_write
+            && !self.may_raise
+            && !self.may_fail
+            && !self.chooses_undefined
+            && self.unknown.is_empty()
+    }
+
     pub fn merge(&mut self, other: &Self) {
         self.reads_state.extend(&other.reads_state);
         self.writes_state.extend(&other.writes_state);

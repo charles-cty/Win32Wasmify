@@ -1,15 +1,15 @@
 //! Guest callback frames suspend an API call without nesting the host executor.
 const std = @import("std");
-const vm = @import("machine.zig");
-const v = vm.values;
+const vm = @import("semantics.zig");
+const v = vm.rt;
 const abi = @import("abi.zig");
 
 pub const Frame = struct {
-    saved: vm.Machine.Checkpoint,
+    saved: vm.Context.Checkpoint,
     continuation: u64,
     return_stack: u64,
 
-    pub fn begin(machine: *vm.Machine, guest64: bool, continuation: u64, target: u64, arguments: []const u64) v.Error!Frame {
+    pub fn begin(machine: *vm.Context, guest64: bool, continuation: u64, target: u64, arguments: []const u64) v.Error!Frame {
         std.debug.assert(arguments.len <= 4);
         var saved = try machine.checkpoint();
         errdefer saved.deinit();
@@ -31,7 +31,7 @@ pub const Frame = struct {
         return .{ .saved = saved, .continuation = continuation, .return_stack = stack + if (guest64) @as(u64, 8) else (arguments.len + 1) * 4 };
     }
 
-    pub fn complete(self: *Frame, machine: *vm.Machine) v.Error!u64 {
+    pub fn complete(self: *Frame, machine: *vm.Context) v.Error!u64 {
         if (try abi.register(machine, "rip") != self.continuation) return error.InvalidModel;
         if (try abi.register(machine, "rsp") != self.return_stack) return error.Capability;
         const result = try abi.register(machine, "rax");
@@ -44,7 +44,7 @@ pub const Frame = struct {
     }
 };
 
-fn pointer(machine: *vm.Machine, guest64: bool, address: u64, value: u64) v.Error!void {
+fn pointer(machine: *vm.Context, guest64: bool, address: u64, value: u64) v.Error!void {
     if (!guest64 and value > std.math.maxInt(u32)) return error.Capability;
     var bytes: [8]u8 = undefined;
     std.mem.writeInt(u64, &bytes, value, .little);

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { Worker } from "node:worker_threads";
 
 function unsigned(bytes, cursor) {
     let result = 0, shift = 0;
@@ -32,6 +32,10 @@ function layout(module) {
 
 export function instantiate(application, { compiler, model, cache }) {
     const modules = new Map();
+    const control = new Int32Array(new SharedArrayBuffer(8));
+    const output = new Uint8Array(new SharedArrayBuffer(1024 * 1024));
+    const service = new Worker(new URL("./compiler-worker.mjs", import.meta.url), { execArgv: [], workerData: { compiler, model, cache, control: control.buffer, output: output.buffer } });
+    service.unref();
     let instance;
     let compilations = 0;
     const translate = (context, request, length) => {
@@ -48,10 +52,12 @@ export function instantiate(application, { compiler, model, cache }) {
                 if (status !== 1) return status;
             }
         }
-        const result = spawnSync(compiler, ["serve", model, cache, "standard32"], { input: text + "\n", encoding: "utf8", maxBuffer: 1024 * 1024 });
-        if (result.error) throw result.error;
-        if (result.status !== 0) throw new Error(result.stderr);
-        const response = JSON.parse(result.stdout);
+        Atomics.store(control, 0, 0);
+        service.postMessage({ request: text });
+        if (Atomics.wait(control, 0, 0, 300000) === "timed-out") throw new Error("Host compiler deadline exceeded");
+        const reply = new TextDecoder().decode(output.subarray(0, Atomics.load(control, 1)));
+        if (Atomics.load(control, 0) !== 1) throw new Error(reply);
+        const response = JSON.parse(reply);
         if (response.error) throw new Error(response.error);
         const module = new WebAssembly.Module(readFileSync(response.module));
         const allocation = layout(module);
@@ -73,12 +79,17 @@ export function instantiate(application, { compiler, model, cache }) {
         if (BigInt.asUintN(64, code.exports.w32w_code_abi()) !== BigInt(response.abi)) throw new Error("Compiled code-module ABI mismatch");
         code.exports.__wasm_apply_data_relocs?.();
         code.exports.__wasm_call_ctors?.();
-        modules.set(address.toString(), [...(previous ?? []), code]);
+        const count = code.exports.w32w_code_count();
+        if (count < 1 || count > 16) throw new Error("Invalid code-module entry count");
+        for (let index = 0; index < count; index++) {
+            const key = BigInt.asUintN(64, code.exports.w32w_code_address(index)).toString();
+            modules.set(key, [...(modules.get(key) ?? []), code]);
+        }
         compilations++;
         const status = code.exports.w32w_code_enter(context, address);
         if (status === 1) throw new Error("Newly compiled instruction failed its validity guard");
         return status;
     };
     instance = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(application)), { wani_v5: { translate } });
-    return { instance, get compilations() { return compilations; } };
+    return { instance, close() { service.postMessage({ close: true }); }, get compilations() { return compilations; } };
 }

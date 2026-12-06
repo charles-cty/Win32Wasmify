@@ -1,7 +1,7 @@
 //! Runtime DLL transactions share one executor and keep guest callbacks explicit.
 const std = @import("std");
-const vm = @import("machine.zig");
-const v = vm.values;
+const vm = @import("semantics.zig");
+const v = vm.rt;
 const mem = @import("memory.zig");
 const pe = @import("pe.zig");
 const lookup = @import("lookup.zig");
@@ -148,7 +148,7 @@ pub const Manager = struct {
         return self.transactions.items.len - 1;
     }
 
-    pub fn load(self: *Manager, machine: *vm.Machine, entry: u64, name: []const u8) v.Error!void {
+    pub fn load(self: *Manager, machine: *vm.Context, entry: u64, name: []const u8) v.Error!void {
         const transaction = try self.appendTransaction(.load, entry);
         if (name.len == 0) {
             self.transactions.items[transaction].failure = 126;
@@ -205,7 +205,7 @@ pub const Manager = struct {
         }
     }
 
-    fn obtain(self: *Manager, machine: *vm.Machine, name: []const u8, transaction: usize) v.Error!?Id {
+    fn obtain(self: *Manager, machine: *vm.Context, name: []const u8, transaction: usize) v.Error!?Id {
         if (self.find(name)) |id| {
             if (self.modules.items[id].state == .detaching) return error.Capability;
             return id;
@@ -280,7 +280,7 @@ pub const Manager = struct {
         try self.modules.items[owner].dependencies.append(self.allocator, target);
     }
 
-    fn prepare(self: *Manager, machine: *vm.Machine, transaction: usize) v.Error!void {
+    fn prepare(self: *Manager, machine: *vm.Context, transaction: usize) v.Error!void {
         for (self.transactions.items[transaction].created.items) |id| {
             const image = self.modules.items[id].image.?;
             const imports = image.imports(self.allocator) catch |failure| {
@@ -350,14 +350,14 @@ pub const Manager = struct {
         return 0x1000 / self.width();
     }
 
-    fn pointer(self: *const Manager, machine: *vm.Machine, address: u64, value: u64) v.Error!void {
+    fn pointer(self: *const Manager, machine: *vm.Context, address: u64, value: u64) v.Error!void {
         if (!self.guest64 and value > std.math.maxInt(u32)) return error.Capability;
         var bytes: [8]u8 = undefined;
         std.mem.writeInt(u64, &bytes, value, .little);
         try machine.memory.write(address, bytes[0..self.width()]);
     }
 
-    fn readPointer(self: *const Manager, machine: *vm.Machine, address: u64) v.Error!u64 {
+    fn readPointer(self: *const Manager, machine: *vm.Context, address: u64) v.Error!u64 {
         var bytes: [8]u8 = @splat(0);
         try machine.memory.readInto(address, bytes[0..self.width()], false);
         return std.mem.readInt(u64, &bytes, .little);
@@ -466,7 +466,7 @@ pub const Manager = struct {
         return address == self.continuation and self.transactions.items.len != 0 and self.transactions.items[self.transactions.items.len - 1].frame != null;
     }
 
-    pub fn returned(self: *Manager, machine: *vm.Machine) v.Error!void {
+    pub fn returned(self: *Manager, machine: *vm.Context) v.Error!void {
         const index = self.transactions.items.len - 1;
         var frame = self.transactions.items[index].frame orelse return error.InvalidModel;
         self.transactions.items[index].frame = null;
@@ -502,7 +502,7 @@ pub const Manager = struct {
         self.transactions.items[transaction].reason = 0;
     }
 
-    pub fn advance(self: *Manager, machine: *vm.Machine) v.Error!?Completion {
+    pub fn advance(self: *Manager, machine: *vm.Context) v.Error!?Completion {
         const index = self.transactions.items.len - 1;
         while (true) {
             if (self.transactions.items[index].cursor == self.transactions.items[index].order.items.len) {
@@ -576,7 +576,7 @@ pub const Manager = struct {
         return try self.finish(machine, index);
     }
 
-    fn release(self: *Manager, machine: *vm.Machine, id: Id) v.Error!void {
+    fn release(self: *Manager, machine: *vm.Context, id: Id) v.Error!void {
         const module = &self.modules.items[id];
         if (module.tls_slot) |slot| {
             try self.pointer(machine, self.thread_base + 0x3000 + slot * self.width(), 0);
@@ -590,7 +590,7 @@ pub const Manager = struct {
         module.state = .unloaded;
     }
 
-    fn finish(self: *Manager, machine: *vm.Machine, index: usize) v.Error!Completion {
+    fn finish(self: *Manager, machine: *vm.Context, index: usize) v.Error!Completion {
         const transaction = &self.transactions.items[index];
         var result: u64 = if (transaction.failure == null) 1 else 0;
         switch (transaction.mode) {

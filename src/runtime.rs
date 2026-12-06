@@ -7,6 +7,7 @@ use crate::execute::{Failure, FailureKind, Machine};
 use crate::model::Program;
 use crate::value::{Bits, Value};
 
+#[derive(Clone)]
 pub struct X86<'a> {
     pub machine: Machine<'a>,
     pub guest_instructions: u64,

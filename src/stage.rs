@@ -8,7 +8,7 @@ use crate::model::{Location, Program, Symbol, Type};
 use crate::runtime::X86;
 use crate::value::Value;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct State {
     known: BTreeSet<Symbol>,
     pub inputs: BTreeMap<Symbol, Value>,

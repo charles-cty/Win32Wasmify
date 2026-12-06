@@ -7,7 +7,7 @@ extern "wani_v5" fn translate(ctx: *model.Context, request: [*]const u8, bytes: 
 pub fn fingerprint() u64 {
     return comptime contract: {
         @setEvalBranchQuota(2_000_000);
-        var result: u64 = 0x5733325700000001;
+        var result: u64 = 0x5733325700000002 ^ @as(u64, @intFromBool(model.trace_enabled));
         const sources = model.model_identity ++ @import("builtin").zig_version_string ++
             @embedFile("support.zig") ++ @embedFile("number.zig") ++ @embedFile("memory.zig") ++
             @embedFile("translation.zig");
@@ -25,7 +25,7 @@ pub fn fingerprint() u64 {
 }
 
 pub fn resolve(ctx: *model.Context, address: u64) rt.Error!void {
-    var code: [15]u16 = @splat(0);
+    var code: [128]u16 = @splat(0);
     var first: [1]u8 = undefined;
     try ctx.memory.readInto(address, &first, true);
     code[0] = first[0];
@@ -44,7 +44,7 @@ pub fn resolve(ctx: *model.Context, address: u64) rt.Error!void {
     }
     var buffer: [32768]u8 = undefined;
     var writer = std.Io.Writer.fixed(&buffer);
-    std.json.Stringify.value(.{ .version = 1, .model = model.model_identity, .abi = fingerprint(), .address = address, .state = ctx.state, .code = code, .code_length = length }, .{ .emit_nonportable_numbers_as_strings = true }, &writer) catch return error.Limit;
+    std.json.Stringify.value(.{ .version = 1, .trace = model.trace_enabled, .model = model.model_identity, .abi = fingerprint(), .address = address, .state = ctx.state, .code = code, .code_length = length }, .{ .emit_nonportable_numbers_as_strings = true }, &writer) catch return error.Limit;
     const status = translate(ctx, buffer[0..writer.end].ptr, writer.end);
     if (status == 0) return;
     if (status == 1) return error.InvalidModel;
