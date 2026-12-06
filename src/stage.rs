@@ -2,12 +2,9 @@
 //! inputs suspend evaluation at an exact model instruction boundary.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use serde::Serialize;
-
 use crate::execute::{Failure, FailureKind};
 use crate::memory::{Access, MemoryEvent};
 use crate::model::{Location, Program, Symbol, Type};
-use crate::residual::Literal;
 use crate::runtime::X86;
 use crate::value::Value;
 
@@ -72,14 +69,14 @@ impl State {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 pub struct Local {
     pub symbol: Symbol,
     pub ty: Type,
-    pub value: Literal,
+    pub value: Value,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 pub struct Frame {
     pub function: Symbol,
     pub pc: usize,
@@ -87,26 +84,24 @@ pub struct Frame {
     pub destination: Option<Location>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 pub struct Fetch {
     pub address: u64,
     pub bytes: Vec<u8>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 pub struct Entry {
     pub address: u64,
     pub model_steps: u64,
-    pub inputs: BTreeMap<Symbol, Literal>,
+    pub inputs: BTreeMap<Symbol, Value>,
     pub fetches: Vec<Fetch>,
-    pub writes: BTreeMap<Symbol, Literal>,
+    pub writes: BTreeMap<Symbol, Value>,
     pub frames: Vec<Frame>,
     pub dynamic_input: Option<Symbol>,
     pub operation: Option<String>,
     pub events: Vec<String>,
-    #[serde(skip)]
     pub configuration: BTreeMap<Symbol, Value>,
-    #[serde(skip)]
     pub code: BTreeMap<u64, u8>,
 }
 
@@ -173,12 +168,12 @@ pub fn instruction(mut cpu: X86<'_>, address: u64) -> Result<Option<Entry>, Fail
     let inputs = state
         .inputs
         .iter()
-        .map(|(symbol, value)| (*symbol, Literal::from(value)))
+        .map(|(symbol, value)| (*symbol, value.clone()))
         .collect();
     let writes = state
         .writes
         .iter()
-        .map(|symbol| (*symbol, Literal::from(&cpu.machine.globals[symbol])))
+        .map(|symbol| (*symbol, cpu.machine.globals[symbol].clone()))
         .collect();
     let configuration = state
         .known

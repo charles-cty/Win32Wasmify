@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use win32wasmify::backend::{self, Profile};
 use win32wasmify::model::Program;
 use win32wasmify::model::{Location, Type};
-use win32wasmify::residual::Literal;
 use win32wasmify::stage::{Entry, Fetch, Frame, Local};
+use win32wasmify::value::Value;
 
 fn check(command: &mut Command) {
     let result = command.output().unwrap();
@@ -205,8 +205,8 @@ fn typed_model_runs_without_runtime_ir_or_stage_archives() {
     let entry = Entry {
         address: 0x10000,
         model_steps: 1,
-        inputs: BTreeMap::from([(symbol("wide"), Literal::Integer("9".into()))]),
-        writes: BTreeMap::from([(symbol("wide"), Literal::Integer("11".into()))]),
+        inputs: BTreeMap::from([(symbol("wide"), Value::Integer(9.into()))]),
+        writes: BTreeMap::from([(symbol("wide"), Value::Integer(11.into()))]),
         fetches: vec![Fetch {
             address: 0x10000,
             bytes: vec![0x90],
@@ -220,12 +220,12 @@ fn typed_model_runs_without_runtime_ir_or_stage_archives() {
                     Local {
                         symbol: symbol("flag"),
                         ty: Type::Bool,
-                        value: Literal::Bool(true),
+                        value: Value::Bool(true),
                     },
                     Local {
                         symbol: symbol("temporary"),
                         ty: Type::Integer,
-                        value: Literal::Uninitialized(Type::Integer),
+                        value: Value::Uninitialized(Type::Integer),
                     },
                 ],
             },
@@ -237,15 +237,15 @@ fn typed_model_runs_without_runtime_ir_or_stage_archives() {
                     Local {
                         symbol: symbol("condition"),
                         ty: Type::Bool,
-                        value: Literal::Bool(true),
+                        value: Value::Bool(true),
                     },
                     Local {
                         symbol: symbol("value"),
                         ty: Type::Union(symbol("choice")),
-                        value: Literal::Union {
+                        value: Value::Union {
                             ty: symbol("choice"),
                             constructor: symbol("Left"),
-                            payload: Box::new(Literal::Integer("17".into())),
+                            payload: Box::new(Value::Integer(17.into())),
                         },
                     },
                 ],

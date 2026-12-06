@@ -126,7 +126,7 @@ struct Compiler<'a> {
     program: &'a Program,
     globals: BTreeMap<Symbol, Type>,
     locals: BTreeMap<Symbol, Type>,
-    seeds: BTreeMap<Symbol, crate::residual::Literal>,
+    seeds: BTreeMap<Symbol, Value>,
     local_storage: Option<String>,
     extra_functions: Vec<Function>,
     extra_bindings: Vec<Binding>,
@@ -334,8 +334,8 @@ impl Compiler<'_> {
                 id(&name("a", *symbol))
             } else if let Some(seed) = self.seeds.get(symbol) {
                 match seed {
-                    crate::residual::Literal::Uninitialized(_) => E::Undefined,
-                    seed => self.literal(ty, &seed.value()?)?,
+                    Value::Uninitialized(_) => E::Undefined,
+                    seed => self.literal(ty, seed)?,
                 }
             } else {
                 E::Undefined
@@ -907,10 +907,7 @@ fn generate(program: &Program, entries: &BTreeMap<u64, crate::stage::Entry>) -> 
             body.push(S::If {
                 condition: E::BoolNot(Box::new(rt(
                     "equal",
-                    vec![
-                        compiler.variable(*symbol),
-                        compiler.literal(ty, &literal.value()?)?,
-                    ],
+                    vec![compiler.variable(*symbol), compiler.literal(ty, literal)?],
                 ))),
                 body: vec![S::Return(E::Bool(false))],
             });
@@ -936,7 +933,7 @@ fn generate(program: &Program, entries: &BTreeMap<u64, crate::stage::Entry>) -> 
         for (symbol, literal) in &entry.writes {
             body.extend(compiler.store(
                 &Location::Variable(*symbol),
-                compiler.literal(&compiler.globals[symbol], &literal.value()?)?,
+                compiler.literal(&compiler.globals[symbol], literal)?,
             )?);
         }
         for event in &entry.events {

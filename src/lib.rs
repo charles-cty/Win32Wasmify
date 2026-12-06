@@ -14,7 +14,6 @@ pub mod model;
 pub mod modules;
 pub mod pe;
 pub mod primitive;
-pub mod residual;
 pub mod runtime;
 pub mod specialize;
 pub mod stage;
