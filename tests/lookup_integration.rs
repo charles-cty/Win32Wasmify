@@ -115,6 +115,7 @@ fn generated_portable_queries_execute_real_pe_calls_without_wasm_imports() {
             Inputs {
                 executable_name: &executable_name,
                 libraries: &libraries,
+                resources: &[],
             },
             &directory,
             Profile::Standard32,

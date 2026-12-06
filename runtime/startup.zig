@@ -7,7 +7,7 @@ const memory = @import("memory.zig");
 const v = @import("value.zig");
 
 pub const Thread = struct { base: u64, last_error: u64 };
-pub const Module = struct { base: u64, entry: ?u64, tls_directory: ?u64 };
+pub const Module = @import("loader.zig").Initial;
 pub const Counts = struct { callbacks: u64 = 0, dll_calls: u64 = 0 };
 extern "wani_v5" fn process_id(*u32) u32;
 extern "wani_v5" fn thread_id() u32;
@@ -85,7 +85,7 @@ fn detach(context: *flow.Context, guest64: bool, modules: []const Module, stack_
     }
 }
 
-pub fn process(context: *flow.Context, guest64: bool, modules: []const Module, stack_top: u64, exit_code: *const ?u32, counts: *Counts) v.Error!u64 {
+pub fn process(context: *flow.Context, guest64: bool, modules: []const Module, stack_top: u64, exit_code: *const ?u32, counts: *Counts, bridge: ?*@import("imports.zig").Bridge) v.Error!u64 {
     std.debug.assert(modules.len > 0);
     var attached: usize = 1;
     while (attached < modules.len) : (attached += 1) {
@@ -103,9 +103,11 @@ pub fn process(context: *flow.Context, guest64: bool, modules: []const Module, s
         break :exit exit_code.* orelse return error.InvalidModel;
     };
     if (!explicit_exit) {
+        if (bridge) |imports| try imports.notifyLoaded(context, 3, 0, true);
         try detach(context, guest64, modules[1..], stack_top, 3, 0, true, counts);
     }
     counts.callbacks += try callbacks(context, guest64, modules[0], stack_top, 0);
+    if (bridge) |imports| try imports.notifyLoaded(context, 0, 1, explicit_exit);
     try detach(context, guest64, modules[1..], stack_top, 0, 1, explicit_exit, counts);
     return result;
 }

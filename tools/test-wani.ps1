@@ -4,6 +4,7 @@ param(
     [uint32]$ExpectedExitCode = 13,
     [ValidateRange(16, 256)][uint32]$MemoryMiB = 256,
     [ValidateRange(1000, 3600000)][uint32]$TimeoutMs = 120000,
+    [ValidateRange(1, [long]::MaxValue)][ulong]$Fuel = 50000000000,
     [string]$ExpectedFile,
     [string]$ExpectedText,
     [string]$InputSourceDirectory,
@@ -43,7 +44,7 @@ try {
         }
         $metricsPath = Join-Path $runDirectory "metrics-$iteration.json"
         $PSNativeCommandUseErrorActionPreference = $false
-        & $Runtime run $module $inputDirectory $outputDirectory --memory-mib $MemoryMiB --gas 50000000000 --timeout-ms $TimeoutMs --cache off --metrics $metricsPath
+        & $Runtime run $module $inputDirectory $outputDirectory --memory-mib $MemoryMiB --gas $Fuel --timeout-ms $TimeoutMs --cache off --metrics $metricsPath
         $actualExit = [long]$LASTEXITCODE
         $PSNativeCommandUseErrorActionPreference = $true
         if ($actualExit -lt 0) { $actualExit += 4294967296 }

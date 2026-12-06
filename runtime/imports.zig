@@ -6,6 +6,7 @@ const abi = @import("abi.zig");
 const X86 = @import("x86.zig").X86;
 const lookup = @import("lookup.zig");
 const profile = @import("profile.zig");
+const loader = @import("loader.zig");
 pub const Api = enum {
     get_last_error,
     set_last_error,
@@ -30,6 +31,9 @@ pub const Api = enum {
     get_module_handle_a,
     get_module_handle_w,
     get_proc_address,
+    load_library_a,
+    load_library_w,
+    free_library,
 };
 pub const Binding = struct { address: u64, api: Api, parameters: []const abi.Parameter, result: abi.Result, code: []const u8 };
 extern fn w32w_sdk_initialize() void;
@@ -57,6 +61,7 @@ pub const Bridge = struct {
     guest64: bool,
     entries: []const Binding,
     registry: lookup.Registry = .{},
+    loader: ?*loader.Manager = null,
     last_error_address: u64 = 0,
     pending_return: ?u64 = null,
     calls: u64 = 0,
@@ -76,6 +81,12 @@ pub const Bridge = struct {
     }
     fn before(context: *anyopaque, machine: *vm.Machine, address: u64) v.Error!X86.Action {
         const self: *Bridge = @ptrCast(@alignCast(context));
+        if (self.loader) |manager| {
+            if (manager.accepts(address)) {
+                try manager.returned(machine);
+                return self.advanceLoader(machine);
+            }
+        }
         if (self.pending_return) |pending| {
             if (pending == address) return .proceed;
             self.pending_return = null;
@@ -85,6 +96,25 @@ pub const Bridge = struct {
             var arena = std.heap.ArenaAllocator.init(self.allocator);
             defer arena.deinit();
             const arguments = try abi.arguments(arena.allocator(), machine, self.guest64, entry.parameters);
+            if (entry.api == .load_library_a or entry.api == .load_library_w or entry.api == .free_library) {
+                const manager = self.loader orelse return error.Capability;
+                self.calls = std.math.add(u64, self.calls, 1) catch return error.Limit;
+                if (entry.api == .free_library) {
+                    try manager.free(address, arguments[0]);
+                } else {
+                    if (arguments[0] == 0) return error.Capability;
+                    const name = if (entry.api == .load_library_w)
+                        try lookup.ascii(&machine.memory, arena.allocator(), arguments[0], true)
+                    else
+                        try lookup.ascii(&machine.memory, arena.allocator(), arguments[0], false);
+                    const saved_error = try self.lastError(machine);
+                    try manager.load(machine, address, name);
+                    // Runtime file I/O uses the SDK. Guest callbacks keep their
+                    // own LastError writes after this internal preparation.
+                    try self.setLastError(machine, saved_error);
+                }
+                return self.advanceLoader(machine);
+            }
             const value = try self.invoke(arena.allocator(), machine, entry.api, arguments);
             try abi.result(arena.allocator(), machine, self.guest64, entry.result, value);
             self.pending_return = address;
@@ -92,6 +122,45 @@ pub const Bridge = struct {
             return .proceed;
         }
         return .proceed;
+    }
+
+    fn advanceLoader(self: *Bridge, machine: *vm.Machine) v.Error!X86.Action {
+        const manager = self.loader orelse return error.InvalidModel;
+        const completed = (try manager.advance(machine)) orelse return .redirect;
+        if (completed.kind == .notification) {
+            var arena = std.heap.ArenaAllocator.init(self.allocator);
+            defer arena.deinit();
+            try abi.setRegister(arena.allocator(), machine, "rip", completed.entry);
+            return .redirect;
+        }
+        if (completed.failure) |failure| try self.setLastError(machine, failure);
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        try abi.result(arena.allocator(), machine, self.guest64, if (completed.kind == .load) .handle else .u32, completed.value);
+        self.pending_return = completed.entry;
+        return .redirect;
+    }
+
+    pub fn notifyLoaded(self: *Bridge, context: *@import("flow.zig").Context, reason: u32, reserved: u64, tls: bool) v.Error!void {
+        const manager = self.loader orelse return;
+        try manager.notify(context.stop, reason, reserved, tls);
+        _ = try self.advanceLoader(&context.cpu.machine);
+        if (@import("execution_options").regions) {
+            @import("regions.zig").run(context);
+        } else {
+            @import("blocks.zig").run(context);
+        }
+        if (context.failure) |failure| return failure;
+    }
+
+    fn currentRegistry(self: *const Bridge) lookup.Registry {
+        return if (self.loader) |manager| manager.registry() else self.registry;
+    }
+
+    fn lastError(self: *const Bridge, machine: *vm.Machine) v.Error!u32 {
+        var bytes: [4]u8 = undefined;
+        try machine.memory.readInto(self.last_error_address, &bytes, false);
+        return std.mem.readInt(u32, &bytes, .little);
     }
     fn after(context: *anyopaque, address: u64) void {
         const self: *Bridge = @ptrCast(@alignCast(context));
@@ -133,14 +202,14 @@ pub const Bridge = struct {
             },
             .get_module_handle_a, .get_module_handle_w => {
                 const value = if (api == .get_module_handle_w)
-                    try self.registry.handle(&machine.memory, allocator, args[0], true)
+                    try self.currentRegistry().handle(&machine.memory, allocator, args[0], true)
                 else
-                    try self.registry.handle(&machine.memory, allocator, args[0], false);
+                    try self.currentRegistry().handle(&machine.memory, allocator, args[0], false);
                 if (value == 0) try self.setLastError(machine, 126);
                 return value;
             },
             .get_proc_address => {
-                switch (try self.registry.procedure(&machine.memory, allocator, args[0], args[1])) {
+                switch (try self.currentRegistry().procedure(&machine.memory, allocator, args[0], args[1])) {
                     .found => |value| return value,
                     .missing => |failure| {
                         try self.setLastError(machine, @intFromEnum(failure));
@@ -162,7 +231,7 @@ pub const Bridge = struct {
     }
     fn invokeSdk(self: *Bridge, allocator: v.Allocator, machine: *vm.Machine, api: Api, args: []const u64) v.Error!u64 {
         return switch (api) {
-            .get_last_error, .set_last_error, .get_module_handle_a, .get_module_handle_w, .get_proc_address, .exit_process => unreachable,
+            .get_last_error, .set_last_error, .get_module_handle_a, .get_module_handle_w, .get_proc_address, .exit_process, .load_library_a, .load_library_w, .free_library => unreachable,
             .get_std_handle => w32w_GetStdHandle(@intCast(args[0])),
             .close_handle => w32w_CloseHandle(abi.handle(self.guest64, args[0])),
             .flush_file_buffers => w32w_FlushFileBuffers(abi.handle(self.guest64, args[0])),

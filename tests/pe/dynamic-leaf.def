@@ -1,0 +1,3 @@
+LIBRARY dynamic-leaf.dll
+EXPORTS
+    leaf_value

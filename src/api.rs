@@ -49,6 +49,9 @@ pub enum Api {
     GetModuleHandleA,
     GetModuleHandleW,
     GetProcAddress,
+    LoadLibraryA,
+    LoadLibraryW,
+    FreeLibrary,
 }
 
 impl Api {
@@ -86,6 +89,9 @@ impl Api {
             "GetModuleHandleA" => Self::GetModuleHandleA,
             "GetModuleHandleW" => Self::GetModuleHandleW,
             "GetProcAddress" => Self::GetProcAddress,
+            "LoadLibraryA" => Self::LoadLibraryA,
+            "LoadLibraryW" => Self::LoadLibraryW,
+            "FreeLibrary" => Self::FreeLibrary,
             _ => return None,
         })
     }
@@ -99,6 +105,9 @@ impl Api {
                 | Self::GetModuleHandleA
                 | Self::GetModuleHandleW
                 | Self::GetProcAddress
+                | Self::LoadLibraryA
+                | Self::LoadLibraryW
+                | Self::FreeLibrary
         )
     }
 
@@ -127,6 +136,9 @@ impl Api {
             Self::GetModuleHandleA => "GetModuleHandleA",
             Self::GetModuleHandleW => "GetModuleHandleW",
             Self::GetProcAddress => "GetProcAddress",
+            Self::LoadLibraryA => "LoadLibraryA",
+            Self::LoadLibraryW => "LoadLibraryW",
+            Self::FreeLibrary => "FreeLibrary",
         }
     }
 
@@ -154,6 +166,9 @@ impl Api {
         Self::GetModuleHandleA,
         Self::GetModuleHandleW,
         Self::GetProcAddress,
+        Self::LoadLibraryA,
+        Self::LoadLibraryW,
+        Self::FreeLibrary,
     ];
 
     pub fn parameters(self) -> &'static [Parameter] {
@@ -165,7 +180,11 @@ impl Api {
             | Self::GetTickCount
             | Self::GetTickCount64 => &[],
             Self::SetLastError | Self::GetStdHandle | Self::Sleep | Self::ExitProcess => &[U32],
-            Self::GetModuleHandleA | Self::GetModuleHandleW => &[Pointer],
+            Self::GetModuleHandleA
+            | Self::GetModuleHandleW
+            | Self::LoadLibraryA
+            | Self::LoadLibraryW
+            | Self::FreeLibrary => &[Pointer],
             Self::GetProcAddress => &[Pointer, Pointer],
             Self::CloseHandle | Self::FlushFileBuffers | Self::GetFileType => &[Handle],
             Self::ReadFile | Self::WriteFile => &[Handle, Pointer, U32, Pointer, Pointer],
@@ -187,6 +206,7 @@ impl Api {
             | Self::GetModuleHandleA
             | Self::GetModuleHandleW
             | Self::GetProcAddress => ResultKind::Handle,
+            Self::LoadLibraryA | Self::LoadLibraryW => ResultKind::Handle,
             Self::GetTickCount64 => ResultKind::U64,
             _ => ResultKind::U32,
         }
@@ -269,7 +289,11 @@ pub fn bind_registry(
     let lookup = apis.iter().any(|api| {
         matches!(
             api,
-            Api::GetProcAddress | Api::GetModuleHandleA | Api::GetModuleHandleW
+            Api::GetProcAddress
+                | Api::GetModuleHandleA
+                | Api::GetModuleHandleW
+                | Api::LoadLibraryA
+                | Api::LoadLibraryW
         )
     });
     let bound = if lookup {

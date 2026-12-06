@@ -198,6 +198,7 @@ pub fn emit_runtime_with_entries(
         ("lookup", "import", "lookup.zig"),
         ("pe", "import", "pe.zig"),
         ("callback", "import", "callback.zig"),
+        ("loader", "import", "loader.zig"),
     ] {
         module.bindings.push(Binding {
             name: name.into(),
@@ -291,6 +292,7 @@ pub fn emit_runtime_with_entries(
         ("pe.zig", include_str!("../runtime/pe.zig")),
         ("library.zig", include_str!("../runtime/library.zig")),
         ("callback.zig", include_str!("../runtime/callback.zig")),
+        ("loader.zig", include_str!("../runtime/loader.zig")),
     ] {
         fs::write(directory.join(name), source)?;
     }
@@ -335,6 +337,14 @@ struct ImageManifest {
     thunk_base: u64,
     imports: Vec<crate::api::Binding>,
     thread: crate::startup::Thread,
+    files: Vec<FileManifest>,
+}
+
+#[derive(Serialize)]
+struct FileManifest {
+    name: String,
+    offset: usize,
+    bytes: usize,
 }
 
 #[derive(Serialize)]
@@ -377,6 +387,7 @@ pub fn emit_pe_with_hints(
         crate::loader::Inputs {
             executable_name: "main.exe",
             libraries: &[],
+            resources: &[],
         },
         directory,
         profile,
@@ -395,6 +406,37 @@ pub fn emit_process(
 ) -> Result<(), Box<dyn std::error::Error>> {
     hints.validate()?;
     use crate::pe::{Architecture, PeError};
+    let mut resource_bytes = Vec::new();
+    let mut files = Vec::new();
+    let mut resource_names = std::collections::BTreeSet::new();
+    for resource in inputs.resources {
+        if resource.name.is_empty()
+            || !resource.name.is_ascii()
+            || resource
+                .name
+                .bytes()
+                .any(|byte| matches!(byte, b'/' | b'\\' | b':' | 0))
+        {
+            return Err(PeError::Unsupported(
+                "runtime resource name must be an ASCII basename".into(),
+            )
+            .into());
+        }
+        let mut name = resource.name.to_ascii_lowercase();
+        if !name.contains('.') {
+            name.push_str(".dll");
+        }
+        if !resource_names.insert(name.clone()) {
+            return Err(PeError::Malformed(format!("duplicate runtime resource {name}")).into());
+        }
+        let offset = resource_bytes.len();
+        resource_bytes.extend_from_slice(&resource.bytes);
+        files.push(FileManifest {
+            name,
+            offset,
+            bytes: resource.bytes.len(),
+        });
+    }
     let mut process = crate::loader::Process::load(
         image,
         base,
@@ -554,6 +596,7 @@ pub fn emit_process(
         thunk_base: bound.base,
         imports: bound.entries,
         thread: thread.thread,
+        files,
     };
     let no_hints = crate::hints::Hints::default();
     for (index, loaded) in images.iter().enumerate() {
@@ -578,6 +621,7 @@ pub fn emit_process(
     fs::write(directory.join("image.mem"), &image_bytes)?;
     fs::write(directory.join("thread.mem"), &thread.bytes)?;
     fs::write(directory.join("imports.bin"), &bound.bytes)?;
+    fs::write(directory.join("files.bin"), &resource_bytes)?;
     fs::write(
         directory.join("wani_bridge.c"),
         include_str!("../runtime/wani_bridge.c"),
@@ -634,6 +678,7 @@ pub fn emit_process(
                 Expression::Builtin("embedFile", vec![Expression::String("image.mem".into())]),
                 Expression::Builtin("embedFile", vec![Expression::String("imports.bin".into())]),
                 Expression::Builtin("embedFile", vec![Expression::String("thread.mem".into())]),
+                Expression::Builtin("embedFile", vec![Expression::String("files.bin".into())]),
             ],
         ))],
     });

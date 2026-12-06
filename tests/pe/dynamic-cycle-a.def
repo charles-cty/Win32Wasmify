@@ -1,0 +1,3 @@
+LIBRARY cycle-a.dll
+EXPORTS
+    cycle_a

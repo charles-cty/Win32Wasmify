@@ -42,9 +42,11 @@ in development. See the
 [implementation status](docs/implementation.md).
 
 Explicit callback frames now preserve the model's architectural state across
-nested PE callbacks. All 23 catalog API return instructions lower through Sail
-to guarded compiled operations. The runtime also maps DLL file bytes supplied
-after translation; dynamic LoadLibrary/FreeLibrary lifecycle remains in progress.
+nested PE callbacks. All 26 catalog API return instructions lower through Sail
+to guarded compiled operations. LoadLibraryA/W and FreeLibrary now use runtime
+DLL transactions with primary-thread TLS, dependency retention, failed-attach
+rollback and reentrant guest callbacks. DLL bytes can be embedded as file
+resources or supplied after compilation through WANI's input directory.
 
 - [Design proposal](docs/design.md)
 - [Source audit and compiler checks](docs/feasibility.md)
@@ -119,6 +121,13 @@ Run the resulting module with WANI on Windows. The generated project uses the
 WANI v5 imports and the wasm64 target. PE32 defaults to a relocated 1 GiB image
 base so its guest pointers stay below 4 GiB and outside the runtime's linear
 window. The runtime keeps guest width separate from output pointer width.
+
+Use `--dll NAME=PATH` for a dependency mapped before startup. Use
+`--runtime-dll NAME=PATH` to embed a file for LoadLibrary without preloading or
+staging its instructions. For native execution, DLL files can instead be copied
+to WANI's input directory after compilation. Module names currently use ASCII
+basenames. See the [dynamic loader validation](docs/validation-dynamic-2026-12-06.md)
+for supported behavior and remaining capability boundaries.
 
 ## Requirements
 

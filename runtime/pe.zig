@@ -6,7 +6,7 @@ pub const Error = v.Error || error{ InvalidImage, WrongArchitecture, Unrelocatab
 pub const Directory = struct { rva: u32 = 0, bytes: u32 = 0 };
 pub const Section = struct { rva: u32, length: u32, file_offset: u32, file_bytes: u32, permissions: mem.Permissions };
 pub const Import = struct { library: []const u8, symbol: @import("lookup.zig").Symbol, iat: u32 };
-pub const Tls = struct { directory: u64, template: []const u8, index: u64, alignment: u32 };
+pub const Tls = struct { directory: u64, template: []const u8, template_address: u64, index: u64, alignment: u32 };
 pub const Protection = struct { rva: u32, length: u32, permissions: mem.Permissions };
 pub const Limits = struct { image_bytes: u32 = 512 * 1024 * 1024, entries: usize = 1_000_000, string_bytes: usize = 65536 };
 
@@ -225,7 +225,7 @@ pub const Image = struct {
             if (start < self.base) return error.InvalidImage;
             break :blk try slice(self.bytes, start - self.base, end - start);
         };
-        return .{ .directory = self.base + table.rva, .template = template, .index = index, .alignment = if (encoded == 0) 16 else @as(u32, 1) << @as(u5, @intCast(encoded - 1)) };
+        return .{ .directory = self.base + table.rva, .template = template, .template_address = start, .index = index, .alignment = if (encoded == 0) 16 else @as(u32, 1) << @as(u5, @intCast(encoded - 1)) };
     }
 
     pub fn install(self: Image, memory: *mem.Memory) Error!void {

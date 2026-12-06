@@ -18,3 +18,7 @@ EXPORTS
     GetModuleHandleA
     GetModuleHandleW
     GetProcAddress
+    LoadLibraryA
+    LoadLibraryW
+    FreeLibrary
+    SetUnhandledExceptionFilter

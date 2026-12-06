@@ -310,8 +310,17 @@ GetModuleHandleA/W and GetProcAddress query loaded PE modules. They support
 ASCII basenames, named exports, ordinals, data exports and loaded forwarder
 targets. Query imports also expose the supported SDK API catalog through virtual
 kernel32/kernelbase PE images. Unknown SDK procedures and SDK ordinals report
-capability errors. Full paths, non-ASCII module identities and dynamic loading
-remain open.
+capability errors. Full paths and non-ASCII module identities remain open.
+
+LoadLibraryA/W and FreeLibrary support runtime dependency loading, primary-thread
+TLS, guest initializers, shared references, failed-attach rollback and nested
+loader calls. `--dll NAME=PATH` supplies a dependency for static startup;
+`--runtime-dll NAME=PATH` embeds file bytes for later LoadLibrary calls. Runtime
+resources do not add preloaded modules or staged instruction addresses. Native
+execution can also read DLL files supplied through WANI's input directory after
+the generated Wasm has compiled. Supply that directory with the test runner's
+`-InputSourceDirectory` option. Basename lookup is ASCII and case insensitive.
+See [dynamic loader validation](validation-dynamic-2026-12-06.md) for limits.
 
 Build and run the portable module-query fixture:
 
@@ -339,7 +348,10 @@ checks from a Windows-local directory with PowerShell 7.4 or later. Copy
 
 The runner copies its input to a unique Windows-local directory and executes
 it twice. A WSL UNC source is permitted only for that boundary copy. Runtime
-and working-directory paths must be Windows-local. Full generic PE execution
+and working-directory paths must be Windows-local. `-Fuel` sets the execution
+budget; its default is 50000000000. The dynamic DLL integration uses
+`-Fuel 500000000000` because newly loaded code runs through generic execution.
+Full generic PE execution
 is still subject to the performance limitation in the implementation record.
 
 The [environment validation record](feasibility.md#environment-preparation)

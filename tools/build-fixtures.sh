@@ -20,6 +20,58 @@ for architecture in x86 x86_64; do
         -Wl,-e,dll_entry -Wl,--subsystem,console -o "build/fixtures/exports$width.dll"
     zig dlltool -m "$machine" -d tests/pe/lookup-exports.def -l "build/fixtures/lookup-exports$width.lib"
     zig dlltool -k -m "$machine" -d "tests/pe/kernel32-$width.def" -l "build/fixtures/kernel32-$width.lib"
+    for side in a b; do
+        zig dlltool -m "$machine" -d "tests/pe/dynamic-cycle-$side.def" -l "build/fixtures/cycle-$side$width.lib"
+    done
+    zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -O1 -nostdlib \
+        -shared -DCYCLE_A tests/pe/dynamic-cycle.c tests/pe/dynamic-cycle-a.def "build/fixtures/cycle-b$width.lib" \
+        -Wl,-e,dll_entry -o "build/fixtures/cycle-a$width.dll"
+    zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -O1 -nostdlib \
+        -shared tests/pe/dynamic-cycle.c tests/pe/dynamic-cycle-b.def "build/fixtures/cycle-a$width.lib" \
+        -Wl,-e,dll_entry -o "build/fixtures/cycle-b$width.dll"
+    zig dlltool -m "$machine" -d tests/pe/dynamic-leaf.def -l "build/fixtures/dynamic-leaf$width.lib"
+    zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -mno-sse -mno-sse2 -O1 -nostdlib \
+        -shared tests/pe/dynamic-leaf.c tests/pe/dynamic-leaf.def "build/fixtures/kernel32-$width.lib" \
+        -Wl,-e,dll_entry -o "build/fixtures/dynamic-leaf$width.dll"
+    for variant in plugin fail error; do
+        definitions=()
+        if [[ $variant == fail ]]; then definitions=(-DFAIL_ATTACH); fi
+        if [[ $variant == error ]]; then definitions=(-DALTER_ERROR); fi
+        zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -mno-sse -mno-sse2 -O1 -nostdlib \
+            -shared "${definitions[@]}" tests/pe/dynamic-plugin.c tests/pe/dynamic-plugin.def "build/fixtures/dynamic-leaf$width.lib" "build/fixtures/kernel32-$width.lib" \
+            -Wl,-e,dll_entry -o "build/fixtures/dynamic-$variant$width.dll"
+    done
+    zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -mno-sse -mno-sse2 -O1 -nostdlib \
+        -shared -DNESTED_LOAD tests/pe/dynamic-plugin.c tests/pe/dynamic-nested.def "build/fixtures/dynamic-leaf$width.lib" "build/fixtures/kernel32-$width.lib" -Wl,-e,dll_entry -o "build/fixtures/dynamic-nested$width.dll"
+    for variant in dynamic dynamic-log dynamic-reentrant dynamic-reentrant-log; do
+        definitions=()
+        if [[ $variant == dynamic-log ]]; then definitions=(-DWITH_LOG); fi
+        if [[ $variant == dynamic-reentrant ]]; then definitions=(-DWITH_NESTED); fi
+        if [[ $variant == dynamic-reentrant-log ]]; then definitions=(-DWITH_NESTED -DWITH_LOG); fi
+        zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -mno-sse -mno-sse2 -O1 -nostdlib \
+            "${definitions[@]}" tests/pe/dynamic-main.c "build/fixtures/kernel32-$width.lib" -Wl,-e,entry -o "build/fixtures/$variant$width.exe"
+    done
+    zig dlltool -m "$machine" -d tests/pe/shutdown-leaf.def -l "build/fixtures/shutdown-leaf$width.lib"
+    for variant in leaf plugin; do
+        definitions=()
+        libraries=()
+        if [[ $variant == plugin ]]; then
+            definitions=(-DWITH_LEAF)
+            libraries=("build/fixtures/shutdown-leaf$width.lib")
+        fi
+        zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -mno-sse -mno-sse2 -O1 -nostdlib \
+            -shared "${definitions[@]}" tests/pe/shutdown-module.c "tests/pe/shutdown-$variant.def" "${libraries[@]}" \
+            "build/fixtures/kernel32-$width.lib" -Wl,-e,dll_entry -o "build/fixtures/shutdown-$variant$width.dll"
+    done
+    for variant in return exit return-log exit-log return-file exit-file; do
+        definitions=()
+        if [[ $variant == exit* ]]; then definitions+=(-DWITH_EXIT); fi
+        if [[ $variant == *log ]]; then definitions+=(-DWITH_LOG); fi
+        if [[ $variant == *file ]]; then definitions+=(-DWITH_FILE); fi
+        zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -mno-sse -mno-sse2 -O1 -nostdlib \
+            "${definitions[@]}" tests/pe/shutdown-main.c "build/fixtures/kernel32-$width.lib" \
+            -Wl,-e,entry -o "build/fixtures/shutdown-$variant$width.exe"
+    done
     zig dlltool -k -m "$machine" -d "tests/pe/callback-api-$width.def" -l "build/fixtures/callback-api$width.lib"
     if [[ $width == 32 ]]; then
         callback_exports=tests/pe/callback-exports-32.def

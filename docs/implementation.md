@@ -103,7 +103,7 @@ and resource limits separately.
 | Component | Required work |
 | --- | --- |
 | Semantic validation | Type verification, complete external preconditions, execution profile, broader independent comparisons |
-| PE runtime | Secondary-thread TLS, nonzero TLS SizeOfZeroFill semantics, full process parameters, delayed imports and dynamic DLL loading |
+| PE runtime | Secondary-thread TLS, nonzero TLS SizeOfZeroFill semantics, full process parameters, delayed imports, loader search policy and load flags |
 | Zig backend | Direct lowering of remaining state and memory effects, generic-runtime coverage and optimization |
 | Partial evaluation | Unbounded effectful loops, residual external operations, specialization code-size policy |
 | Control-flow optimization | Larger block formation, local register allocation within regions, richer annotation validation, fault and callback state materialization |
@@ -524,8 +524,8 @@ thread memory. Explicit process exit from the image entry runs TLS and DllMain
 process detach in reverse dependency order. An executable entry that returns
 ends the main thread: DLL thread-detach notifications run first, followed by
 process DllMain detach without reusing the ended thread's TLS callbacks. The
-loader preserves the 32-bit exit code. Dynamic DLL loading and general Win32
-callback lifecycles remain acceptance work. The independent Windows evidence
+loader preserves the 32-bit exit code. Dynamic DLL shutdown notifications and
+general Win32 callback lifecycles need broader acceptance checks. The independent Windows evidence
 is in [DLL lifecycle validation](validation-dll-2026-12-06.md).
 
 The WANI guest SDK separates explicit process initialization from the default
@@ -550,7 +550,7 @@ UTF-16 and narrow file names use bounded copies. Security attributes,
 asynchronous I/O, callbacks and unsupported imports report capability errors.
 The current profile has one guest execution thread. Its PE TEB prefix and static
 TLS are separate from the SDK's Wasm TLS and internal TEB. General process
-parameters, dynamic DLL loading and Win32 structure conversion remain open.
+parameters, broader loader services and Win32 structure conversion remain open.
 
 ## Runtime module and export queries
 
@@ -587,9 +587,9 @@ LastError operations, process exit and module queries can run in the standard
 wasm32 profile. A separate compile-time flag selects WANI C SDK linkage. Portable
 queries read and write the guest TEB directly. The native SDK uses the same field
 through WANI's caller-selected error storage. Both guest widths run real PE
-query fixtures, including indirect calls through resolved PE exports. Dynamic
-LoadLibrary/FreeLibrary, full-path identities and general loader records remain
-open. See [module-query validation](validation-lookup-2026-12-06.md).
+query fixtures, including indirect calls through resolved PE exports. Full-path
+identities and general loader records remain open. See
+[module-query validation](validation-lookup-2026-12-06.md).
 
 The runtime PE image layer now reads DLL file bytes independently of the host
 translator. It checks headers and sections, applies PE32/PE32+ relocations,
@@ -598,9 +598,28 @@ image mappings can be released and reused. Supplied-byte sources also work in
 standard wasm32; native64 can read runtime files through the WANI SDK. Cross
 checks compare ten real images with the Rust loader, including both relocation
 directions and address boundaries. Windows WANI also reads and maps DLLs supplied
-after compilation. Binding this layer to dynamic module lifecycle, reference
-counts and callback reentry remains in progress. See the
+after compilation. See the
 [runtime loader checks](validation-runtime-loader-2026-12-06.md).
+
+LoadLibraryA/W and FreeLibrary connect that image layer to a runtime module
+manager. It discovers dependencies with an explicit work queue and selects
+initialization order with an explicit depth-first stack. Binding and TLS index
+writes precede page protection and callbacks. Primary-thread TLS blocks use the
+existing PE TEB vector. Static modules stay pinned; explicit load references and
+dependency reachability retain dynamic modules, including cycles. Unload runs
+notifications in reverse initialization order. Active detach callbacks retain
+their imports through nested FreeLibrary calls. Failed DllMain attach receives
+detach notifications and rolls back unretained mappings with LastError 1114.
+Successful callbacks can change LastError.
+
+`--runtime-dll NAME=PATH` embeds raw file resources without preloading modules or
+discovering their instruction addresses. The native file source also reads DLLs
+supplied through WANI's input directory after compilation. Both routes execute
+new guest code through the same Sail model. ASCII basenames and default `.dll`
+extension handling are supported. Full paths, code pages, load flags, EXE load
+modes and unloaded forwarder targets remain capability boundaries. Complex
+failed reentrant initialization needs further acceptance work. See the
+[dynamic loader checks](validation-dynamic-2026-12-06.md).
 
 ## Callback suspension and API return specialization
 
@@ -618,11 +637,12 @@ execution. This allows a suspended API to request a callback and resume later
 through the same executor. Nested callbacks use an explicit frame array.
 Integration checks execute real PE32 and PE32+ callback bodies with both staged
 and generic API return instructions. Windows runs the original native binaries
-as a separate reference. General Win32 API callbacks and the dynamic loader
-still need to connect this mechanism to their own lifecycle state.
+as a separate reference. The dynamic loader uses these frames for nested attach,
+rollback and unload transactions. General Win32 API callbacks need their own
+lifecycle state.
 
 Generated API return instructions now enter the same partial evaluator as PE
-instructions. All 23 catalog APIs lower completely at both guest widths. Each
+instructions. All 26 catalog APIs lower completely at both guest widths. Each
 return retains code and decode-context guards and a generic Sail escape. The
 import hook runs before the specialized return, so API effects occur once and
 the return still uses the model's architectural stack and PC operations.

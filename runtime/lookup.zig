@@ -6,8 +6,13 @@ pub const Module = struct { name: []const u8, base: u64, bytes: usize, sdk: bool
 pub const Symbol = union(enum) { name: []const u8, ordinal: u16 };
 pub const Failure = enum(u32) { procedure = 127, ordinal = 182 };
 pub const Result = union(enum) { found: u64, missing: Failure };
+pub const Observer = struct {
+    context: *anyopaque,
+    visit: *const fn (*anyopaque, Module, Module) v.Error!void,
+};
 pub const Registry = struct {
     modules: []const Module = &.{},
+    observer: ?Observer = null,
 
     pub fn module(self: Registry, name: []const u8) v.Error!?Module {
         // Full-path identities and Windows code-page case folding require loader metadata.
@@ -51,6 +56,7 @@ pub const Registry = struct {
         var symbol = initial_symbol;
         var comparisons: usize = 1_000_000;
         for (0..256) |_| {
+            if (self.observer) |observer| try observer.visit(observer.context, initial, loaded);
             if (loaded.sdk and symbol == .ordinal) return error.Capability;
             const pe = try read(u32, memory, loaded, 0x3c);
             if (try read(u16, memory, loaded, 0) != 0x5a4d or try read(u32, memory, loaded, pe) != 0x4550) return error.Capability;
@@ -153,7 +159,7 @@ fn string(memory: *Memory, allocator: v.Allocator, pointer: u64, limit: usize) v
     }
     return error.Limit;
 }
-fn ascii(memory: *Memory, allocator: v.Allocator, pointer: u64, comptime wide: bool) v.Error![]const u8 {
+pub fn ascii(memory: *Memory, allocator: v.Allocator, pointer: u64, comptime wide: bool) v.Error![]const u8 {
     var result: std.ArrayList(u8) = .empty;
     for (0..32768) |index| {
         var bytes: [if (wide) 2 else 1]u8 = undefined;

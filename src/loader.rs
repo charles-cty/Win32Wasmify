@@ -13,6 +13,12 @@ pub struct Library {
 pub struct Inputs<'a> {
     pub executable_name: &'a str,
     pub libraries: &'a [Library],
+    pub resources: &'a [Resource],
+}
+
+pub struct Resource {
+    pub name: String,
+    pub bytes: Vec<u8>,
 }
 
 pub struct Process {

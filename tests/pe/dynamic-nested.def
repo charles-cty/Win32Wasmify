@@ -1,0 +1,3 @@
+LIBRARY dynamic-nested.dll
+EXPORTS
+    nested_value

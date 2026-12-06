@@ -21,6 +21,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             let mut positional = Vec::new();
             let mut hints = win32wasmify::hints::Hints::default();
             let mut libraries = Vec::new();
+            let mut resources = Vec::new();
             let mut index = 0;
             while index < options.len() {
                 match options[index].as_str() {
@@ -44,6 +45,22 @@ fn run() -> Result<(), Box<dyn Error>> {
                             base: None,
                         });
                     }
+                    "--runtime-dll" => {
+                        index += 1;
+                        let specification = options
+                            .get(index)
+                            .ok_or("--runtime-dll requires NAME=PATH")?;
+                        let (name, path) = specification
+                            .split_once('=')
+                            .ok_or("--runtime-dll requires NAME=PATH")?;
+                        if name.is_empty() || path.is_empty() {
+                            return Err("--runtime-dll requires nonempty NAME and PATH".into());
+                        }
+                        resources.push(win32wasmify::loader::Resource {
+                            name: name.into(),
+                            bytes: fs::read(path)?,
+                        });
+                    }
                     flag if flag.starts_with("--") => {
                         return Err(format!("unknown emit-pe option {flag}").into());
                     }
@@ -54,7 +71,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             let options = positional.as_slice();
             if options.len() > 2 {
                 return Err(
-                    "expected [PROFILE] [LOAD_BASE] [--hints FILE] [--dll NAME=PATH ...]".into(),
+                    "expected [PROFILE] [LOAD_BASE] [--hints FILE] [--dll NAME=PATH ...] [--runtime-dll NAME=PATH ...]".into(),
                 );
             }
             let program = Program::parse(&fs::read_to_string(model)?)?;
@@ -98,6 +115,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 win32wasmify::loader::Inputs {
                     executable_name,
                     libraries: &libraries,
+                    resources: &resources,
                 },
                 std::path::Path::new(output),
                 profile,
@@ -224,7 +242,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 "       win32wasmify eval-model MODEL.ir FUNCTION [VALUE ...]\n",
                 "       win32wasmify emit-function MODEL.ir FUNCTION OUTPUT.zig [ARGUMENT ...]\n",
                 "       win32wasmify emit-runtime MODEL.ir OUTPUT_DIRECTORY [PROFILE]\n",
-                "       win32wasmify emit-pe MODEL.ir IMAGE.exe OUTPUT_DIRECTORY [PROFILE] [LOAD_BASE] [--hints FILE] [--dll NAME=PATH ...]\n",
+                "       win32wasmify emit-pe MODEL.ir IMAGE.exe OUTPUT_DIRECTORY [PROFILE] [LOAD_BASE] [--hints FILE] [--dll NAME=PATH ...] [--runtime-dll NAME=PATH ...]\n",
                 "values: (), true, false, 0xHEX, decimal integer, flags:0xHEX\n",
                 "specialization arguments: ? for dynamic input, a value for static input\n",
                 "profiles: standard32, wani-native64",

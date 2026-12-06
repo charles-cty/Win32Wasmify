@@ -30,9 +30,10 @@ const Image = struct {
     thunk_base: u64,
     imports: []const imports.Binding,
     thread: startup.Thread,
+    files: []const @import("library.zig").File,
 };
 
-pub fn run(model: []const u8, stages: []const u8, image: []const u8, bytes: []const u8, thunks: []const u8, thread: []const u8) i32 {
+pub fn run(model: []const u8, stages: []const u8, image: []const u8, bytes: []const u8, thunks: []const u8, thread: []const u8, files: []const u8) i32 {
     if (memory.native64) {
         if (builtin.cpu.arch != .wasm64) @compileError("wani_native64 requires wasm64");
     } else if (builtin.cpu.arch != .wasm32) @compileError("standard32 requires wasm32");
@@ -47,7 +48,7 @@ pub fn run(model: []const u8, stages: []const u8, image: []const u8, bytes: []co
     last_callbacks = 0;
     last_dll_calls = 0;
     last_loader_status = 0;
-    return execute(model, stages, image, bytes, thunks, thread) catch |err| {
+    return execute(model, stages, image, bytes, thunks, thread, files) catch |err| {
         if (err == error.DllInitFailed) {
             last_loader_status = 0xc0000142;
             return @bitCast(@as(u32, 0xc0000142));
@@ -57,7 +58,7 @@ pub fn run(model: []const u8, stages: []const u8, image: []const u8, bytes: []co
     };
 }
 
-fn execute(model: []const u8, stages: []const u8, image: []const u8, bytes: []const u8, thunks: []const u8, thread: []const u8) !i32 {
+fn execute(model: []const u8, stages: []const u8, image: []const u8, bytes: []const u8, thunks: []const u8, thread: []const u8, files: []const u8) !i32 {
     const allocator = std.heap.wasm_allocator;
     const parsed = try std.json.parseFromSlice(Image, allocator, image, .{});
     defer parsed.deinit();
@@ -112,11 +113,15 @@ fn execute(model: []const u8, stages: []const u8, image: []const u8, bytes: []co
     const modules = try allocator.alloc(startup.Module, config.modules.len);
     defer allocator.free(modules);
     for (config.modules, modules) |module, *state| state.* = module.state;
+    var manager = try @import("loader.zig").Manager.init(allocator, config.guest64, config.thread.base, config.stop + 0x100, config.lookup, modules);
+    defer manager.deinit();
+    manager.source = .{ .files = config.files, .bytes = files };
+    bridge.loader = &manager;
     var counts: startup.Counts = .{};
     defer {
-        last_callbacks = counts.callbacks;
-        last_dll_calls = counts.dll_calls;
+        last_callbacks = counts.callbacks + manager.callbacks;
+        last_dll_calls = counts.dll_calls + manager.dll_calls;
     }
-    const result = try startup.process(&context, config.guest64, modules, stack_top, &bridge.exit_code, &counts);
+    const result = try startup.process(&context, config.guest64, modules, stack_top, &bridge.exit_code, &counts, if (profile.has_imports) &bridge else null);
     return @bitCast(@as(u32, @truncate(result)));
 }
