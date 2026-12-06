@@ -1,0 +1,55 @@
+const std = @import("std");
+const model = @import("semantics.zig");
+const translation = @import("translation.zig");
+comptime {
+    _ = @import("translation-exports.zig");
+}
+var last_status: u32 = 0;
+export fn status() u32 {
+    return last_status;
+}
+
+export fn run(initial: u64, immediate: i32, offset: u32) u64 {
+    last_status = 0;
+    var ctx = model.Context.init(std.heap.wasm_allocator);
+    defer ctx.deinit();
+    model.initialize(&ctx) catch return 0;
+    @field(ctx.state, model.registers.rax) = initial;
+    @field(ctx.state, model.registers.rip) = 0x40000000 + offset;
+    const flags = &@field(ctx.state, model.registers.rflags);
+    @field(flags, std.meta.fields(@TypeOf(flags.*))[0].name) = 2;
+    const code = [_]u8{ 0x48, 0x83, if (immediate < 0) 0xe8 else 0xc0, @intCast(@abs(immediate)) };
+    ctx.memory.map(0x40000000, &code, .read_execute) catch return 0;
+    translation.resolve(&ctx, 0x40000000 + offset) catch |failure| {
+        last_status = @intFromError(failure);
+        return 0;
+    };
+    model.rt.commit(&ctx, false) catch return 0;
+    return @field(ctx.state, model.registers.rax);
+}
+
+export fn wani_main() u32 {
+    for ([_]u64{ 0, 0x7fffffffffffffff, 0xfffffffffffffff9, 0xffffffffffffffff }) |value| {
+        if (run(value, 7, 0) != value +% 7 or last_status != 0) return 101;
+        if (run(value, -3, 0) != value -% 3 or last_status != 0) return 102;
+        if (run(value, -3, 1) != @as(u32, @truncate(value)) -% 3 or last_status != 0) return 103;
+    }
+    if (run_fault() != 1) return 104;
+    return 13;
+}
+
+export fn run_fault() u32 {
+    var ctx = model.Context.init(std.heap.wasm_allocator);
+    defer ctx.deinit();
+    model.initialize(&ctx) catch return 0;
+    @field(ctx.state, model.registers.rax) = 0x8123456789abcdef;
+    @field(ctx.state, model.registers.rbx) = 0xdeadbeef;
+    @field(ctx.state, model.registers.rip) = 0x40000000;
+    ctx.memory.map(0x40000000, &.{ 0x48, 0x8b, 0x03 }, .read_execute) catch return 0;
+    translation.resolve(&ctx, 0x40000000) catch |failure| {
+        const fault = ctx.memory.fault orelse return 0;
+        return @intFromBool(failure == error.MemoryFault and fault.address == 0xdeadbeef and
+            fault.access == .read and @field(ctx.state, model.registers.rax) == 0x8123456789abcdef);
+    };
+    return 0;
+}

@@ -9,7 +9,7 @@ cargo build --locked -p win32wasmify
 build_and_run() {
     zig build --build-file "$output/build.zig" -Doptimize=ReleaseSmall
     wasm-tools validate "$output/zig-out/bin/program.wasm"
-    node tests/direct/run-loader.mjs "$output/zig-out/bin/program.wasm" "$1"
+    node tests/direct/run-loader.mjs "$output/zig-out/bin/program.wasm" "$1" target/debug/win32wasmify build/model/x86.ir "$output/code-cache"
 }
 
 for width in 64 32; do

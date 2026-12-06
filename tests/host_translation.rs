@@ -1,0 +1,257 @@
+use std::fs;
+use std::path::PathBuf;
+
+use win32wasmify::{
+    execute::Machine, memory::Permissions, model::Program, runtime::X86, stage, translate,
+    value::Value,
+};
+
+#[test]
+fn specialized_effects_agree_with_model_for_flags_memory_and_branches() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let model =
+        Program::parse(&fs::read_to_string(root.join("build/model/x86.ir")).unwrap()).unwrap();
+    for code in [
+        vec![0x48, 0x83, 0xd0, 7],
+        vec![0x48, 0x8b, 0x03],
+        vec![0x48, 0x89, 0x03],
+        vec![0x74, 0x03],
+    ] {
+        let mut staging = X86::user64(&model).unwrap();
+        staging.configure("rip", 0x10000u64.into()).unwrap();
+        staging
+            .machine
+            .memory
+            .map(0x10000, code.clone(), Permissions::READ_EXECUTE)
+            .unwrap();
+        let entry = stage::instruction(staging, 0x10000).unwrap().unwrap();
+        let compiled = translate::instruction(&model, &entry).unwrap();
+        for (initial, flags) in [(0x7fffffffffffffffu64, 2u64), (0xffffffffffffffff, 0x43)] {
+            let mut reference = X86::user64(&model).unwrap();
+            for (name, value) in [
+                ("rip", 0x10000),
+                ("rax", initial),
+                ("rbx", 0x20000),
+                ("rflags", flags),
+            ] {
+                reference.configure(name, value.into()).unwrap();
+            }
+            reference
+                .machine
+                .memory
+                .map(0x10000, code.clone(), Permissions::READ_EXECUTE)
+                .unwrap();
+            reference
+                .machine
+                .memory
+                .map(
+                    0x20000,
+                    vec![0x81, 0x02, 0x43, 0x04, 0xa5, 0x06, 0xc7, 0x08],
+                    Permissions::READ_WRITE,
+                )
+                .unwrap();
+            let mut actual = Machine::new(&compiled.program).unwrap();
+            actual.globals = reference.machine.globals.clone();
+            actual.memory = reference.machine.memory.clone();
+            actual.globals.extend(entry.writes.clone());
+            actual
+                .call_checked(&compiled.program.decoded_name(compiled.entry), vec![])
+                .unwrap();
+            reference.step().unwrap();
+            for register in model.registers.keys() {
+                assert_eq!(
+                    actual.globals[register],
+                    reference.machine.globals[register],
+                    "code={code:x?} input={initial:x} flags={flags:x} register={}",
+                    model.decoded_name(*register)
+                );
+            }
+            assert_eq!(
+                actual.memory.read(0x20000, 8).unwrap(),
+                reference.machine.memory.read(0x20000, 8).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn instruction_specialization_preserves_dynamic_registers_without_a_decoder() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let model =
+        Program::parse(&fs::read_to_string(root.join("build/model/x86.ir")).unwrap()).unwrap();
+    for code in [
+        vec![0xb8, 0x12, 0x34, 0x56, 0x78],
+        vec![0x48, 0x83, 0xc0, 7],
+    ] {
+        let mut cpu = X86::user64(&model).unwrap();
+        cpu.configure("rip", 0x10000u64.into()).unwrap();
+        let initial = cpu.machine.globals.clone();
+        cpu.machine
+            .memory
+            .map(0x10000, code.clone(), Permissions::READ_EXECUTE)
+            .unwrap();
+        let entry = stage::instruction(cpu, 0x10000).unwrap().unwrap();
+        let compiled = translate::instruction(&model, &entry).unwrap();
+        let source = win32wasmify::direct::compile_translation(&compiled, &entry).unwrap();
+        let directory = root.join("build/host-translation");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("semantics.zig"), source.to_string()).unwrap();
+        for name in ["support.zig", "number.zig", "memory.zig"] {
+            fs::copy(root.join("runtime").join(name), directory.join(name)).unwrap();
+        }
+        fs::write(
+            directory.join("isa.zig"),
+            "pub const registers = @import(\"semantics.zig\").registers;\n",
+        )
+        .unwrap();
+        assert!(
+            !compiled
+                .program
+                .functions
+                .keys()
+                .any(|id| model.functions.contains_key(id))
+        );
+        eprintln!(
+            "specialized functions={}, fetched bytes={}",
+            compiled.program.functions.len(),
+            compiled.fetches.len()
+        );
+        let mut machine = Machine::new(&compiled.program).unwrap();
+        machine.globals = initial;
+        machine
+            .memory
+            .map(0x10000, code.clone(), Permissions::READ_EXECUTE)
+            .unwrap();
+        machine.globals.extend(entry.configuration.clone());
+        machine.globals.extend(entry.inputs.clone());
+        machine.globals.insert(
+            model.find("rax").unwrap(),
+            Value::Bits(win32wasmify::value::Bits::new(64, 0xfffffff0u64.into())),
+        );
+        machine.globals.extend(entry.writes.clone());
+        machine
+            .call_checked(&compiled.program.decoded_name(compiled.entry), vec![])
+            .unwrap();
+        let actual = machine.globals.clone();
+        let mut reference = X86::user64(&model).unwrap();
+        reference
+            .machine
+            .memory
+            .map(0x10000, code, Permissions::READ_EXECUTE)
+            .unwrap();
+        reference.configure("rip", 0x10000u64.into()).unwrap();
+        reference.configure("rax", 0xfffffff0u64.into()).unwrap();
+        reference.step().unwrap();
+        for register in model.registers.keys() {
+            assert_eq!(
+                actual[register],
+                reference.machine.globals[register],
+                "{}",
+                model.decoded_name(*register)
+            );
+        }
+        assert!(
+            machine.globals[&model.find("rip").unwrap()]
+                .bits()
+                .unwrap()
+                .value
+                > 0x10000u64.into()
+        );
+    }
+    let directory = root.join("build/host-translation");
+    fs::copy(
+        root.join("tests/direct/host-entry.zig"),
+        directory.join("main.zig"),
+    )
+    .unwrap();
+    for command in [
+        std::process::Command::new("zig")
+            .arg("build-exe")
+            .arg(directory.join("main.zig"))
+            .args([
+                "-O",
+                "ReleaseSmall",
+                "-target",
+                "wasm32-freestanding",
+                "-fsingle-threaded",
+                "-fno-entry",
+                "-rdynamic",
+            ])
+            .arg(format!(
+                "-femit-bin={}",
+                directory.join("entry.wasm").display()
+            )),
+        std::process::Command::new("wasm-tools")
+            .arg("validate")
+            .arg(directory.join("entry.wasm")),
+        std::process::Command::new("node")
+            .arg(root.join("tests/direct/run-host-entry.mjs"))
+            .arg(directory.join("entry.wasm")),
+    ] {
+        let result = command.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{command:?}\n{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    for source in ["translation.zig", "translation-exports.zig"] {
+        fs::copy(root.join("runtime").join(source), directory.join(source)).unwrap();
+    }
+    fs::copy(
+        root.join("tests/direct/host-miss.zig"),
+        directory.join("main.zig"),
+    )
+    .unwrap();
+    for command in [
+        std::process::Command::new("zig")
+            .arg("build-obj")
+            .arg(directory.join("main.zig"))
+            .args([
+                "-O",
+                "ReleaseSmall",
+                "-target",
+                "wasm32-freestanding",
+                "-fsingle-threaded",
+                "-fcompiler-rt",
+            ])
+            .arg(format!(
+                "-femit-bin={}",
+                directory.join("application.o").display()
+            )),
+        std::process::Command::new("wasm-ld")
+            .args([
+                "-m",
+                "wasm32",
+                "--no-entry",
+                "--export=run",
+                "--export=status",
+                "--export=run_fault",
+                "--export=w32w_application_abi",
+                "--export=w32w_reserve",
+                "--export=__stack_pointer",
+                "--export-table",
+                "--growable-table",
+                "-z",
+                "stack-size=16777216",
+            ])
+            .arg(directory.join("application.o"))
+            .arg("-o")
+            .arg(directory.join("application.wasm")),
+        std::process::Command::new("node")
+            .arg(root.join("tests/direct/run-host-miss.mjs"))
+            .arg(directory.join("application.wasm"))
+            .arg(env!("CARGO_BIN_EXE_win32wasmify"))
+            .arg(root.join("build/model/x86.ir"))
+            .arg(directory.join("cache")),
+    ] {
+        let result = command.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{command:?}\n{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+}

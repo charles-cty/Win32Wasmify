@@ -30,6 +30,7 @@ pub fn build(b: *std.Build) void {
         // linker forces stack-first, which enters WANI's inaccessible low page.
         const link = b.addSystemCommand(&.{ b.option([]const u8, "wasm-ld", "Wasm LLD executable") orelse "wasm-ld", "-m", "wasm64", "--no-entry", "--global-base=65536", "-z", b.fmt("stack-size={d}", .{stack_bytes}), "--shared-memory", "--import-memory=wani_v5,memory", "--export-memory", "--max-memory=268500992", "--export=wani_main", "--export=translation_failure", "--export=translation_imports", "--export=translation_tls_callbacks", "--export=translation_dll_calls", "--export=translation_loader_status", "--export=__stack_pointer" });
         if (strip) link.addArg("--strip-debug");
+        link.addArgs(&.{ "--export-table", "--growable-table", "--export=w32w_application_abi", "--export=w32w_reserve", "--export=w32w_current_pc" });
         link.addFileArg(object.getEmittedBin());
         for (model_objects.items) |model_object| link.addFileArg(model_object.getEmittedBin());
         if (profile.uses_sdk) {
@@ -50,10 +51,13 @@ pub fn build(b: *std.Build) void {
         const output = link.addOutputFileArg("program.wasm");
         b.getInstallStep().dependOn(&b.addInstallFileWithDir(output, .bin, "program.wasm").step);
     } else {
-        const executable = b.addExecutable(.{ .name = "program", .root_module = module });
-        executable.entry = .disabled;
-        executable.rdynamic = true;
-        executable.stack_size = stack_bytes;
-        b.installArtifact(executable);
+        const object = b.addObject(.{ .name = "translated", .root_module = module });
+        object.bundle_compiler_rt = true;
+        const link = b.addSystemCommand(&.{ b.option([]const u8, "wasm-ld", "Wasm LLD executable") orelse "wasm-ld", "-m", "wasm32", "--no-entry", "--global-base=65536", "-z", b.fmt("stack-size={d}", .{stack_bytes}), "--export-memory", "--export-table", "--growable-table", "--export=__stack_pointer", "--export=wani_main", "--export=translation_failure", "--export=translation_imports", "--export=translation_tls_callbacks", "--export=translation_dll_calls", "--export=translation_loader_status", "--export=w32w_application_abi", "--export=w32w_reserve", "--export=w32w_current_pc" });
+        if (strip) link.addArg("--strip-debug");
+        link.addFileArg(object.getEmittedBin());
+        link.addArg("-o");
+        const output = link.addOutputFileArg("program.wasm");
+        b.getInstallStep().dependOn(&b.addInstallFileWithDir(output, .bin, "program.wasm").step);
     }
 }

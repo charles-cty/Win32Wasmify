@@ -17,25 +17,14 @@ pub const X86 = struct {
         var self: X86 = .{ .machine = model.Context.init(allocator) };
         errdefer self.machine.deinit();
         try model.initialize(&self.machine);
-        if (guest64) {
-            try self.configure("set64bit", 1);
-        } else {
-            const attributes = &@field(self.machine.state, model.registers.seg_hidden_attrs);
-            @memset(attributes, 0xcf3);
-            attributes[1] = 0xcfb;
-            @memset(&@field(self.machine.state, model.registers.seg_visibles), 0x23);
-            @memset(&@field(self.machine.state, model.registers.seg_hidden_limits), 0xffffffff);
-        }
-        try self.configure("app_view", 1);
-        try self.configure("rflags", 2);
+        _ = guest64;
         return self;
     }
     pub fn deinit(self: *X86) void {
         self.machine.deinit();
     }
     pub fn configure(self: *X86, field: []const u8, value: u64) rt.Error!void {
-        try model.functions.__SetConfig(&self.machine, field, try rt.coerce(rt.Integer, &self.machine, value));
-        try rt.commit(&self.machine, false);
+        try self.machine.setScalarRegister(field, value);
     }
     pub fn pc(self: *const X86) rt.Error!u64 {
         return @field(self.machine.state, model.registers.rip);
@@ -53,7 +42,7 @@ pub const X86 = struct {
             try rt.commit(&self.machine, false);
             return failure;
         };
-        if (!known) model.functions.x86_fetch_decode_execute(&self.machine, {}) catch |failure| {
+        if (!known) @import("translation.zig").resolve(&self.machine, address) catch |failure| {
             try rt.commit(&self.machine, false);
             return failure;
         };

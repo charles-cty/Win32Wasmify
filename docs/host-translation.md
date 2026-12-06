@@ -1,0 +1,45 @@
+# Shared host translation service
+
+This design replaces the application-resident generic x86 executor described
+in the initial proposal. It is the current execution architecture.
+
+The translator provides the same operation for ahead-of-time translation and
+runtime misses: specialize the Sail semantics for instruction bytes, address,
+decode context and an explicit validity condition, then compile the resulting
+Zig to Wasm. Registers and ordinary memory remain dynamic. Decoder execution
+and model IR stay in the host compiler.
+
+An application module contains specialized instructions, dispatch, architectural
+state, guest memory services, the PE loader and API adapters. It contains no
+general x86 decoder or generic instruction executor. A missing or invalid entry
+requests translation from the host. A translation limit is reported as a
+compiler capability failure, without substituting interpreted execution.
+
+Runtime compilation creates additional Wasm instances. The host registers their
+entries and caches compilation by code bytes, decode context, model revision,
+execution profile and module ABI. Incorrect CFG suggestions cannot suppress a
+request. Overlapping streams and dynamically loaded DLLs use the same operation.
+
+The shared ABI must cover architectural state, temporary storage, guest memory
+effects, function tables, data placement and stack ownership. Code modules must
+not assume that private Wasm table indices identify application functions.
+The loader must relocate module data and table entries before initialization.
+ABI mismatches fail before execution.
+
+Guest control transfers use a bounded dispatch loop. Loading a new code module
+does not introduce native call nesting corresponding to guest calls. Code guards
+run before effects and before stale instructions can execute. A failed guard
+returns the exact current state to host translation. Changes to code bytes or
+decode context reject that variant. Retain guarded variants for the same address
+so code which returns to an earlier byte sequence can reuse its compiled entry.
+
+Instruction fetch retains execute permissions and architectural fault order.
+Compiler discovery must not fault the guest by reading unexecuted paths. Missing
+input bytes can request another fetch or retain an explicit runtime fetch check.
+Ordinary guest memory never becomes a translation-time constant without a
+separate validity argument.
+
+The first compiler backend remains Zig and LLVM. Compilation latency is managed
+with persistent model loading, bounded translation requests and a code cache.
+WANI owns runtime module registration; Win32Wasmify owns PE semantics and model
+specialization. Windows runtime validation uses Windows-local workspaces.

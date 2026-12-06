@@ -12,26 +12,24 @@ build_module() {
     wasm-tools validate "$output/zig-out/bin/program.wasm"
 }
 
-# Reuse the model objects for all fixtures and both flow representations.
+# Compile both guest widths and both control-flow representations.
 for width in 64 32; do
     target/debug/win32wasmify emit-pe build/model/x86.ir \
         "build/fixtures/image$width.exe" "$output" standard32
     for regions in true false; do
         build_module "-Dregions=$regions"
-        node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 13
+        node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 13 0 target/debug/win32wasmify build/model/x86.ir "$output/code-cache"
     done
     target/debug/win32wasmify emit-pe build/model/x86.ir \
         "build/fixtures/tls$width.exe" "$output" standard32
     build_module
-    node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 13 4
+    node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 13 4 target/debug/win32wasmify build/model/x86.ir "$output/code-cache"
     target/debug/win32wasmify emit-pe build/model/x86.ir \
         "build/fixtures/lookup$width.exe" "$output" standard32 \
         --dll "exports.dll=build/fixtures/exports$width.dll"
     build_module
-    node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 13
+    node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 13 0 target/debug/win32wasmify build/model/x86.ir "$output/code-cache"
 done
 
-# The same compiled decoder must accept undiscovered and overlapping entries.
-cp -- tests/direct/x86.zig "$output/main.zig"
-build_module
-node tests/direct/run.mjs "$output/zig-out/bin/program.wasm"
+# Missing entries and code-module linkage are checked by the host integration.
+cargo test --locked -p win32wasmify --test host_translation

@@ -11,9 +11,14 @@ pub const unit: void = {};
 
 const model_errors = [_]Error{ error.InvalidModel, error.Capability, error.Limit, error.Assertion, error.ModelExit, error.ArchitecturalFault, error.MemoryFault, error.OutOfMemory, error.ProcessExit, error.DllInitFailed };
 
-fn modelStatus(failure: Error) u32 {
+pub fn modelStatus(failure: Error) u32 {
     inline for (model_errors, 0..) |candidate, offset| if (failure == candidate) return offset + 1;
     unreachable;
+}
+
+pub fn statusError(status: u32) Error {
+    if (status == 0 or status > model_errors.len) return error.InvalidModel;
+    return model_errors[status - 1];
 }
 
 fn ModelResult(comptime function: anytype) type {
@@ -312,6 +317,29 @@ pub fn equal(a: anytype, b: anytype) bool {
     if (@TypeOf(b) == @TypeOf(.enum_literal)) return a == b;
     if (T == Integer) return a.order(b) == .eq;
     if (T == Bits) return a.width == b.width and a.data.order(b.data) == .eq;
+    switch (@typeInfo(T)) {
+        .@"struct" => |info| {
+            inline for (info.fields) |field| if (!equal(@field(a, field.name), @field(b, field.name))) return false;
+            return true;
+        },
+        .@"union" => |info| {
+            if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
+            inline for (info.fields) |field| if (std.meta.activeTag(a) == @field(std.meta.Tag(T), field.name)) {
+                return equal(@field(a, field.name), @field(b, field.name));
+            };
+            unreachable;
+        },
+        .array => {
+            for (a, b) |left, right| if (!equal(left, right)) return false;
+            return true;
+        },
+        .pointer => |info| if (info.size == .slice) {
+            if (a.len != b.len) return false;
+            for (a, b) |left, right| if (!equal(left, right)) return false;
+            return true;
+        },
+        else => {},
+    }
     return std.meta.eql(a, b);
 }
 

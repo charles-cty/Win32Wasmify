@@ -9,12 +9,24 @@ param(
     [string]$ExpectedFile,
     [string]$ExpectedText,
     [string]$InputSourceDirectory,
+    [string]$Translator,
+    [string]$TranslationModel,
+    [string]$TranslationCache,
     [string]$WorkDirectory = (Join-Path $env:TEMP 'Win32Wasmify-wani-tests')
 )
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandArgumentPassing = 'Standard'
 $PSNativeCommandUseErrorActionPreference = $true
+$translationArguments = @()
+if ($Translator -or $TranslationModel -or $TranslationCache) {
+    foreach ($path in @($Translator, $TranslationModel, $TranslationCache)) {
+        if (![IO.Path]::IsPathFullyQualified($path) -or $path.StartsWith('\\')) {
+            throw 'Host translation requires three Windows-local absolute paths.'
+        }
+    }
+    $translationArguments = @('--translator', $Translator, '--translation-model', $TranslationModel, '--translation-cache', $TranslationCache)
+}
 foreach ($path in @($Runtime, $WorkDirectory)) {
     if (![IO.Path]::IsPathFullyQualified($path) -or $path.StartsWith('\\')) {
         throw 'Runtime and work paths must be Windows-local absolute paths.'
@@ -45,7 +57,7 @@ try {
         }
         $metricsPath = Join-Path $runDirectory "metrics-$iteration.json"
         $PSNativeCommandUseErrorActionPreference = $false
-        & $Runtime run $module $inputDirectory $outputDirectory --memory-mib $MemoryMiB --gas $Fuel --timeout-ms $TimeoutMs --cache off --metrics $metricsPath
+        & $Runtime run $module $inputDirectory $outputDirectory --memory-mib $MemoryMiB --gas $Fuel --timeout-ms $TimeoutMs --cache off --metrics $metricsPath @translationArguments
         $actualExit = [long]$LASTEXITCODE
         $PSNativeCommandUseErrorActionPreference = $true
         if ($actualExit -lt 0) { $actualExit += 4294967296 }

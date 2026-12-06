@@ -17,6 +17,36 @@ fn main() {
 fn run() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     match arguments.as_slice() {
+        [command, model, cache, profile] if command == "compile-module" => {
+            use std::io::{Read, Write};
+            let program = Program::parse(&fs::read_to_string(model)?)?;
+            let compiler = win32wasmify::service::Compiler::new(
+                program,
+                std::path::Path::new(cache),
+                win32wasmify::backend::Profile::parse(profile)?,
+            )?;
+            let mut request = Vec::new();
+            std::io::stdin()
+                .lock()
+                .take(32769)
+                .read_to_end(&mut request)?;
+            if request.len() > 32768 {
+                return Err("Translation request exceeds the protocol limit".into());
+            }
+            let response = compiler.compile(serde_json::from_slice(&request)?)?;
+            std::io::stdout()
+                .lock()
+                .write_all(&fs::read(response.module)?)?;
+        }
+        [command, model, cache, profile] if command == "serve" => {
+            let program = Program::parse(&fs::read_to_string(model)?)?;
+            let compiler = win32wasmify::service::Compiler::new(
+                program,
+                std::path::Path::new(cache),
+                win32wasmify::backend::Profile::parse(profile)?,
+            )?;
+            compiler.serve(std::io::stdin().lock(), std::io::stdout().lock())?;
+        }
         [command, model, image, output, options @ ..] if command == "emit-pe" => {
             let mut positional = Vec::new();
             let mut hints = win32wasmify::hints::Hints::default();
@@ -245,6 +275,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                 "       win32wasmify eval-model MODEL.ir FUNCTION [VALUE ...]\n",
                 "       win32wasmify emit-function MODEL.ir FUNCTION OUTPUT.zig [ARGUMENT ...]\n",
                 "       win32wasmify emit-runtime MODEL.ir OUTPUT_DIRECTORY [PROFILE]\n",
+                "       win32wasmify serve MODEL.ir CACHE_DIRECTORY PROFILE\n",
+                "       win32wasmify compile-module MODEL.ir CACHE_DIRECTORY PROFILE\n",
                 "       win32wasmify emit-pe MODEL.ir IMAGE.exe OUTPUT_DIRECTORY [PROFILE] [LOAD_BASE] [--hints FILE] [--dll NAME=PATH ...] [--runtime-dll NAME=PATH ...]\n",
                 "values: (), true, false, 0xHEX, decimal integer, flags:0xHEX\n",
                 "specialization arguments: ? for dynamic input, a value for static input\n",

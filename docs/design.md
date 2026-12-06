@@ -1,6 +1,8 @@
-# Design proposal
+# Design
 
-Status: initial proposal, 2026-12-06. This document describes intended behavior.
+Status: host compilation architecture, 2026-12-06.
+[Shared host translation](host-translation.md) specifies code-module loading.
+This document describes intended behavior.
 The [feasibility record](feasibility.md) distinguishes observed results from work
 that remains untested.
 
@@ -36,20 +38,24 @@ select a correct execution path automatically.
 flowchart TD
     Sail[Sail x86 model] --> Export[Typed model export]
     Export --> IR[Effect-aware semantic IR]
-    IR --> Generic[Generic executor in Zig]
     PE[PE image and loader metadata] --> Specialize[Partial evaluation]
     IR --> Specialize
     Hints[Analysis and optional annotations] --> Regions[Region formation]
     Specialize --> Regions
     Regions --> Zig[Structured Zig emission]
-    Generic --> Module[Freestanding Wasm module]
-    Zig --> Module
+    Zig --> Module[Freestanding Wasm application]
+    Module --> Miss[Missing or stale entry]
+    Miss --> Host[Shared host compiler]
+    IR --> Host
+    Host --> Code[Specialized Wasm code module]
+    Code --> Module
     Bridge[PE runtime and ABI bridge] --> Module
     Module --> WANI[WANI on Windows]
 ```
 
-The model export is a build-time dependency. A translated application needs the
-generated executor and WANI, without a Sail, OCaml, SMT, or Isla installation.
+The model export is a host compiler dependency. Applications contain specialized
+code and use WANI for additional code registration. The model compiler and model
+IR remain outside application modules.
 
 | Component | Responsibility |
 | --- | --- |
@@ -74,7 +80,7 @@ unbounded integer to a fixed width only with a justified range. The backend may
 implement generic bitvector and effect primitives; it must not add a second
 handwritten table of x86 instruction behavior.
 
-Generate both the generic executor and specialized blocks from this IR. A
+Generate specialized code for both AOT entries and runtime requests from this IR. A
 third-party decoder may provide discovery hints, but it cannot be an unchecked
 authority for instruction lengths, prefixes, or operands. Validate its results
 against model decoding, or use model decoding directly.
@@ -82,7 +88,7 @@ against model decoding, or use model decoding directly.
 Isla is useful for concrete-opcode summaries, path conditions, and validation.
 It is optional in the first implementation. A summary is usable only when all
 applicable paths, effects, and preconditions are represented. Solver timeouts and
-incomplete path exploration select residual execution. A summary of one observed
+incomplete path exploration retain typed dynamic operations or report a compiler capability limit. A summary of one observed
 path is insufficient.
 
 Keep model patches in Sail and preserve their origin. Audit external primitives
@@ -103,10 +109,11 @@ The execution path is:
 2. Check whether it identifies a registered import entry or a valid translated
    entry for the current code version.
 3. Enter that implementation when its conditions hold.
-4. Otherwise, fetch and execute through the model-derived generic path.
+4. Otherwise, request host specialization and compilation, load the resulting
+   Wasm code module, validate its guard, and execute it.
 5. Continue from the resulting architectural state.
 
-The generic path must accept any valid instruction start in the supported memory
+Host compilation must accept any valid instruction start in the supported memory
 domain. This includes an address inside a previously decoded instruction. x86
 instruction streams can overlap. Address discovery does not define execution
 validity; the guest memory and ISA rules do.
@@ -149,7 +156,7 @@ Optimizations based on those extra properties need independent evidence.
 Region code may keep registers in local values to improve optimization. It must
 materialize required architectural state at each escape, API boundary, supported
 fault, and other observable boundary. Incorrect liveness analysis must not drop
-state that a generic executor, callback, or exception handler can observe.
+state that a host-compiled entry, callback, or exception handler can observe.
 
 ## Analysis and manual annotations
 
@@ -340,10 +347,10 @@ WASI imports; a freestanding target name alone does not validate linked librarie
 
 | Stage | Deliverable | Acceptance condition |
 | --- | --- | --- |
-| 0: model feasibility | Matched Sail/model export, generic Zig lowering, reference runner | Real instruction cases agree across Sail reference and generated Zig; capability gaps are recorded |
-| 1: execution baseline | Minimal PE32+ loader, canonical state, generic dispatch, a narrow import bridge | A small PE reaches WANI and produces the expected exit value without handwritten opcode semantics |
-| 2: specialization | Static instruction/block evaluation and block tail calls | Same observable results as generic execution, including an unpredicted indirect target |
-| 3: regions | Labelled-switch regions, register promotion, annotations | Generic, block, and region forms agree when hints are incomplete or wrong |
+| 0: model feasibility | Matched Sail/model export, typed Zig lowering, reference runner | Real instruction cases agree across Sail reference and generated Zig; capability gaps are recorded |
+| 1: execution baseline | Minimal PE32+ loader, canonical state, host compilation and registration, a narrow import bridge | A small PE reaches WANI and produces the expected exit value without handwritten opcode semantics |
+| 2: specialization | Static instruction/block evaluation and block tail calls | Same observable results as reference model execution, including an unpredicted indirect target |
+| 3: regions | Labelled-switch regions, register promotion, annotations | Host-compiled, block, and region forms agree when hints are incomplete or wrong |
 | 4: wider coverage | PE32 bridge and selected additional instruction/API families | Independent layout and execution tests pass for each new profile feature |
 
 Stage 0 must audit the existing x86 model's missing instructions, external
@@ -402,6 +409,6 @@ without using the production lowering. Differential agreement between two
 consumers of the same buggy IR is insufficient. Keep integration tests for the
 complete PE-to-WANI path and long transfer chains with bounded Wasm stack use.
 
-Measure compile time, output size, fallback frequency, region sizes, and runtime
+Measure compile time, output size, host-compilation frequency, region sizes, and runtime
 against the same workload and profile. Successful `comptime` use or a smaller
 interpreter does not establish a performance gain.

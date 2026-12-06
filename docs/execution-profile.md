@@ -52,26 +52,26 @@ remain outside the registered guest mappings.
 ## Discovery and specialization
 
 Discovery and annotations select optimization entries. They do not restrict
-valid instruction starts. A dispatch miss uses the compiled Sail decoder.
+valid instruction starts. A dispatch miss requests specialization and compilation from the host service.
 This includes overlapping streams and DLL instructions absent at build time.
 
 Each specialized instruction checks its configuration and fetched bytes before
-committing effects. A failed guard resumes generic execution from the current
+committing effects. A failed guard requests a new code module from the current
 state. A later instruction checks its own bytes, including after a write or an
 API call. The supported mutation domain is one guest thread and owned mappings;
 concurrent mutation and external mapping aliases require further validation.
 
 Host evaluation has explicit budgets. A suspended host frame becomes a typed
 Zig continuation. It does not become serialized runtime execution state.
-Unproved finite ranges, incomplete effect summaries and budget exhaustion retain
-general compiled model code. Unsupported model operations report a capability
-failure. They do not become guest illegal-instruction exceptions.
+Unproved finite ranges retain typed operations within the specialized instruction.
+Incomplete effect summaries retain dynamic effects. Translation budget exhaustion
+and unsupported model operations report a compiler capability failure. They do not become guest illegal-instruction exceptions.
 
 ## Loader and APIs
 
 The loader supports section mapping, relocations, named and ordinal imports,
 supplied DLL dependencies, export forwarders, primary-thread state and static
-TLS. Runtime library services use the same canonical machine state and decoder.
+TLS. Runtime library services use the same canonical machine state and host compiler.
 Supported imports come from the typed catalog in `src/api.rs` and the WANI SDK.
 An unresolved import reports a translation error.
 

@@ -194,6 +194,7 @@ impl Compiler<'_> {
 
     fn expression(&self, value: &Expression, expected: Option<&Type>) -> Result<E> {
         Ok(match value {
+            Expression::Constant(ty, value) => self.literal(ty, value)?,
             Expression::Read(symbol) if *symbol == model::NULL => E::Tuple(vec![]),
             Expression::Read(symbol) => self.variable(*symbol),
             Expression::Reference(symbol) => E::AddressOf(Box::new(self.variable(*symbol))),
@@ -743,6 +744,118 @@ pub fn compile(program: &Program) -> Result<Module> {
     compile_with_entries(program, &BTreeMap::new())
 }
 
+/// Compile one host-specialized instruction with its original validity guards.
+pub fn compile_translation(
+    translation: &crate::translate::Translation,
+    original: &crate::stage::Entry,
+) -> Result<Module> {
+    let mut entry = original.clone();
+    entry.inputs.extend(original.configuration.clone());
+    entry.frames = vec![crate::stage::Frame {
+        function: translation.entry,
+        pc: 0,
+        locals: vec![],
+        destination: None,
+    }];
+    entry.fetches = translation
+        .fetches
+        .iter()
+        .map(|(address, byte)| crate::stage::Fetch {
+            address: *address,
+            bytes: vec![*byte],
+        })
+        .collect();
+    let mut module = compile_with_entries(
+        &translation.program,
+        &BTreeMap::from([(entry.address, entry)]),
+    )?;
+    let compiler = Compiler {
+        program: &translation.program,
+        globals: translation.program.globals(),
+        locals: BTreeMap::new(),
+        seeds: BTreeMap::new(),
+        local_storage: None,
+        extra_functions: vec![],
+        extra_bindings: vec![],
+        sequence: 0,
+        specialized: BTreeSet::new(),
+    };
+    let initializer = module
+        .functions
+        .iter_mut()
+        .find(|function| function.name == "initializeState")
+        .unwrap();
+    let insertion = initializer.body.len() - 2;
+    let mut initial = original.configuration.clone();
+    initial.extend(original.inputs.clone());
+    for (symbol, value) in initial {
+        initializer.body.insert(
+            insertion,
+            S::Store {
+                target: member(member(context(), "state"), &name("g", symbol)),
+                value: compiler.literal(&compiler.globals[&symbol], &value)?,
+            },
+        );
+    }
+    Ok(module)
+}
+
+pub fn compile_application(
+    program: &Program,
+    entries: &BTreeMap<u64, crate::stage::Entry>,
+    guest64: bool,
+) -> Result<BTreeMap<String, Module>> {
+    let (mut specialized, entries) = crate::translate::batch(program, entries)?;
+    let initial = if guest64 {
+        crate::runtime::X86::user64(program)?
+    } else {
+        crate::runtime::X86::user32(program)?
+    };
+    specialized.initializers = vec![model::Initializer {
+        bindings: program.globals().into_iter().collect(),
+        body: initial
+            .machine
+            .globals
+            .iter()
+            .filter(|(symbol, _)| **symbol != model::NULL)
+            .map(|(symbol, value)| model::Instruction {
+                kind: InstructionKind::Copy(
+                    Location::Variable(*symbol),
+                    Expression::Constant(program.globals()[symbol].clone(), value.clone()),
+                ),
+                origin: isla_lib::source_loc::SourceLoc::unknown(),
+            })
+            .chain(std::iter::once(model::Instruction {
+                kind: InstructionKind::Return,
+                origin: isla_lib::source_loc::SourceLoc::unknown(),
+            }))
+            .collect(),
+    }];
+    let program = specialized;
+    let module = compile_with_entries(&program, &entries)?;
+    let mut roots = Module::default();
+    roots.bindings.push(Binding {
+        name: "roots".into(),
+        public: true,
+        value: E::AddressOf(Box::new(E::Tuple(vec![])))
+            .as_type(T::Slice(Box::new(T::Slice(Box::new(T::Unsigned(8)))))),
+    });
+    let mut alias = Module::default();
+    alias.bindings.push(Binding {
+        name: "registers".into(),
+        public: true,
+        value: member(
+            E::Builtin("import", vec![E::String("semantics.zig".into())]),
+            "registers",
+        ),
+    });
+    Ok(BTreeMap::from([
+        ("semantics.zig".into(), module),
+        ("model-units.zig".into(), roots),
+        ("isa.zig".into(), alias),
+    ]))
+}
+
 pub fn compile_with_entries(
     program: &Program,
     entries: &BTreeMap<u64, crate::stage::Entry>,
@@ -768,6 +881,11 @@ fn generate(program: &Program, entries: &BTreeMap<u64, crate::stage::Entry>) -> 
         specialized: BTreeSet::new(),
     };
     let mut module = Module::default();
+    module.bindings.push(Binding {
+        name: "model_identity".into(),
+        public: true,
+        value: E::String(program.identity.clone()),
+    });
     module.bindings.push(Binding {
         name: "rt".into(),
         public: true,

@@ -1,63 +1,54 @@
 # Implementation
 
-The implementation follows [design.md](design.md). Commit `eb7b085` preserves
-an earlier execution prototype. That prototype used a runtime Sail IR interpreter
-and is not the production backend.
+The current execution architecture is defined in [host-translation.md](host-translation.md).
+Both build-time entries and runtime misses use the same Sail partial evaluator.
 
-## Compiled model
+## Compiler
 
-`src/direct.rs` maps the normalized Sail/Isla types to Zig types. Fixed bitvectors
-use Zig unsigned integers. Mathematical integers use arbitrary precision.
-Records, tagged unions, enumerations, vectors and references have concrete types.
-Each model function becomes a Zig function. Calls are direct calls. Explicit
-model branches become labelled switches over basic blocks. The structured
-printer in `src/zig.rs` emits source tokens.
+`src/stage.rs` evaluates decode paths until a dynamic state read. `src/translate.rs`
+compiles the suspended continuation with context-sensitive constant propagation.
+The compiler propagates constants through branches, function parameters, return
+values and architectural state. Equal facts survive joins. Unknown effects remove
+facts. Executable-memory constants add byte guards; ordinary memory stays dynamic.
+Explicit budgets report compiler capability errors.
 
-Large model functions use typed local storage and bounded groups of basic
-blocks. One loop selects the next group. Each group contains compiled control
-flow. The build compiles bounded sets of general functions into object files,
-then links those objects and the specialized code into one Wasm module.
-Finite pure functions remain in the specialization compilation unit so LLVM
-can inline them. Object files and Zig source are build inputs.
+`src/direct.rs` maps the specialized typed IR to a structured Zig AST.
+`src/zig.rs` prints that AST. Fixed bitvectors use unsigned integers; mathematical
+integers retain arbitrary precision. Records, tagged unions, enumerations and
+vectors have concrete Zig types. Model control flow becomes labelled switches.
+The application dispatcher uses regions or block tail transfers.
 
-`runtime/support.zig` supplies model-independent operations. Primitive selectors
-are compile-time parameters. It contains no Sail instruction stream, symbol
-lookup, IR program counter or interpreter frame stack. The execution context
-holds typed architectural state, memory and temporary allocation storage.
+Application initialization uses host-evaluated user-mode state. Application
+modules contain specialized instructions, architectural state, memory services,
+PE loading, dispatch and API adapters. The general decoder, model IR and staging
+frames remain compiler inputs. `emit-runtime` is a model compiler diagnostic;
+`emit-pe` uses `compile_application` and does not link that diagnostic runtime.
 
-Initialization values are evaluated by the host reference and emitted as typed
-Zig expressions. The generated program does not read a model archive.
+## Host service
 
-## Partial evaluation
+`src/service.rs` validates the model identity and typed architectural request,
+stages one instruction, specializes it, and invokes Zig and LLVM. Code-cache
+identity includes the model, compiler sources, Zig version, output profile, ABI,
+address, guarded state and code snapshot. Runtime code modules import the
+application memory, function table and stack pointer.
 
-Known PE bytes and guarded CPU configuration are build-time inputs. A bounded
-host evaluation can stop at a dynamic read. The compiler must turn the remaining
-control flow into Zig code. Saved host evaluation state is a compiler input;
-it must not become runtime restoration data.
+`runtime/translation.zig` serializes bounded requests. The application and code
+module compare an ABI fingerprint covering model identity, Zig version, runtime
+sources and state layout. The host loader allocates and relocates code-module
+data and table entries before initialization and execution. Stale guards return
+before instruction effects. Compiled modules stay alive for the session.
 
-Finite vector construction and updates can execute in the host partial
-evaluator. A dynamic lookup becomes a typed constant table when the evaluator
-proves the index range. An unproved index retains general model execution.
-The real 256-entry prefix table is checked for all possible byte inputs.
+`tools/run-standard.mjs` implements the standard Wasm integration host. WANI
+routes translation through its broker, invokes the native Windows translator,
+precompiles its Wasm output and transfers the artifact to the worker. The worker
+loads the artifact into its existing store. The worker has no model compiler.
 
-Incomplete discovery must use the compiled model decoder. Unproven targets
-remain valid dispatch inputs. This applies to overlapping instruction streams,
-changed code and DLLs supplied after translation.
+## Memory and validation
 
-## Runtime services
+`standard32` uses software guest mappings in standard wasm32. `wani-native64`
+uses WANI native addresses and volatile accesses. PE32 guest layout is retained
+under either output width. The memory contract requires joint compiler and
+runtime support; wasm64 alone does not supply native addresses.
 
-The PE parser, relocations, module ownership, TLS layout, API catalog and WANI
-bridge use typed state. Guest x86 addresses remain independent of the Wasm
-pointer width. The standard32 memory implementation
-uses software mappings. WANI native64 uses native addresses and volatile accesses.
-
-## Validation status
-
-Typed model functions and compiled continuations pass native Zig and Wasm
-integration tests. The full decoder accepts overlapping streams and changed
-code. PE32 and PE32+ run with regions and block tail calls in standard Wasm.
-Both guest widths also run on Windows WANI native64, including file I/O,
-LastError and timers through the SDK. Static DLL lifecycle, dynamic loading
-and nested guest callbacks pass at both guest widths in standard Wasm.
-See [validation.md](validation.md) for evidence and resolved intermediate
-issues, and [execution-profile.md](execution-profile.md) for the current limits.
+See [validation.md](validation.md) for current evidence and
+[execution-profile.md](execution-profile.md) for limits.

@@ -61,7 +61,7 @@ pub fn emit_runtime(
     directory: &Path,
     profile: Profile,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    emit_units(program, directory, profile, &Default::default())
+    emit_units(program, directory, profile, &Default::default(), None)
 }
 
 fn emit_units(
@@ -69,14 +69,28 @@ fn emit_units(
     directory: &Path,
     profile: Profile,
     entries: &std::collections::BTreeMap<u64, crate::stage::Entry>,
+    guest64: Option<bool>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(directory)?;
-    for (name, unit) in crate::direct::compile_units(program, entries)? {
+    let units = if let Some(guest64) = guest64 {
+        crate::direct::compile_application(program, entries, guest64)?
+    } else {
+        crate::direct::compile_units(program, entries)?
+    };
+    for (name, unit) in units {
         fs::write(directory.join(name), unit.to_string())?;
     }
     for (name, source) in [
         ("support.zig", include_str!("../runtime/support.zig")),
         ("number.zig", include_str!("../runtime/number.zig")),
+        (
+            "translation.zig",
+            include_str!("../runtime/translation.zig"),
+        ),
+        (
+            "translation-exports.zig",
+            include_str!("../runtime/translation-exports.zig"),
+        ),
         ("machine.zig", include_str!("../runtime/machine.zig")),
         ("x86.zig", include_str!("../runtime/x86.zig")),
         ("abi.zig", include_str!("../runtime/abi.zig")),
@@ -408,7 +422,13 @@ pub fn emit_process(
         )?);
     }
     let groups = hints.groups(base, entries.keys().copied())?;
-    emit_units(program, directory, profile, &entries)?;
+    emit_units(
+        program,
+        directory,
+        profile,
+        &entries,
+        Some(image.architecture == Architecture::X64),
+    )?;
     fs::write(
         directory.join("blocks.zig"),
         crate::flow::blocks(groups.iter().flatten().copied()).to_string(),
@@ -456,6 +476,10 @@ pub fn emit_process(
         include_str!("../runtime/build-output.zig"),
     )?;
     let mut module = Module::default();
+    module.comptime.push(Statement::Discard(Expression::Builtin(
+        "import",
+        vec![Expression::String("translation-exports.zig".into())],
+    )));
     module.bindings.push(Binding {
         name: "launcher".into(),
         public: false,

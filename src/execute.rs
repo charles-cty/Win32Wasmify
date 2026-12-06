@@ -242,6 +242,40 @@ impl<'a> Machine<'a> {
         Ok(result)
     }
 
+    /// Evaluate compiler-proved constant expressions using the model primitives.
+    pub(crate) fn constant_expression(
+        &self,
+        expression: &Expression,
+        bindings: &BTreeMap<Symbol, Value>,
+    ) -> Result<Value, FailureKind> {
+        let frame = Frame {
+            name: None,
+            body: &[],
+            result: Type::Unit,
+            variables: bindings
+                .iter()
+                .map(|(id, value)| (*id, value.clone()))
+                .collect(),
+            types: HashMap::new(),
+            global_bindings: HashSet::new(),
+            pc: 0,
+            destination: None,
+        };
+        self.expression(&frame, expression)
+    }
+
+    /// Evaluate an external primitive with a concrete, declared result type.
+    pub(crate) fn constant_external(
+        &mut self,
+        function: Symbol,
+        arguments: Vec<Value>,
+        result: &Type,
+    ) -> Result<Value, FailureKind> {
+        self.external(function, arguments, result)?
+            .coerce(result, self.program)
+            .map_err(Into::into)
+    }
+
     fn frame(
         &self,
         symbol: Symbol,
@@ -510,6 +544,7 @@ impl<'a> Machine<'a> {
 
     fn expression(&self, frame: &Frame<'_>, expression: &Expression) -> Result<Value, FailureKind> {
         Ok(match expression {
+            Expression::Constant(_, value) => value.clone(),
             Expression::Read(symbol) => self.read(frame, *symbol)?,
             Expression::Reference(symbol) => Value::Reference(*symbol),
             Expression::Bool(value) => Value::Bool(*value),

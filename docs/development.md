@@ -30,7 +30,8 @@ including the WINE internal-access patch (WANI commit `5c48a88` or later).
 Modules above 16 MiB also need the larger runtime input limit from WANI commit
 `44a33f6` or later. This includes the callback fixture with debug information.
 WANI commit `72bcc2b` removes repeated Windows page queries for bulk operations
-inside its known read/write linear prefix. Use it for generic model execution.
+inside its known read/write linear prefix. The host-translation extension requires WANI commit `99af472` or later, with
+the broker and worker built from the same revision.
 
 ## Tools
 
@@ -45,7 +46,7 @@ inside its known read/write linear prefix. Use it for generic model execution.
 | Z3 shared library | `4.8.12` from Ubuntu | Isla's native solver interface |
 | wasm-tools | `1.264.0` | Wasm validation and inspection |
 | Rust | `1.97.1` | Isla host tools |
-| Wasm LLD | `21.0.0` | Native SDK module layout and linking |
+| Wasm LLD | `21.0.0` (WSL), `21.1.8` (Windows) | Native SDK module layout and linking |
 | Node.js | `22.21.1` | Standard wasm32 integration checks |
 
 The Zig version is recorded in `.zigversion`. The required system development
@@ -178,8 +179,8 @@ cargo run --locked -- emit-pe build/model/x86.ir build/fixtures/image64.exe buil
 zig build --build-file build/generated/build.zig -Doptimize=ReleaseSafe
 ```
 
-The output contains typed Zig model functions, compiled instruction
-continuations, structured dispatch, PE bytes and the process environment.
+The PE output contains specialized typed instruction functions, structured
+dispatch, PE bytes and the process environment.
 No model archive or runtime IR interpreter is linked. Build with `-Dregions=true`
 for labelled switches or `-Dregions=false` for block tail transfers.
 `emit-pe` defaults to `wani-native64`. Select `standard32` explicitly for
@@ -190,8 +191,7 @@ standard Wasm execution checks.
 and nested guest callbacks with the compiled backend.
 
 Use `--dll NAME=PATH` for static dependencies. `--runtime-dll NAME=PATH` embeds
-DLL file resources without preloading them. Dynamic code uses the compiled
-model decoder until a specialized entry is available. The supported loader
+DLL file resources without preloading them. Dynamic code requests a new compiled module through the shared host service. The supported loader
 profile is stated in the implementation record.
 
 ## WANI native execution
@@ -214,3 +214,39 @@ as `-InputSourceDirectory`. WSL UNC paths are boundary-copy sources only. The
 runner executes twice in a Windows-local directory. `-Fuel` sets the execution
 budget. Its default is 50000000000. Native validation is recorded separately
 from standard Wasm execution.
+
+## Host translation commands
+
+`serve MODEL.ir CACHE_DIRECTORY PROFILE` reads one JSON request per line and
+writes one JSON response per line. Model loading persists for that process.
+`compile-module MODEL.ir CACHE_DIRECTORY PROFILE` reads one bounded JSON request
+and writes the compiled Wasm bytes. WANI invokes the latter in its broker.
+
+Configure Windows WANI with `--translator`, `--translation-model` and
+`--translation-cache`. Use Windows-local absolute paths and a native Windows
+translator build. Zig and Wasm LLD must be in the broker environment. Build the
+application and runtime code modules with the same Zig version and runtime
+sources; ABI mismatches stop before execution.
+
+The standard integration host accepts compiler, model and cache paths:
+
+```sh
+node tests/direct/run-host-pe.mjs build/example/zig-out/bin/program.wasm \
+    target/debug/win32wasmify build/model/x86.ir build/code-cache
+cargo test --locked -p win32wasmify --test host_translation
+```
+
+Windows host-translation checks also use global Zig `0.16.0`. Zig `0.17.1`
+changed the reflection API used by this backend. Use the same supported Zig
+version for an application and its runtime code compiler. Wasm LLD 21 or newer
+is required for native64 code modules. Set compiler tool paths after Visual
+Studio shell initialization, which can change PATH and the current directory.
+
+Run `cargo test --test host_translation` to prepare the generated instruction
+fixture. Copy `tools/test-host-wani.ps1` to a Windows-local path, then run it
+with `-ProjectSource`, `-GeneratedSource` (the generated `build/host-translation`
+directory), `-Runtime`, `-Translator`, `-TranslationModel` and `-TranslationCache`.
+The first two paths are copy sources and can cross the WSL boundary. The tools,
+cache and working directory must be Windows-local. The script builds a native64
+application with no AOT instruction entries and runs the real broker/compiler/
+worker path twice. `-ZigExecutable` and `-LinkerExecutable` select global tools.

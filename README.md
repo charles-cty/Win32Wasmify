@@ -5,16 +5,19 @@ model into Zig, then compiles them to freestanding WebAssembly for WANI.
 
 Sail is a build-time semantic source. Model functions become typed Zig functions.
 Known instruction bytes and CPU configuration are inputs to partial evaluation.
-Zig and LLVM optimize the remaining code. Unknown instruction addresses use a
-compiled decoder derived from the same model. CFG recovery improves structure
+Zig and LLVM optimize the remaining code. Unknown or stale instruction entries
+request compilation from a shared host service. The host loads the new Wasm code
+into the application memory and function table. CFG recovery improves structure
 without restricting valid execution.
 
 The backend now emits compiled typed functions and guarded continuations. The earlier
 prototype is checkpointed at `eb7b085`. Its Sail IR interpreter, model archive
 and runtime stage restoration have been removed from the production path.
+Application modules also exclude the general x86 decoder and executor.
 The current validation status is recorded in [implementation.md](docs/implementation.md).
 
 - [Design](docs/design.md)
+- [Shared host translation](docs/host-translation.md)
 - [Execution contract](docs/execution-profile.md)
 - [Environment and build commands](docs/development.md)
 - [Model and toolchain audit](docs/feasibility.md)

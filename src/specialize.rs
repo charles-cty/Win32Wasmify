@@ -901,6 +901,7 @@ impl<'a, 'r> Compiler<'a, 'r> {
 
     fn expression(&mut self, frame: &Frame, expression: &Expression) -> Result<Abstract> {
         match expression {
+            Expression::Constant(_, value) => self.abstract_value(value.clone()),
             Expression::Read(id) => {
                 if let Some(value) = frame.variables.get(id) {
                     return Ok(self.refine(value.clone(), &frame.assumptions));

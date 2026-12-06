@@ -61,6 +61,7 @@ pub enum Type {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Expression {
+    Constant(Type, crate::value::Value),
     Read(Symbol),
     Reference(Symbol),
     Bool(bool),
@@ -184,6 +185,7 @@ pub struct Initializer {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Program {
+    pub identity: String,
     pub symbols: Vec<String>,
     pub source_files: Vec<String>,
     pub signatures: BTreeMap<Symbol, Signature>,
@@ -252,6 +254,10 @@ impl Program {
             .collect();
         let adapter = Adapter { ids: &ids };
         let mut program = Self {
+            identity: {
+                use sha2::Digest;
+                format!("{:x}", sha2::Sha256::digest(contents.as_bytes()))
+            },
             symbols: names,
             source_files,
             signatures: BTreeMap::new(),

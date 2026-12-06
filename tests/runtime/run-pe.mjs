@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-const module = await WebAssembly.compile(await readFile(process.argv[2]));
-assert.deepEqual(WebAssembly.Module.imports(module), []);
-const { exports } = await WebAssembly.instantiate(module);
+import { instantiate } from "../../tools/run-standard.mjs";
+const runtime = instantiate(process.argv[2], { compiler: process.argv[5], model: process.argv[6], cache: process.argv[7] });
+const { exports } = runtime.instance;
 for (let iteration = 0; iteration < 2; iteration++) {
     assert.equal(exports.wani_main(), Number(process.argv[3]));
     assert.equal(exports.translation_failure(), 0);
