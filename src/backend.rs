@@ -313,15 +313,21 @@ struct Protection {
 struct ImageManifest {
     profile: Profile,
     guest64: bool,
-    base: u64,
-    entry: u64,
     stack_base: u64,
     stack_bytes: u32,
     stop: u64,
-    protections: Vec<Protection>,
+    modules: Vec<ModuleManifest>,
     thunk_base: u64,
     imports: Vec<crate::api::Binding>,
     thread: crate::startup::Thread,
+}
+
+#[derive(Serialize)]
+struct ModuleManifest {
+    state: crate::startup::Module,
+    offset: usize,
+    bytes: usize,
+    protections: Vec<Protection>,
 }
 
 pub fn emit_pe(
@@ -349,22 +355,28 @@ pub fn emit_pe_with_hints(
     profile: Profile,
     hints: &crate::hints::Hints,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    emit_process(program, image, base, &[], directory, profile, hints)
+}
+
+pub fn emit_process(
+    program: &Program,
+    image: &crate::pe::Image,
+    base: u64,
+    libraries: &[crate::loader::Library],
+    directory: &Path,
+    profile: Profile,
+    hints: &crate::hints::Hints,
+) -> Result<(), Box<dyn std::error::Error>> {
     hints.validate()?;
     use crate::pe::{Architecture, PeError};
-    let mut loaded = image.load(base)?;
-    if image.is_dll {
-        return Err(PeError::Unsupported("DLL process entry".into()).into());
-    }
-    if !loaded.imports.is_empty() && profile != Profile::WaniNative64 {
-        return Err(PeError::Unsupported(
-            "Win32 SDK imports require the wani-native64 profile".into(),
-        )
-        .into());
-    }
-    if image.directory(13).size != 0 || image.directory(14).size != 0 {
-        return Err(PeError::Unsupported("delayed imports or CLR startup".into()).into());
-    }
-    if loaded.tls.as_ref().is_some_and(|tls| tls.zero_fill != 0) {
+    let mut process =
+        crate::loader::Process::load(image, base, libraries, profile == Profile::WaniNative64)?;
+    if process
+        .modules
+        .images
+        .values()
+        .any(|image| image.tls.as_ref().is_some_and(|tls| tls.zero_fill != 0))
+    {
         return Err(PeError::Unsupported(
             "Windows initialization for nonzero TLS SizeOfZeroFill is not established".into(),
         )
@@ -381,11 +393,22 @@ pub fn emit_pe_with_hints(
     if stack_bytes > 64 * 1024 * 1024 {
         return Err(PeError::Limit("initial guest stack exceeds 64 MiB".into()).into());
     }
-    let image_end = base
-        .checked_add(loaded.bytes.len() as u64)
-        .ok_or("image extent overflow")?;
+    let image_end = process
+        .modules
+        .images
+        .values()
+        .map(|image| image.base + image.bytes.len() as u64)
+        .max()
+        .unwrap();
+    let image_start = process
+        .modules
+        .images
+        .values()
+        .map(|image| image.base)
+        .min()
+        .unwrap();
     let mut stack_base = 0x20000000u64;
-    if base < stack_base + u64::from(stack_bytes) + 0x10000 && image_end > stack_base {
+    if image_start < stack_base + u64::from(stack_bytes) + 0x10000 && image_end > stack_base {
         stack_base = image_end
             .checked_add(0xffff)
             .ok_or("stack placement overflow")?
@@ -402,7 +425,7 @@ pub fn emit_pe_with_hints(
         .ok_or("import placement overflow")?
         & !0xffff;
     if thunk_base < image_end
-        && base
+        && image_start
             < thunk_base
                 .checked_add(0x10000)
                 .ok_or("import extent overflow")?
@@ -412,50 +435,76 @@ pub fn emit_pe_with_hints(
             .ok_or("import placement overflow")?
             & !0xffff;
     }
-    let bound = crate::api::bind(&mut loaded, thunk_base)?;
+    let bound = crate::api::bind_registry(
+        &mut process.modules,
+        thunk_base,
+        profile == Profile::WaniNative64,
+    )?;
+    let (mut images, module_entries) = process.into_images();
     let environment_base = image_end
         .max(bound.base + bound.bytes.len() as u64)
         .max(stop + 0x10000)
         .checked_add(0xffff)
         .ok_or("thread placement overflow")?
         & !0xffff;
-    let thread = crate::startup::ThreadImage::prepare(
-        &mut loaded,
+    let thread = crate::startup::ThreadImage::prepare_modules(
+        &mut images,
         environment_base,
         stack_base,
         stack_bytes,
     )?;
     let has_imports = !bound.entries.is_empty();
+    let mut image_bytes = Vec::new();
+    let modules = images
+        .iter()
+        .zip(module_entries)
+        .map(|(image, entry)| {
+            let offset = image_bytes.len();
+            image_bytes.extend_from_slice(&image.bytes);
+            ModuleManifest {
+                state: crate::startup::Module {
+                    base: image.base,
+                    entry,
+                    tls_directory: image.tls.as_ref().map(|tls| tls.directory_address),
+                },
+                offset,
+                bytes: image.bytes.len(),
+                protections: image
+                    .protections
+                    .iter()
+                    .map(|(range, permissions)| Protection {
+                        start: range.start,
+                        length: range.end - range.start,
+                        read: permissions.read,
+                        write: permissions.write,
+                        execute: permissions.execute,
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
     let manifest = ImageManifest {
         profile,
         guest64: image.architecture == Architecture::X64,
-        base,
-        entry: loaded.entry,
         stack_base,
         stack_bytes,
         stop,
-        protections: loaded
-            .protections
-            .iter()
-            .map(|(range, permissions)| Protection {
-                start: range.start,
-                length: range.end - range.start,
-                read: permissions.read,
-                write: permissions.write,
-                execute: permissions.execute,
-            })
-            .collect(),
+        modules,
         thunk_base: bound.base,
         imports: bound.entries,
         thread: thread.thread,
     };
-    let entries = crate::stage::image_with_hints(
-        program,
-        &loaded,
-        image.architecture == Architecture::X64,
-        hints,
-        Some(environment_base),
-    )?;
+    let mut entries = BTreeMap::new();
+    let no_hints = crate::hints::Hints::default();
+    for (index, loaded) in images.iter().enumerate() {
+        entries.extend(crate::stage::image_with_hints(
+            program,
+            loaded,
+            image.architecture == Architecture::X64,
+            if index == 0 { hints } else { &no_hints },
+            Some(environment_base),
+        )?);
+    }
     let groups = hints.groups(base, entries.keys().copied())?;
     emit_runtime_with_entries(program, directory, profile, entries)?;
     fs::write(
@@ -466,7 +515,7 @@ pub fn emit_pe_with_hints(
         directory.join("hints.json"),
         serde_json::to_vec_pretty(hints)?,
     )?;
-    fs::write(directory.join("image.mem"), &loaded.bytes)?;
+    fs::write(directory.join("image.mem"), &image_bytes)?;
     fs::write(directory.join("thread.mem"), &thread.bytes)?;
     fs::write(directory.join("imports.bin"), &bound.bytes)?;
     fs::write(
@@ -540,6 +589,8 @@ pub fn emit_pe_with_hints(
         ("translation_promoted", "last_promoted"),
         ("translation_imports", "last_imports"),
         ("translation_tls_callbacks", "last_callbacks"),
+        ("translation_dll_calls", "last_dll_calls"),
+        ("translation_loader_status", "last_loader_status"),
     ] {
         module.functions.push(Function {
             name: export.into(),

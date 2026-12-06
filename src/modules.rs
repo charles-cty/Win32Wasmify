@@ -9,13 +9,24 @@ pub struct Modules {
     pub images: BTreeMap<String, LoadedImage>,
 }
 
-fn library_name(name: &str) -> String {
+pub fn library_name(name: &str) -> String {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".dll") || lower.ends_with(".exe") {
         lower
     } else {
         lower + ".dll"
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Target {
+    Address(u64),
+    Api(crate::api::Api),
+}
+
+pub struct Resolution {
+    pub target: Target,
+    pub modules: Vec<String>,
 }
 
 impl Modules {
@@ -35,36 +46,76 @@ impl Modules {
                 "mixed guest ISA widths in one module registry".into(),
             ));
         }
+        let end = image
+            .base
+            .checked_add(image.bytes.len() as u64)
+            .ok_or_else(|| PeError::Malformed("module extent overflow".into()))?;
+        if self
+            .images
+            .values()
+            .any(|loaded| image.base < loaded.base + loaded.bytes.len() as u64 && loaded.base < end)
+        {
+            return Err(PeError::Malformed(format!(
+                "overlapping loaded module {name}"
+            )));
+        }
         self.images.insert(name, image);
         Ok(())
     }
 
     pub fn resolve(&self, library: &str, symbol: &ImportSymbol) -> Result<u64, PeError> {
-        self.resolve_chain(library, symbol, &mut BTreeSet::new())
+        match self.resolve_import(library, symbol, false)?.target {
+            Target::Address(address) => Ok(address),
+            Target::Api(_) => unreachable!(),
+        }
+    }
+
+    pub fn resolve_import(
+        &self,
+        library: &str,
+        symbol: &ImportSymbol,
+        sdk: bool,
+    ) -> Result<Resolution, PeError> {
+        let mut modules = Vec::new();
+        let target =
+            self.resolve_chain(library, symbol, sdk, &mut BTreeSet::new(), &mut modules)?;
+        Ok(Resolution { target, modules })
     }
 
     fn resolve_chain(
         &self,
         library: &str,
         symbol: &ImportSymbol,
+        sdk: bool,
         seen: &mut BTreeSet<(String, ImportSymbol)>,
-    ) -> Result<u64, PeError> {
+        modules: &mut Vec<String>,
+    ) -> Result<Target, PeError> {
+        if seen.len() >= 256 {
+            return Err(PeError::Limit("export forwarding exceeds 256 steps".into()));
+        }
         let library = library_name(library);
         if !seen.insert((library.clone(), symbol.clone())) {
             return Err(PeError::Malformed(format!(
                 "export forwarding cycle at {library}!{symbol:?}"
             )));
         }
-        let export = self
-            .images
-            .get(&library)
+        if !self.images.contains_key(&library) && sdk {
+            if let Some(api) = crate::api::Api::find(&library, symbol) {
+                return Ok(Target::Api(api));
+            }
+        }
+        let image = self.images.get(&library);
+        if image.is_some() {
+            modules.push(library.clone());
+        }
+        let export = image
             .and_then(|image| image.export(symbol))
             .ok_or_else(|| PeError::UnresolvedImport {
                 library: library.clone(),
                 symbol: symbol.clone(),
             })?;
         match &export.target {
-            ExportTarget::Address(address) => Ok(*address),
+            ExportTarget::Address(address) => Ok(Target::Address(*address)),
             ExportTarget::Forwarder(target) => {
                 let (library, name) = target.rsplit_once('.').ok_or_else(|| {
                     PeError::Malformed(format!("invalid export forwarder {target}"))
@@ -76,7 +127,7 @@ impl Modules {
                 } else {
                     ImportSymbol::Name(name.into())
                 };
-                self.resolve_chain(library, &symbol, seen)
+                self.resolve_chain(library, &symbol, sdk, seen, modules)
             }
         }
     }

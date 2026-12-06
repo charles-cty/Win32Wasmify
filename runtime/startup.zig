@@ -6,17 +6,19 @@ const flow = @import("flow.zig");
 const memory = @import("memory.zig");
 const v = @import("value.zig");
 
-pub const Thread = struct { base: u64, last_error: u64, tls_directory: ?u64 };
+pub const Thread = struct { base: u64, last_error: u64 };
+pub const Module = struct { base: u64, entry: ?u64, tls_directory: ?u64 };
+pub const Counts = struct { callbacks: u64 = 0, dll_calls: u64 = 0 };
 extern "wani_v5" fn process_id(*u32) u32;
 extern "wani_v5" fn thread_id() u32;
 
 pub fn initialize(cpu: *X86, guest64: bool, thread: Thread, bytes: []const u8) v.Error!void {
     try cpu.machine.memory.map(thread.base, bytes, .read_write);
     if (memory.native64) {
-        var process: u32 = 0;
-        if (process_id(&process) != 0) return error.Capability;
+        var process_identity: u32 = 0;
+        if (process_id(&process_identity) != 0) return error.Capability;
         const width: u64 = if (guest64) 8 else 4;
-        try pointer(cpu, guest64, thread.base + 8 * width, process);
+        try pointer(cpu, guest64, thread.base + 8 * width, process_identity);
         try pointer(cpu, guest64, thread.base + 9 * width, thread_id());
     }
     try cpu.threadBase(guest64, thread.base);
@@ -52,8 +54,8 @@ pub fn invoke(context: *flow.Context, guest64: bool, address: u64, stack_top: u6
     return abi.register(&cpu.machine, "rax");
 }
 
-pub fn callbacks(context: *flow.Context, guest64: bool, thread: Thread, module: u64, stack_top: u64, reason: u32) v.Error!u64 {
-    const directory = thread.tls_directory orelse return 0;
+pub fn callbacks(context: *flow.Context, guest64: bool, module: Module, stack_top: u64, reason: u32) v.Error!u64 {
+    const directory = module.tls_directory orelse return 0;
     const width: u64 = if (guest64) 8 else 4;
     var address = try readPointer(context.cpu, guest64, directory + 3 * width);
     if (address == 0) return 0;
@@ -61,10 +63,51 @@ pub fn callbacks(context: *flow.Context, guest64: bool, thread: Thread, module: 
     while (count < 1_000_000) : (count += 1) {
         const target = try readPointer(context.cpu, guest64, address);
         if (target == 0) return count;
-        _ = try invoke(context, guest64, target, stack_top, &.{ module, reason, 0 });
+        _ = try invoke(context, guest64, target, stack_top, &.{ module.base, reason, 0 });
         address = std.math.add(u64, address, width) catch return error.Capability;
     }
     return error.Limit;
+}
+
+fn notify(context: *flow.Context, guest64: bool, module: Module, stack_top: u64, reason: u32, reserved: u64, tls: bool, counts: *Counts) v.Error!bool {
+    if (tls) counts.callbacks += try callbacks(context, guest64, module, stack_top, reason);
+    const entry = module.entry orelse return true;
+    const result = try invoke(context, guest64, entry, stack_top, &.{ module.base, reason, reserved });
+    counts.dll_calls += 1;
+    return @as(u32, @truncate(result)) != 0;
+}
+
+fn detach(context: *flow.Context, guest64: bool, modules: []const Module, stack_top: u64, reason: u32, reserved: u64, tls: bool, counts: *Counts) v.Error!void {
+    var index = modules.len;
+    while (index > 0) {
+        index -= 1;
+        _ = try notify(context, guest64, modules[index], stack_top, reason, reserved, tls, counts);
+    }
+}
+
+pub fn process(context: *flow.Context, guest64: bool, modules: []const Module, stack_top: u64, exit_code: *const ?u32, counts: *Counts) v.Error!u64 {
+    std.debug.assert(modules.len > 0);
+    var attached: usize = 1;
+    while (attached < modules.len) : (attached += 1) {
+        if (!try notify(context, guest64, modules[attached], stack_top, 1, 1, true, counts)) {
+            return error.DllInitFailed;
+        }
+    }
+    counts.callbacks += try callbacks(context, guest64, modules[0], stack_top, 1);
+    const entry = modules[0].entry orelse return error.InvalidModel;
+    var explicit_exit = false;
+    const result = invoke(context, guest64, entry, stack_top, &.{}) catch |failure| exit: {
+        if (failure != error.ProcessExit) return failure;
+        context.failure = null;
+        explicit_exit = true;
+        break :exit exit_code.* orelse return error.InvalidModel;
+    };
+    if (!explicit_exit) {
+        try detach(context, guest64, modules[1..], stack_top, 3, 0, true, counts);
+    }
+    counts.callbacks += try callbacks(context, guest64, modules[0], stack_top, 0);
+    try detach(context, guest64, modules[1..], stack_top, 0, 1, explicit_exit, counts);
+    return result;
 }
 
 fn readPointer(cpu: *X86, guest64: bool, address: u64) v.Error!u64 {

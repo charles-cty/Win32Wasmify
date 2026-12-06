@@ -271,7 +271,7 @@ fn native_profile_compiles_pe32_and_pe64_with_wani_memory_imports() {
         } else {
             image.preferred_base
         };
-        assert_eq!(manifest["base"], expected_base);
+        assert_eq!(manifest["modules"][0]["state"]["base"], expected_base);
         command(Command::new("zig").arg("build").current_dir(&output));
         let wasm = output.join("zig-out/bin/program.wasm");
         validate(&wasm);
@@ -794,6 +794,66 @@ fn pe_tls_callbacks_run_before_and_after_entry_in_standard_wasm() {
                     .arg(root().join("tests/runtime/run-pe.mjs"))
                     .arg(&wasm)
                     .args(["13", "4"]),
+            );
+        }
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn supplied_dlls_initialize_tls_and_preserve_static_attach_failures_in_wasm() {
+    let directory = directory("dll");
+    for (width, fail) in [(32, false), (64, false), (64, true)] {
+        let image = Image::parse(
+            fs::read(root().join(format!("build/fixtures/lifecycle{width}.exe"))).unwrap(),
+        )
+        .unwrap();
+        let output = directory.join(format!("pe{width}-{fail}"));
+        let leaf = root().join(format!("build/fixtures/leaf{width}.dll"));
+        let branch = root().join(format!(
+            "build/fixtures/branch{}{width}.dll",
+            if fail { "-fail" } else { "" }
+        ));
+        command(
+            Command::new(env!("CARGO_BIN_EXE_win32wasmify"))
+                .arg("emit-pe")
+                .arg(root().join("build/model/x86.ir"))
+                .arg(root().join(format!("build/fixtures/lifecycle{width}.exe")))
+                .arg(&output)
+                .args([
+                    "--dll",
+                    &format!("branch.dll={}", branch.display()),
+                    "--dll",
+                    &format!("leaf.dll={}", leaf.display()),
+                ]),
+        );
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(output.join("image.json")).unwrap()).unwrap();
+        assert_eq!(manifest["modules"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            manifest["modules"][0]["state"]["base"],
+            image.preferred_base
+        );
+        command(Command::new("zig").arg("build").current_dir(&output));
+        let wasm = output.join("zig-out/bin/program.wasm");
+        validate(&wasm);
+        command(
+            Command::new("node")
+                .arg(root().join("tests/runtime/run-dll.mjs"))
+                .arg(&wasm)
+                .arg(if fail { "fail" } else { "pass" }),
+        );
+        if width == 32 {
+            command(
+                Command::new("zig")
+                    .args(["build", "-Dregions=false"])
+                    .current_dir(&output),
+            );
+            command(
+                Command::new("node")
+                    .arg(root().join("tests/runtime/run-dll.mjs"))
+                    .arg(&wasm)
+                    .arg("pass"),
             );
         }
     }

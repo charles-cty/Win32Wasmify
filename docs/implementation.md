@@ -81,8 +81,10 @@ applies HIGHLOW or DIR64 relocations, and computes page access permissions.
 It reads imports by name or ordinal, exports and forwarders, TLS metadata,
 and x64 runtime-function records. IAT writes occur after all requested symbols
 resolve. The module registry follows forwarders and detects forwarding cycles.
-TLS metadata also drives primary-thread initialization and executable TLS
-callbacks. DLL lifecycle and unwind-based exception execution remain open.
+TLS metadata also drives primary-thread initialization and module TLS callbacks.
+Supplied dependencies initialize once in dependency order, with distinct TLS
+slots. Static DLL lifecycle runs through model-executed DllMain calls.
+Dynamic loading and unwind-based exception execution remain open.
 
 `zig build fixtures` uses `zig cc` and `zig dlltool` to build real Windows
 executables, import libraries, and DLLs. Integration tests execute both PE widths
@@ -101,7 +103,7 @@ and resource limits separately.
 | Component | Required work |
 | --- | --- |
 | Semantic validation | Type verification, complete external preconditions, execution profile, broader independent comparisons |
-| PE runtime | Multiple-module and secondary-thread TLS, nonzero TLS SizeOfZeroFill semantics, full process parameters, delayed imports and DLL lifecycle |
+| PE runtime | Secondary-thread TLS, nonzero TLS SizeOfZeroFill semantics, full process parameters, delayed imports and dynamic DLL loading |
 | Zig backend | Direct lowering of remaining state and memory effects, generic-runtime coverage and optimization |
 | Partial evaluation | Unbounded effectful loops, residual external operations, specialization code-size policy |
 | Control-flow optimization | Larger block formation, local register allocation within regions, richer annotation validation, fault and callback state materialization |
@@ -186,8 +188,8 @@ execute permission separately, and records write progress at a protection fault.
 
 `emit-pe` produces a standalone Zig project with a relocated image, protection
 metadata, model archive, shared runtime, and generated entry functions. The
-current entry profile supports import-free executable images and selected Win32
-imports in native64. It creates pointer-width-specific thread memory, installs
+current entry profile supports supplied static DLLs in both memory profiles and
+selected Win32 SDK imports in native64. It creates pointer-width-specific thread memory, installs
 static TLS templates and runs executable TLS callbacks around the entry call.
 Nonzero TLS `SizeOfZeroFill`, delayed imports and CLR startup report capability
 errors. Its loader call boundaries are synthetic. Full Windows process startup
@@ -501,21 +503,30 @@ DWORD index written before callbacks. The initial stack reservation rounds up
 to 64 KiB. FS/GS and the relevant MSR are architectural configuration, using the
 pinned Sail model's existing segment rules.
 
-The loader invokes executable TLS callbacks for process attach, then the image
-entry, then process detach. Each call has a guest return boundary. PE32 callback
+The loader maps supplied dependencies and resolves ordinary and forwarded
+imports before IAT mutation. Supplied images take precedence over SDK catalog
+names. Shared dependencies attach once. A DLL's TLS process-attach callbacks
+run before its DllMain. DLLs initialize before the executable's TLS callbacks
+and entry. Each call has a guest return boundary. PE32 callback
 arguments use stack slots and model-executed stdcall cleanup. Win64 calls use
 integer registers and shadow space. Callback arrays are read from current guest
 memory, so earlier callbacks can replace later entries. Generated dispatch
 retains the generic escape for new targets. One instruction budget covers all
-startup calls. Faults terminate execution with committed state preserved; guest
+startup calls. Static DllMain attach rejection ends startup with
+`STATUS_DLL_INIT_FAILED`, with no user detach notifications. Faults terminate
+execution with committed state preserved; guest
 exception-handler dispatch remains open.
 
 The WANI SDK's `wani_swap_last_error_storage` selects the PE TEB's DWORD field
 for the current execution thread. SDK and machine-code accesses then share the
 same storage. The launcher restores the preceding selection before freeing
-thread memory. Process exit from the image entry is captured by the loader so
-it can run TLS detach before returning the 32-bit exit code. DLL and general
-Win32 callback lifecycles remain acceptance work.
+thread memory. Explicit process exit from the image entry runs TLS and DllMain
+process detach in reverse dependency order. An executable entry that returns
+ends the main thread: DLL thread-detach notifications run first, followed by
+process DllMain detach without reusing the ended thread's TLS callbacks. The
+loader preserves the 32-bit exit code. Dynamic DLL loading and general Win32
+callback lifecycles remain acceptance work. The independent Windows evidence
+is in [DLL lifecycle validation](validation-dll-2026-12-06.md).
 
 The WANI guest SDK separates explicit process initialization from the default
 C `main` entry. The translator supplies `wani_main` and calls the public
@@ -539,7 +550,7 @@ UTF-16 and narrow file names use bounded copies. Security attributes,
 asynchronous I/O, callbacks and unsupported imports report capability errors.
 The current profile has one guest execution thread. Its PE TEB prefix and static
 TLS are separate from the SDK's Wasm TLS and internal TEB. General process
-parameters, DLL initialization and Win32 structure conversion remain open.
+parameters, dynamic DLL loading and Win32 structure conversion remain open.
 
 The generated native64 API project uses `build.zig` for both Zig object
 compilation and `zig cc` bridge compilation. Wasm LLD links the shared WANI

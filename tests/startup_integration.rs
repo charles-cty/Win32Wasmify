@@ -232,14 +232,13 @@ fn unestablished_windows_zero_fill_behavior_reports_a_capability_error() {
             win32wasmify::backend::Profile::Standard32,
             win32wasmify::backend::Profile::WaniNative64,
         ] {
-            let error = win32wasmify::backend::emit_pe(
-                model(),
-                &file,
-                file.preferred_base,
-                &directory,
-                profile,
-            )
-            .unwrap_err();
+            let base = if width == 32 && profile == win32wasmify::backend::Profile::WaniNative64 {
+                0x40000000
+            } else {
+                file.preferred_base
+            };
+            let error = win32wasmify::backend::emit_pe(model(), &file, base, &directory, profile)
+                .unwrap_err();
             assert!(
                 error.to_string().contains("nonzero TLS SizeOfZeroFill"),
                 "{error}"

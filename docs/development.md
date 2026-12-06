@@ -217,11 +217,38 @@ across guest instructions; generic execution and host writes synchronize that
 storage with canonical model values.
 
 `translation_tls_callbacks` reports completed executable TLS callbacks, including
-process attach and detach. `image.json` records the initial thread address,
-LastError field and TLS directory address. `thread.mem` holds the guest-width
-TEB prefix, PEB image-base field, static module-slot array and TLS template.
+thread and process notifications. `translation_dll_calls` counts completed
+DllMain calls. `translation_loader_status` is `0xc0000142` for a static attach
+failure and zero on normal startup. This failure is a guest loader outcome;
+`translation_failure` continues to report translator execution errors.
+`image.json` records the initial thread address, LastError field and each
+module's TLS directory. `thread.mem` holds the guest-width TEB prefix, PEB
+image-base field, static module-slot array and aligned TLS templates.
 Generated startup selects FS for PE32 and GS for PE32+ through model state.
 It reads callback targets from current guest memory before each call.
+
+Supply dependencies by the names used in import tables. Repeat `--dll` for each
+available library. An unused supplied library does not become a loaded module.
+
+```sh
+cargo run --locked -- emit-pe build/model/x86.ir app.exe build/app wani-native64 --dll app-core.dll=dependencies/app-core.dll --dll helpers.dll=dependencies/helpers.dll
+```
+
+Libraries use their preferred bases when available. A conflicting preferred
+range is relocated to a free aligned address. Resolution includes ordinals and
+forwarders, and all imports resolve before any IAT changes. Supplied libraries
+take precedence over SDK catalog names. Standard wasm32 supports supplied DLLs
+whose imports resolve within the supplied graph. SDK imports require native64.
+The native64 profile reserves addresses below `0x10010000` for WANI's low guard
+and maximum Wasm allocation. DLLs whose preferred bases fall there are relocated
+from 1 GiB. Explicit native image addresses in that range report a capability
+error before generation.
+The main executable is first in `image.json`'s module list; subsequent modules
+are in dependency initialization order. Their bytes are packed in `image.mem`
+with explicit offsets, sizes and protections. Limits are 256 supplied libraries
+and 512 MiB of loaded image bytes.
+Export forwarding is limited to 256 resolution steps, including the final
+address lookup.
 
 Ordered effect functions execute model loads, stores, register writes and
 diagnostics in sequence. Their entry preconditions run before any effect.

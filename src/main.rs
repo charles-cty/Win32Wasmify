@@ -18,19 +18,44 @@ fn run() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     match arguments.as_slice() {
         [command, model, image, output, options @ ..] if command == "emit-pe" => {
-            let (options, hints) = if options.len() >= 2 && options[options.len() - 2] == "--hints"
-            {
-                (
-                    &options[..options.len() - 2],
-                    serde_json::from_slice::<win32wasmify::hints::Hints>(&fs::read(
-                        &options[options.len() - 1],
-                    )?)?,
-                )
-            } else {
-                (options, win32wasmify::hints::Hints::default())
-            };
+            let mut positional = Vec::new();
+            let mut hints = win32wasmify::hints::Hints::default();
+            let mut libraries = Vec::new();
+            let mut index = 0;
+            while index < options.len() {
+                match options[index].as_str() {
+                    "--hints" => {
+                        index += 1;
+                        let path = options.get(index).ok_or("--hints requires a JSON path")?;
+                        hints = serde_json::from_slice(&fs::read(path)?)?;
+                    }
+                    "--dll" => {
+                        index += 1;
+                        let specification = options.get(index).ok_or("--dll requires NAME=PATH")?;
+                        let (name, path) = specification
+                            .split_once('=')
+                            .ok_or("--dll requires NAME=PATH")?;
+                        if name.is_empty() || path.is_empty() {
+                            return Err("--dll requires nonempty NAME and PATH".into());
+                        }
+                        libraries.push(win32wasmify::loader::Library {
+                            name: name.into(),
+                            image: win32wasmify::pe::Image::parse(fs::read(path)?)?,
+                            base: None,
+                        });
+                    }
+                    flag if flag.starts_with("--") => {
+                        return Err(format!("unknown emit-pe option {flag}").into());
+                    }
+                    _ => positional.push(options[index].clone()),
+                }
+                index += 1;
+            }
+            let options = positional.as_slice();
             if options.len() > 2 {
-                return Err("expected [PROFILE] [LOAD_BASE] [--hints FILE]".into());
+                return Err(
+                    "expected [PROFILE] [LOAD_BASE] [--hints FILE] [--dll NAME=PATH ...]".into(),
+                );
             }
             let program = Program::parse(&fs::read_to_string(model)?)?;
             let image = win32wasmify::pe::Image::parse(fs::read(image)?)?;
@@ -62,10 +87,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                     image.preferred_base
                 }
             };
-            win32wasmify::backend::emit_pe_with_hints(
+            win32wasmify::backend::emit_process(
                 &program,
                 &image,
                 base,
+                &libraries,
                 std::path::Path::new(output),
                 profile,
                 &hints,
@@ -191,7 +217,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 "       win32wasmify eval-model MODEL.ir FUNCTION [VALUE ...]\n",
                 "       win32wasmify emit-function MODEL.ir FUNCTION OUTPUT.zig [ARGUMENT ...]\n",
                 "       win32wasmify emit-runtime MODEL.ir OUTPUT_DIRECTORY [PROFILE]\n",
-                "       win32wasmify emit-pe MODEL.ir IMAGE.exe OUTPUT_DIRECTORY [PROFILE] [LOAD_BASE] [--hints FILE]\n",
+                "       win32wasmify emit-pe MODEL.ir IMAGE.exe OUTPUT_DIRECTORY [PROFILE] [LOAD_BASE] [--hints FILE] [--dll NAME=PATH ...]\n",
                 "values: (), true, false, 0xHEX, decimal integer, flags:0xHEX\n",
                 "specialization arguments: ? for dynamic input, a value for static input\n",
                 "profiles: standard32, wani-native64",

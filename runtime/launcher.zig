@@ -15,16 +15,17 @@ pub var last_effects: u64 = 0;
 pub var last_promoted: u64 = 0;
 pub var last_imports: u64 = 0;
 pub var last_callbacks: u64 = 0;
+pub var last_dll_calls: u64 = 0;
+pub var last_loader_status: u64 = 0;
 const Protection = struct { start: u32, length: u32, read: bool, write: bool, execute: bool };
+const Module = struct { state: startup.Module, offset: usize, bytes: usize, protections: []const Protection };
 const Image = struct {
     profile: enum { standard32, wani_native64 },
     guest64: bool,
-    base: u64,
-    entry: u64,
     stack_base: u64,
     stack_bytes: u32,
     stop: u64,
-    protections: []const Protection,
+    modules: []const Module,
     thunk_base: u64,
     imports: []const imports.Binding,
     thread: startup.Thread,
@@ -43,7 +44,13 @@ pub fn run(model: []const u8, stages: []const u8, image: []const u8, bytes: []co
     last_promoted = 0;
     last_imports = 0;
     last_callbacks = 0;
+    last_dll_calls = 0;
+    last_loader_status = 0;
     return execute(model, stages, image, bytes, thunks, thread) catch |err| {
+        if (err == error.DllInitFailed) {
+            last_loader_status = 0xc0000142;
+            return @bitCast(@as(u32, 0xc0000142));
+        }
         last_error = @intFromError(err);
         return -1;
     };
@@ -71,13 +78,15 @@ fn execute(model: []const u8, stages: []const u8, image: []const u8, bytes: []co
     const archive = try @import("data.zig").root(stages);
     if (try data.natural(try data.object(archive, "schema")) != 1) return error.InvalidModel;
     cpu.stages = try data.object(archive, "entries");
-    try cpu.machine.memory.map(config.base, bytes, .read_write);
-    for (config.protections) |protection| {
-        try cpu.machine.memory.protect(config.base + protection.start, protection.length, .{
-            .read = protection.read,
-            .write = protection.write,
-            .execute = protection.execute,
-        });
+    for (config.modules) |module| {
+        try cpu.machine.memory.map(module.state.base, bytes[module.offset..][0..module.bytes], .read_write);
+        for (module.protections) |protection| {
+            try cpu.machine.memory.protect(module.state.base + protection.start, protection.length, .{
+                .read = protection.read,
+                .write = protection.write,
+                .execute = protection.execute,
+            });
+        }
     }
     const stack = try allocator.alloc(u8, config.stack_bytes);
     if (profile.has_imports) {
@@ -99,12 +108,14 @@ fn execute(model: []const u8, stages: []const u8, image: []const u8, bytes: []co
     cpu.machine.promoted_instructions = 0;
     var context: @import("flow.zig").Context = .{ .cpu = &cpu, .stop = config.stop, .remaining = 10_000_000 };
     const stack_top = config.stack_base + config.stack_bytes;
-    last_callbacks += try startup.callbacks(&context, config.guest64, config.thread, config.base, stack_top, 1);
-    const result = startup.invoke(&context, config.guest64, config.entry, stack_top, &.{}) catch |failure| exit: {
-        if (failure != error.ProcessExit) return failure;
-        context.failure = null;
-        break :exit bridge.exit_code orelse return error.InvalidModel;
-    };
-    last_callbacks += try startup.callbacks(&context, config.guest64, config.thread, config.base, stack_top, 0);
+    const modules = try allocator.alloc(startup.Module, config.modules.len);
+    defer allocator.free(modules);
+    for (config.modules, modules) |module, *state| state.* = module.state;
+    var counts: startup.Counts = .{};
+    defer {
+        last_callbacks = counts.callbacks;
+        last_dll_calls = counts.dll_calls;
+    }
+    const result = try startup.process(&context, config.guest64, modules, stack_top, &bridge.exit_code, &counts);
     return @bitCast(@as(u32, @truncate(result)));
 }

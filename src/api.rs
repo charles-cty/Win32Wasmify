@@ -147,6 +147,68 @@ pub fn bind(image: &mut LoadedImage, base: u64) -> Result<Bound, PeError> {
         });
         patches.push((import.iat_rva as usize, index));
     }
+    let bound = table(image.architecture, &entries, base)?;
+    for (offset, index) in patches {
+        let address = bound.entries[index].address;
+        let width = image.architecture.pointer_size();
+        image.bytes[offset..offset + width].copy_from_slice(&address.to_le_bytes()[..width]);
+    }
+    Ok(bound)
+}
+
+pub fn bind_registry(
+    modules: &mut crate::modules::Modules,
+    base: u64,
+    sdk: bool,
+) -> Result<Bound, PeError> {
+    use crate::modules::Target;
+    let architecture = modules
+        .images
+        .values()
+        .next()
+        .expect("module registry is nonempty")
+        .architecture;
+    let mut patches = Vec::new();
+    let mut selected = BTreeMap::new();
+    let mut apis = Vec::new();
+    for (name, image) in &modules.images {
+        for import in &image.imports {
+            let target = modules
+                .resolve_import(&import.library, &import.symbol, sdk)?
+                .target;
+            if let Target::Api(api) = target {
+                selected.entry(api).or_insert_with(|| {
+                    let index = apis.len();
+                    apis.push(api);
+                    index
+                });
+            }
+            patches.push((name.clone(), import.iat_rva as usize, target));
+        }
+    }
+    let bound = table(architecture, &apis, base)?;
+    for (_, _, target) in &patches {
+        if let Target::Address(address) = target {
+            if architecture == Architecture::X86 && *address > u64::from(u32::MAX) {
+                return Err(PeError::Malformed(
+                    "PE32 import address exceeds 32 bits".into(),
+                ));
+            }
+        }
+    }
+    for (name, offset, target) in patches {
+        let address = match target {
+            Target::Address(address) => address,
+            Target::Api(api) => bound.entries[selected[&api]].address,
+        };
+        let image = modules.images.get_mut(&name).unwrap();
+        let width = architecture.pointer_size();
+        image.bytes[offset..offset + width].copy_from_slice(&address.to_le_bytes()[..width]);
+    }
+    Ok(bound)
+}
+
+fn table(architecture: Architecture, entries: &[Api], base: u64) -> Result<Bound, PeError> {
     let length = entries
         .len()
         .checked_mul(16)
@@ -156,16 +218,16 @@ pub fn bind(image: &mut LoadedImage, base: u64) -> Result<Bound, PeError> {
     let end = base
         .checked_add(length as u64)
         .ok_or_else(|| PeError::Malformed("import entry address overflow".into()))?;
-    if image.architecture == Architecture::X86 && end > 1_u64 << 32 {
+    if architecture == Architecture::X86 && end > 1_u64 << 32 {
         return Err(PeError::Unsupported(
             "PE32 import entries exceed 32 bits".into(),
         ));
     }
     let mut bytes = vec![0xcc; length];
     let mut bindings = Vec::new();
-    for (index, api) in entries.into_iter().enumerate() {
+    for (index, api) in entries.iter().copied().enumerate() {
         let parameters = api.parameters();
-        let code = if image.architecture == Architecture::X64 {
+        let code = if architecture == Architecture::X64 {
             vec![0xc3]
         } else {
             let pop: u16 = parameters
@@ -183,11 +245,6 @@ pub fn bind(image: &mut LoadedImage, base: u64) -> Result<Bound, PeError> {
             result: api.result(),
             code,
         });
-    }
-    for (offset, index) in patches {
-        let address = bindings[index].address;
-        let width = image.architecture.pointer_size();
-        image.bytes[offset..offset + width].copy_from_slice(&address.to_le_bytes()[..width]);
     }
     Ok(Bound {
         base,

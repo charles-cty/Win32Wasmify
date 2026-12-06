@@ -1,0 +1,6 @@
+LIBRARY leaf.dll
+EXPORTS
+    mark
+    observed
+    leaf_index
+    leaf_value

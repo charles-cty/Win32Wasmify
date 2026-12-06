@@ -28,4 +28,25 @@ for architecture in x86 x86_64; do
     zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector \
         -fno-builtin -O1 -nostdlib -DWITH_API tests/pe/tls.c "build/fixtures/kernel32-$width.lib" \
         -Wl,-e,entry -Wl,--subsystem,console -o "build/fixtures/tls-api$width.exe"
+    zig dlltool -m "$machine" -d tests/pe/lifecycle-leaf.def -l "build/fixtures/leaf$width.lib"
+    zig dlltool -m "$machine" -d tests/pe/lifecycle-branch.def -l "build/fixtures/branch$width.lib"
+    zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -O1 -nostdlib \
+        -shared tests/pe/lifecycle-leaf.c tests/pe/lifecycle-leaf.def -Wl,-e,dll_entry \
+        -o "build/fixtures/leaf$width.dll"
+    zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -O1 -nostdlib \
+        -shared -DWITH_LOG tests/pe/lifecycle-leaf.c tests/pe/lifecycle-leaf.def "build/fixtures/kernel32-$width.lib" \
+        -Wl,-e,dll_entry -o "build/fixtures/leaf-log$width.dll"
+    for variant in branch branch-fail; do
+        definitions=()
+        if [[ $variant == branch-fail ]]; then definitions=(-DFAIL_ATTACH); fi
+        zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -O1 -nostdlib \
+            -shared "${definitions[@]}" tests/pe/lifecycle-branch.c tests/pe/lifecycle-branch.def "build/fixtures/leaf$width.lib" \
+            -Wl,-e,dll_entry -o "build/fixtures/$variant$width.dll"
+    done
+    zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -O1 -nostdlib \
+        tests/pe/lifecycle-main.c "build/fixtures/branch$width.lib" "build/fixtures/leaf$width.lib" \
+        -Wl,-e,entry -o "build/fixtures/lifecycle$width.exe"
+    zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -O1 -nostdlib -DWITH_EXIT \
+        tests/pe/lifecycle-main.c "build/fixtures/branch$width.lib" "build/fixtures/leaf$width.lib" "build/fixtures/kernel32-$width.lib" \
+        -Wl,-e,entry -o "build/fixtures/lifecycle-api$width.exe"
 done
