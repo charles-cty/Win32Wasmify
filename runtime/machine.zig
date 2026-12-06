@@ -41,6 +41,7 @@ pub const Limits = struct { instructions: u64 = 10_000_000, frames: usize = 4096
 pub const Machine = struct {
     allocator: Allocator,
     program: Program,
+    symbols: std.StringHashMapUnmanaged(u32) = .empty,
     globals: std.ArrayList(Global) = .empty,
     frames: std.ArrayList(Frame) = .empty,
     events: std.ArrayList(Event) = .empty,
@@ -67,6 +68,14 @@ pub const Machine = struct {
             .compiled_enabled = (data.ptr == semantics.data.ptr and data.len == semantics.data.len) or std.mem.eql(u8, data, semantics.data),
         };
         errdefer self.deinit();
+        const names = try items(try object(self.program.archive, "decoded_names"));
+        try self.symbols.ensureTotalCapacity(allocator, names.len);
+        for (0..names.len) |index| {
+            const name = try values.text(try names.at(index));
+            const entry = self.symbols.getOrPutAssumeCapacity(name);
+            // Preserve Program.find's first-match rule for decoded aliases.
+            if (!entry.found_existing) entry.value_ptr.* = @intCast(index);
+        }
         const types = try object(self.program.archive, "global_types");
         var iterator = types.object.iterator();
         while (iterator.next()) |entry| {
@@ -94,6 +103,7 @@ pub const Machine = struct {
     pub fn deinit(self: *Machine) void {
         for (self.events.items) |event| if (event == .log) self.allocator.free(event.log);
         self.events.deinit(self.allocator);
+        self.symbols.deinit(self.allocator);
         for (self.globals.items) |*entry| entry.storage.deinit();
         self.globals.deinit(self.allocator);
         self.frames.deinit(self.allocator);
@@ -104,7 +114,7 @@ pub const Machine = struct {
 
     /// The returned value remains valid until the next call or deinit.
     pub fn call(self: *Machine, name: []const u8, arguments: []const Value) Error!Value {
-        const function = try self.program.find(name);
+        const function = self.symbols.get(name) orelse return error.Capability;
         self.last_message = "";
         self.frames.clearRetainingCapacity();
         const result = self.invoke(function, arguments) catch |failure| {
@@ -327,11 +337,11 @@ pub const Machine = struct {
     }
 
     pub fn register(self: *const Machine, name: []const u8) Error!Value {
-        return self.global(try self.program.find(name));
+        return self.global(self.symbols.get(name) orelse return error.Capability);
     }
 
     pub fn setRegister(self: *Machine, name: []const u8, source: Value) Error!void {
-        const symbol = try self.program.find(name);
+        const symbol = self.symbols.get(name) orelse return error.Capability;
         for (self.globals.items) |*entry| if (entry.symbol == symbol) {
             var storage = std.heap.ArenaAllocator.init(self.allocator);
             errdefer storage.deinit();

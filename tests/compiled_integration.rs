@@ -206,13 +206,16 @@ fn zanswer(zu) { return = 17; end; }
 "#,
     )
     .unwrap();
-    let replacement = Program::parse(
+    let mut replacement = Program::parse(
         r#"
 val zanswer : (%unit) -> %i
 fn zanswer(zu) { return = 29; end; }
 "#,
     )
     .unwrap();
+    // Decoding removes the first character. An unused alias must not replace
+    // the first matching symbol in the runtime name index.
+    replacement.symbols.push("aanswer".into());
     assert_eq!(original.find("answer"), replacement.find("answer"));
     backend::emit_runtime(&original, &directory, Profile::Standard32).unwrap();
     backend::emit_runtime(

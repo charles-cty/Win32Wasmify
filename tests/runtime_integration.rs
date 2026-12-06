@@ -57,7 +57,7 @@ fn binary_archive_retains_values_without_a_runtime_object_graph() {
         "unicode": "Å⚙\n\"\\",
         "object": {"z": 26, "a": 1, "2": 2, "10": 10},
         "repeat_a": repeated, "repeat_b": repeated,
-        "schema": 2, "global_types": {},
+        "schema": 2, "global_types": {}, "decoded_names": [],
         "program": {
             "initializers": [],
             "structs": {

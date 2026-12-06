@@ -168,6 +168,12 @@ bitvectors, records, tagged unions, vectors, lists, strings, and register
 references. Defined coercions preserve widths and check machine-integer bounds.
 Unsupported value families produce capability errors.
 
+The machine builds a name-to-symbol index once from the loaded archive. Public
+calls and register access use that index. It keeps the first symbol for repeated
+decoded names, matching the archive's original linear lookup. Each machine uses
+its own archive's names, including when it runs a model different from the
+compiled specialization archive.
+
 Each global owns its persistent value storage. A public model call marks writes
 and copies only changed globals before resetting temporary storage. All changed
 values are copied before any old global storage is released. This preserves

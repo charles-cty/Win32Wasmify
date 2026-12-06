@@ -357,3 +357,50 @@ All 42 host integration tests and rustdoc passed with the new ownership model.
 The allocation-failure check passed in its separate final rerun. Clippy, Rust
 formatting, Zig formatting and Git whitespace checks passed. No dependency,
 compiler switch or WANI ABI change was needed for this runtime change.
+
+## Model symbol lookup index
+
+The runtime builds one name index from its loaded model archive. Public calls
+and register get/set operations use this index instead of scanning the model's
+19,475 decoded names on each operation. Borrowed archive strings remain the
+keys. The index keeps the first symbol with each decoded name and is released
+when the machine is destroyed.
+
+The alternate-archive integration compares every indexed name against the
+independent linear lookup. An added unused decoded alias checks first-match
+behavior. Missing calls, reads and writes still report capability errors.
+Equivalent archive copies and different model archives retain the required
+compiled/generic selection. The ownership allocation-failure check also passes
+with the new index.
+
+The first full run found one incomplete test fixture: the aggregate-only archive
+had omitted `decoded_names`. It now declares the schema's empty name table.
+Its final independent rerun passed. Optional source-path probes found no
+`sail.rs`; the implementation used the actual `zencode.rs` source.
+
+Both indexed API modules compiled and validated. Their model archives, stage
+archives, image bytes and typed semantics remain byte-identical to the preceding
+ownership modules. PE32+ passed twice with exact output and return checks at
+143610.9111 and 83890.8114 ms. This pair varies too much to claim an end-to-end
+speedup. A temporary native check of 100,000 public calls produced the same
+result with both implementations: linear lookup used 0.90 s elapsed / 0.06 s
+user CPU; indexed lookup used 0.84 s / 0.03 s. This small check establishes the
+changed lookup cost only; it is not an application performance benchmark.
+
+PE32 also passed twice with exact output and return-code checks at 192051.2213
+and 127811.8657 ms. The current pair shows no reliable application speedup.
+The 100,000-call native check was repeated in reverse order: linear 0.8744 s,
+indexed 0.7874 s, indexed 0.7291 s, linear 0.7657 s. Runtime dispatch and value
+handling remain the main performance acceptance work.
+
+Cargo rejected `cargo test --locked -p win32wasmify --test
+specialization_integration --test state_lowering --doc` because documentation
+tests cannot be combined with explicit test targets. Separate invocations run
+the remaining integration targets and rustdoc.
+
+Final verification covers all 42 host integration tests: the initial run passed
+36; the corrected archive fixture passed independently; the remaining four
+specialization tests and one state-lowering test passed separately. The alias
+case also passed after it was added. Rustdoc, Clippy, Rust formatting, Zig
+formatting and Git whitespace checks passed. Temporary benchmark files and
+failed fixture directories were removed before commit.
