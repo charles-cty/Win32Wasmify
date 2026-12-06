@@ -20,6 +20,16 @@ for architecture in x86 x86_64; do
         -Wl,-e,dll_entry -Wl,--subsystem,console -o "build/fixtures/exports$width.dll"
     zig dlltool -m "$machine" -d tests/pe/lookup-exports.def -l "build/fixtures/lookup-exports$width.lib"
     zig dlltool -k -m "$machine" -d "tests/pe/kernel32-$width.def" -l "build/fixtures/kernel32-$width.lib"
+    zig dlltool -k -m "$machine" -d "tests/pe/callback-api-$width.def" -l "build/fixtures/callback-api$width.lib"
+    if [[ $width == 32 ]]; then
+        callback_exports=tests/pe/callback-exports-32.def
+    else
+        callback_exports=tests/pe/callback-api-64.def
+    fi
+    zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -mno-sse -mno-sse2 -O1 -nostdlib \
+        -shared tests/pe/callback-api.c "$callback_exports" -Wl,-e,dll_entry -o "build/fixtures/callback-api$width.dll"
+    zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -mno-sse -mno-sse2 -O1 -nostdlib \
+        tests/pe/callbacks.c "build/fixtures/callback-api$width.lib" -Wl,-e,entry -o "build/fixtures/callbacks$width.exe"
     for variant in lookup lookup-sdk; do
         definitions=()
         if [[ $variant == lookup-sdk ]]; then definitions=(-DWITH_SDK); fi

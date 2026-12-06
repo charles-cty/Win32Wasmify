@@ -39,6 +39,14 @@ pub const Event = union(enum) {
 pub const Limits = struct { instructions: u64 = 10_000_000, frames: usize = 4096, bit_width: u32 = 1_048_576, vector_length: usize = 1_048_576 };
 
 pub const Machine = struct {
+    pub const Checkpoint = struct {
+        owner: *Machine,
+        storage: std.heap.ArenaAllocator,
+        registers: []const values.Field,
+        pub fn deinit(self: *Checkpoint) void {
+            self.storage.deinit();
+        }
+    };
     allocator: Allocator,
     program: Program,
     symbols: std.StringHashMapUnmanaged(u32) = .empty,
@@ -418,6 +426,52 @@ pub const Machine = struct {
     pub fn global(self: *Machine, symbol: u32) Error!Value {
         try self.materialize();
         return self.rawGlobal(symbol);
+    }
+
+    /// Preserve the model's declared architectural state, without copying guest memory.
+    pub fn checkpoint(self: *Machine) Error!Checkpoint {
+        if (self.frames.items.len != 0) return error.InvalidModel;
+        try self.materialize();
+        var storage = std.heap.ArenaAllocator.init(self.allocator);
+        errdefer storage.deinit();
+        const allocator = storage.allocator();
+        const declared = try items(try object(self.program.archive, "architectural_globals"));
+        const registers = try allocator.alloc(values.Field, declared.len + 2);
+        for (registers, 0..) |*entry, index| {
+            const symbol = if (index < declared.len) try natural(try declared.at(index)) else @as(u32, @intCast(index - declared.len + 3));
+            entry.* = .{ .symbol = symbol, .value = try values.clone(allocator, try self.rawGlobal(symbol)) };
+        }
+        return .{ .owner = self, .storage = storage, .registers = registers };
+    }
+
+    pub fn restoreCheckpoint(self: *Machine, saved: *const Checkpoint) Error!void {
+        if (saved.owner != self or self.frames.items.len != 0) return error.InvalidModel;
+        try self.materialize();
+        const Replacement = struct { index: usize, storage: std.heap.ArenaAllocator, value: Value };
+        var replacements: std.ArrayList(Replacement) = .empty;
+        defer replacements.deinit(self.allocator);
+        errdefer for (replacements.items) |*entry| entry.storage.deinit();
+        for (saved.registers) |register_| {
+            var found = false;
+            for (self.globals.items, 0..) |entry, index| {
+                if (entry.symbol != register_.symbol) continue;
+                var storage = std.heap.ArenaAllocator.init(self.allocator);
+                errdefer storage.deinit();
+                const value = try values.clone(storage.allocator(), register_.value);
+                try replacements.append(self.allocator, .{ .index = index, .storage = storage, .value = value });
+                found = true;
+                break;
+            }
+            if (!found) return error.InvalidModel;
+        }
+        for (replacements.items) |entry| {
+            const destination = &self.globals.items[entry.index];
+            destination.storage.deinit();
+            destination.storage = entry.storage;
+            destination.value = entry.value;
+            destination.dirty = false;
+        }
+        self.promotion.invalidate();
     }
 
     pub fn scalarRegister(self: *const Machine, name: []const u8) Error!u64 {

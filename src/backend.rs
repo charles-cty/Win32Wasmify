@@ -69,6 +69,7 @@ struct Archive<'a> {
     schema: u32,
     program: ExecutableModel<'a>,
     global_types: BTreeMap<Symbol, Type>,
+    architectural_globals: Vec<Symbol>,
     primitives: BTreeMap<Symbol, Primitive>,
     constructors: BTreeMap<Symbol, Constructor<'a>>,
     enum_members: BTreeMap<Symbol, Symbol>,
@@ -179,6 +180,7 @@ pub fn emit_runtime_with_entries(
             tuple_fields: &program.tuple_fields,
         },
         global_types: program.globals(),
+        architectural_globals: program.registers.keys().copied().collect(),
         primitives,
         constructors,
         enum_members,
@@ -195,6 +197,7 @@ pub fn emit_runtime_with_entries(
         ("abi", "import", "abi.zig"),
         ("lookup", "import", "lookup.zig"),
         ("pe", "import", "pe.zig"),
+        ("callback", "import", "callback.zig"),
     ] {
         module.bindings.push(Binding {
             name: name.into(),
@@ -287,6 +290,7 @@ pub fn emit_runtime_with_entries(
         ("lookup.zig", include_str!("../runtime/lookup.zig")),
         ("pe.zig", include_str!("../runtime/pe.zig")),
         ("library.zig", include_str!("../runtime/library.zig")),
+        ("callback.zig", include_str!("../runtime/callback.zig")),
     ] {
         fs::write(directory.join(name), source)?;
     }
@@ -533,6 +537,12 @@ pub fn emit_process(
             }
         })
         .collect();
+    let mut entries = crate::stage::imports(
+        program,
+        &bound,
+        image.architecture == Architecture::X64,
+        environment_base,
+    )?;
     let manifest = ImageManifest {
         profile,
         guest64: image.architecture == Architecture::X64,
@@ -545,7 +555,6 @@ pub fn emit_process(
         imports: bound.entries,
         thread: thread.thread,
     };
-    let mut entries = BTreeMap::new();
     let no_hints = crate::hints::Hints::default();
     for (index, loaded) in images.iter().enumerate() {
         entries.extend(crate::stage::image_with_hints(

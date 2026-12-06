@@ -27,6 +27,10 @@ WANI remains a separate development checkout. Its module ABI can change during
 joint development. The toolchain checks below do not need a WANI checkout.
 Native API modules require an SDK built with caller-owned LastError storage,
 including the WINE internal-access patch (WANI commit `5c48a88` or later).
+Modules above 16 MiB also need the larger runtime input limit from WANI commit
+`44a33f6` or later. This includes the callback fixture with debug information.
+WANI commit `72bcc2b` removes repeated Windows page queries for bulk operations
+inside its known read/write linear prefix. Use it for generic model execution.
 
 ## Tools
 

@@ -74,10 +74,10 @@ pub const Bridge = struct {
     pub fn hook(self: *Bridge) X86.ImportHook {
         return .{ .context = self, .before = before, .after = after };
     }
-    fn before(context: *anyopaque, machine: *vm.Machine, address: u64) v.Error!bool {
+    fn before(context: *anyopaque, machine: *vm.Machine, address: u64) v.Error!X86.Action {
         const self: *Bridge = @ptrCast(@alignCast(context));
         if (self.pending_return) |pending| {
-            if (pending == address) return true;
+            if (pending == address) return .proceed;
             self.pending_return = null;
         }
         for (self.entries) |entry| {
@@ -89,9 +89,9 @@ pub const Bridge = struct {
             try abi.result(arena.allocator(), machine, self.guest64, entry.result, value);
             self.pending_return = address;
             self.calls = std.math.add(u64, self.calls, 1) catch return error.Limit;
-            return true;
+            return .proceed;
         }
-        return false;
+        return .proceed;
     }
     fn after(context: *anyopaque, address: u64) void {
         const self: *Bridge = @ptrCast(@alignCast(context));

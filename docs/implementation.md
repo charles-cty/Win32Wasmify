@@ -602,6 +602,39 @@ after compilation. Binding this layer to dynamic module lifecycle, reference
 counts and callback reentry remains in progress. See the
 [runtime loader checks](validation-runtime-loader-2026-12-06.md).
 
+## Callback suspension and API return specialization
+
+`runtime/callback.zig` supplies explicit callback frames. A frame checkpoints
+the architectural globals declared by the Sail model and the Isla exception
+state. It prepares a separate guest stack area and integer arguments for PE32
+stdcall or Win64. The caller keeps each frame until its continuation is reached.
+Completion checks the guest return stack, captures RAX, and restores the saved
+architecture. Guest memory writes and execution counters remain committed.
+The archive supplies the register list; the bridge has no handwritten x86
+register inventory.
+
+The execution hook can redirect the guest PC before either staged or generic
+execution. This allows a suspended API to request a callback and resume later
+through the same executor. Nested callbacks use an explicit frame array.
+Integration checks execute real PE32 and PE32+ callback bodies with both staged
+and generic API return instructions. Windows runs the original native binaries
+as a separate reference. General Win32 API callbacks and the dynamic loader
+still need to connect this mechanism to their own lifecycle state.
+
+Generated API return instructions now enter the same partial evaluator as PE
+instructions. All 23 catalog APIs lower completely at both guest widths. Each
+return retains code and decode-context guards and a generic Sail escape. The
+import hook runs before the specialized return, so API effects occur once and
+the return still uses the model's architectural stack and PC operations.
+See [callback and API return checks](validation-callbacks-2026-12-06.md).
+
+Joint WANI changes raise the input-module limit to 256 MiB and avoid repeated
+Windows page queries for bulk operations within the known read/write linear
+prefix. Successful protection changes disable that record. The native address
+and page-permission contract stays explicit. The identical callback module
+passed on Windows in 1.8 to 2.7 seconds after a 449-second baseline. Both guest
+widths execute nested staged callbacks and generic decoding in that check.
+
 The generated native64 API project uses `build.zig` for both Zig object
 compilation and `zig cc` bridge compilation. Wasm LLD links the shared WANI
 memory import, static data above 64 KiB, the following 64 KiB stack, and TLS

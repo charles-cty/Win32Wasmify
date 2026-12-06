@@ -3,9 +3,10 @@ const std = @import("std");
 const vm = @import("machine.zig");
 const v = vm.values;
 pub const X86 = struct {
+    pub const Action = enum { proceed, redirect };
     pub const ImportHook = struct {
         context: *anyopaque,
-        before: *const fn (*anyopaque, *vm.Machine, u64) v.Error!bool,
+        before: *const fn (*anyopaque, *vm.Machine, u64) v.Error!Action,
         after: *const fn (*anyopaque, u64) void,
     };
     machine: vm.Machine,
@@ -75,6 +76,7 @@ pub const X86 = struct {
     }
 
     pub fn stepAt(self: *X86, address: u64) v.Error!void {
+        if (self.imports) |hook| if (try hook.before(hook.context, &self.machine, address) == .redirect) return;
         var resumed = false;
         if (self.stages) |entries| {
             var key: [24]u8 = undefined;
@@ -85,15 +87,20 @@ pub const X86 = struct {
             self.staged_instructions += 1;
             self.guest_instructions += 1;
         } else {
-            try self.stepGeneric();
+            try self.executeGeneric();
         }
+        if (self.imports) |hook| hook.after(hook.context, address);
     }
 
     pub fn stepGeneric(self: *X86) v.Error!void {
         const address = try self.pc();
-        if (self.imports) |hook| _ = try hook.before(hook.context, &self.machine, address);
-        _ = try self.machine.call("x86_fetch_decode_execute", &.{.unit});
+        if (self.imports) |hook| if (try hook.before(hook.context, &self.machine, address) == .redirect) return;
+        try self.executeGeneric();
         if (self.imports) |hook| hook.after(hook.context, address);
+    }
+
+    fn executeGeneric(self: *X86) v.Error!void {
+        _ = try self.machine.call("x86_fetch_decode_execute", &.{.unit});
         self.fallback_instructions += 1;
         self.guest_instructions = std.math.add(u64, self.guest_instructions, 1) catch return error.Limit;
     }

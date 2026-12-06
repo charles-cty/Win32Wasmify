@@ -97,3 +97,36 @@ fn machine_abi_layouts_and_returns_use_real_model_state() {
     );
     fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn all_catalog_return_thunks_lower_from_the_model_at_both_guest_widths() {
+    let program =
+        Program::parse(&fs::read_to_string(root().join("build/model/x86.ir")).unwrap()).unwrap();
+    let analysis = win32wasmify::effects::Analysis::compute(&program);
+    for guest64 in [false, true] {
+        let architecture = if guest64 {
+            win32wasmify::pe::Architecture::X64
+        } else {
+            win32wasmify::pe::Architecture::X86
+        };
+        let base = if guest64 { 0x150000000 } else { 0x50000000 };
+        let thread = if guest64 { 0x1a0000000 } else { 0x70000000 };
+        let bound = win32wasmify::lookup::sdk(architecture, base, Api::ALL).unwrap();
+        let mut entries = win32wasmify::stage::imports(&program, &bound, guest64, thread).unwrap();
+        let mut reference = win32wasmify::execute::Machine::new(&program).unwrap();
+        let generated =
+            win32wasmify::compiled::instructions(&program, &analysis, &mut reference, &mut entries);
+        for binding in bound.entries {
+            assert!(
+                generated
+                    .report
+                    .accepted
+                    .contains_key(&binding.address.to_string()),
+                "{guest64}: {}: {:?}",
+                binding.api.name(),
+                generated.report.rejected
+            );
+        }
+        assert!(generated.report.rejected.is_empty());
+    }
+}

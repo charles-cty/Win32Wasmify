@@ -1,0 +1,3 @@
+LIBRARY callback-api.dll
+EXPORTS
+    Invoke=Invoke@8

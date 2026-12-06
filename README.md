@@ -1,6 +1,6 @@
 # Win32Wasmify
 
-Win32Wasmify is a proposed translator from 32-bit and 64-bit Windows PE binaries
+Win32Wasmify translates 32-bit and 64-bit Windows PE code through a Sail model
 to Zig source, then to freestanding WebAssembly for WANI on Windows.
 
 The central technique is partial evaluation: specialize an executable ISA model
@@ -40,6 +40,11 @@ execution retain correctness when suggestions are incomplete. Promotion across
 instructions, complete Windows process startup, and broader API adapters remain
 in development. See the
 [implementation status](docs/implementation.md).
+
+Explicit callback frames now preserve the model's architectural state across
+nested PE callbacks. All 23 catalog API return instructions lower through Sail
+to guarded compiled operations. The runtime also maps DLL file bytes supplied
+after translation; dynamic LoadLibrary/FreeLibrary lifecycle remains in progress.
 
 - [Design proposal](docs/design.md)
 - [Source audit and compiler checks](docs/feasibility.md)
@@ -131,16 +136,6 @@ window. The runtime keeps guest width separate from output pointer width.
 
 The output must preserve behavior within that profile. A formal ISA source alone
 does not prove the correctness of the translator, optimizer, or API bridge.
-
-## Initial direction
-
-The proposed first vertical slice uses PE32+ input in x86-64 user mode and
-`wasm64-freestanding` output. PE32 support follows a separate audit of 32-bit
-execution and API layouts. This order is a proposal for discussion.
-
-First establish the model export and differential validation path. Then run a
-small PE through the generic executor, static specialization, and WANI. Add
-region formation after the baseline execution path works.
 
 The translator and model tools must build and run within WSL without Windows
 interop. WANI integration builds and runs use a separate Windows-local checkout

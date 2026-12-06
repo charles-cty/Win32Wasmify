@@ -222,6 +222,38 @@ pub fn image(
     )
 }
 
+pub fn imports(
+    program: &Program,
+    bound: &crate::api::Bound,
+    guest64: bool,
+    thread_base: u64,
+) -> Result<BTreeMap<u64, Entry>, Failure> {
+    let mut entries = BTreeMap::new();
+    for binding in &bound.entries {
+        let mut cpu = if guest64 {
+            X86::user64(program)
+        } else {
+            X86::user32(program)
+        }?;
+        cpu.machine
+            .memory
+            .map(
+                bound.base,
+                bound.bytes.clone(),
+                crate::memory::Permissions::READ_EXECUTE,
+            )
+            .map_err(|error| Failure {
+                kind: error.into(),
+                trace: vec![],
+            })?;
+        cpu.thread_base(guest64, thread_base)?;
+        if let Some(entry) = instruction(cpu, binding.address)? {
+            entries.insert(binding.address, entry);
+        }
+    }
+    Ok(entries)
+}
+
 pub fn image_with_hints(
     program: &Program,
     image: &crate::pe::LoadedImage,
