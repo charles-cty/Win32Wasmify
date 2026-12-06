@@ -35,7 +35,27 @@ export fn wani_main() u32 {
         if (run(value, -3, 1) != @as(u32, @truncate(value)) -% 3 or last_status != 0) return 103;
     }
     if (run_fault() != 1) return 104;
+    if (run32(0x123400000004) != 3) return 105;
+    if (run(4, 7, 0) != 11) return 106;
     return 13;
+}
+
+export fn run32(initial: u64) u64 {
+    var ctx = model.Context.init(std.heap.wasm_allocator);
+    defer ctx.deinit();
+    model.initialize(&ctx) catch return 0;
+    @field(ctx.state, model.registers.rax) = initial;
+    @field(ctx.state, model.registers.rip) = 0x40000000;
+    @field(ctx.state, model.registers.ctrs)[0] = 0;
+    @field(ctx.state, model.registers.seg_hidden_attrs) = @splat(0xcf3);
+    @field(ctx.state, model.registers.seg_hidden_attrs)[1] = 0xcfb;
+    @field(ctx.state, model.registers.seg_visibles) = @splat(0x23);
+    @field(ctx.state, model.registers.seg_hidden_limits) = @splat(0xffffffff);
+    // The same 0x48 byte is an opcode in this flat 32-bit profile.
+    ctx.memory.map(0x40000000, &.{ 0x48, 0x83, 0xc0, 7 }, .read_execute) catch return 0;
+    translation.resolve(&ctx, 0x40000000) catch return 0;
+    model.rt.commit(&ctx, false) catch return 0;
+    return @field(ctx.state, model.registers.rax);
 }
 
 export fn run_fault() u32 {

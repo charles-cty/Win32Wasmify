@@ -19,6 +19,8 @@ checks dynamic register inputs, changed opcodes, overlapping instruction streams
 32-bit result extension, cache reuse and precise memory-fault metadata. Repeated
 faults return through cached code without requesting another compilation.
 Sixteen alternating ADD/SUB executions reuse the two existing code variants.
+A flat 32-bit profile and a 64-bit profile execute the same `0x48` byte at
+the same PC with different results, then return to the cached 64-bit variant.
 
 The Windows native64 fixture has no AOT instruction entries. Its execution
 requires the native Windows translator, Zig, Wasm LLD, broker AOT compilation,
@@ -34,6 +36,8 @@ Simple PE32 and PE32+ applications run twice in standard Wasm and return 13.
 Both also pass twice on Windows WANI native64 with the final application
 compiler. The Windows artifacts are approximately 353 KiB for PE32 and 346 KiB
 for PE32+. PE32 retains 32-bit guest layout in a wasm64 module.
+The final PE32+ module has seven imports, all in `wani_v5`, including memory
+and host translation. Its function set excludes the general model decoder.
 The PE32+ application was about 302 KiB before helper-body deduplication; the
 superseded generic-model application was about 10–12 MiB. Sizes describe this
 fixture, not arbitrary PE files. Larger applications can retain more specialized
@@ -140,3 +144,9 @@ paths; the current protocol is `src/common/protocol.hpp` and the worker is under
 The initial design text still required an application generic executor. The
 user-approved host-compilation architecture supersedes that requirement. The
 design, execution profile and implementation record now use the same contract.
+
+The large DLL regression was restarted with the Release translator after the
+Debug host spent several minutes generating each application. The stopped
+command was `bash tools/test-loader-compiled.sh build/integration/host-loader-final`.
+The committed integration scripts now build and invoke the Release translator.
+Application Zig compilation remains explicitly optimized with `ReleaseSmall`.

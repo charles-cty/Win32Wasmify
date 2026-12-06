@@ -26,4 +26,7 @@ assert.equal(runtime.compilations, 3);
 assert.equal(runtime.instance.exports.run_fault(), 1);
 assert.equal(runtime.instance.exports.run_fault(), 1);
 assert.equal(runtime.compilations, 4);
+assert.equal(BigInt.asUintN(64, runtime.instance.exports.run32(0x123400000004n)), 3n);
+assert.equal(BigInt.asUintN(64, runtime.instance.exports.run(4n, 7, 0)), 11n);
+assert.equal(runtime.compilations, 5);
 console.log("Host compilation preserves inputs and memory faults, rejects stale bytes and supports overlapping instruction streams.");

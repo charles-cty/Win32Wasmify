@@ -5,7 +5,7 @@ project_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd -- "$project_dir"
 output=${1:-build/integration/compiled}
 mkdir -p -- "$output"
-cargo build --locked -p win32wasmify
+cargo build --locked -p win32wasmify --release
 
 build_module() {
     zig build --build-file "$output/build.zig" -Doptimize=ReleaseSmall "$@"
@@ -14,21 +14,21 @@ build_module() {
 
 # Compile both guest widths and both control-flow representations.
 for width in 64 32; do
-    target/debug/win32wasmify emit-pe build/model/x86.ir \
+    target/release/win32wasmify emit-pe build/model/x86.ir \
         "build/fixtures/image$width.exe" "$output" standard32
     for regions in true false; do
         build_module "-Dregions=$regions"
-        node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 13 0 target/debug/win32wasmify build/model/x86.ir "$output/code-cache"
+        node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 13 0 target/release/win32wasmify build/model/x86.ir "$output/code-cache"
     done
-    target/debug/win32wasmify emit-pe build/model/x86.ir \
+    target/release/win32wasmify emit-pe build/model/x86.ir \
         "build/fixtures/tls$width.exe" "$output" standard32
     build_module
-    node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 13 4 target/debug/win32wasmify build/model/x86.ir "$output/code-cache"
-    target/debug/win32wasmify emit-pe build/model/x86.ir \
+    node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 13 4 target/release/win32wasmify build/model/x86.ir "$output/code-cache"
+    target/release/win32wasmify emit-pe build/model/x86.ir \
         "build/fixtures/lookup$width.exe" "$output" standard32 \
         --dll "exports.dll=build/fixtures/exports$width.dll"
     build_module
-    node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 13 0 target/debug/win32wasmify build/model/x86.ir "$output/code-cache"
+    node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 13 0 target/release/win32wasmify build/model/x86.ir "$output/code-cache"
 done
 
 # Missing entries and code-module linkage are checked by the host integration.
