@@ -47,8 +47,8 @@ changed code and DLLs supplied after translation.
 ## Runtime services
 
 The PE parser, relocations, module ownership, TLS layout, API catalog and WANI
-bridge use typed state. Guest x86 addresses
-remain independent of the Wasm pointer width. The standard32 memory implementation
+bridge use typed state. Guest x86 addresses remain independent of the Wasm
+pointer width. The standard32 memory implementation
 uses software mappings. WANI native64 uses native addresses and volatile accesses.
 
 ## Validation status
@@ -56,6 +56,8 @@ uses software mappings. WANI native64 uses native addresses and volatile accesse
 Typed model functions and compiled continuations pass native Zig and Wasm
 integration tests. The full decoder accepts overlapping streams and changed
 code. PE32 and PE32+ run with regions and block tail calls in standard Wasm.
-The corrected PE32+ module also runs on Windows WANI native64. Additional
-loader and API validation is in progress. See [validation.md](validation.md)
-for evidence and resolved intermediate issues.
+Both guest widths also run on Windows WANI native64, including file I/O,
+LastError and timers through the SDK. Static DLL lifecycle, dynamic loading
+and nested guest callbacks pass at both guest widths in standard Wasm.
+See [validation.md](validation.md) for evidence and resolved intermediate
+issues, and [execution-profile.md](execution-profile.md) for the current limits.

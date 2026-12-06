@@ -182,8 +182,12 @@ The output contains typed Zig model functions, compiled instruction
 continuations, structured dispatch, PE bytes and the process environment.
 No model archive or runtime IR interpreter is linked. Build with `-Dregions=true`
 for labelled switches or `-Dregions=false` for block tail transfers.
+`emit-pe` defaults to `wani-native64`. Select `standard32` explicitly for
+standard Wasm execution checks.
 `-Dstack-bytes` sets the generated Wasm stack reservation. The default is
 16 MiB. This stack is separate from the architectural x86 stack.
+`zig build check-loader` checks static DLL lifecycle, embedded dynamic DLLs,
+and nested guest callbacks with the compiled backend.
 
 Use `--dll NAME=PATH` for static dependencies. `--runtime-dll NAME=PATH` embeds
 DLL file resources without preloading them. Dynamic code uses the compiled

@@ -13,6 +13,10 @@ pub fn build(b: *std.Build) void {
     compiled.setCwd(b.path("."));
     compiled.step.dependOn(&fixtures.step);
     b.step("check-compiled", "Execute generated PE and model modules in standard Wasm").dependOn(&compiled.step);
+    const compiled_loader = b.addSystemCommand(&.{ "bash", "tools/test-loader-compiled.sh" });
+    compiled_loader.setCwd(b.path("."));
+    compiled_loader.step.dependOn(&fixtures.step);
+    b.step("check-loader", "Execute compiled DLL lifecycle, dynamic loading and callbacks").dependOn(&compiled_loader.step);
     const check = b.step("check-toolchain", "Compile and validate Zig/C modules at both Wasm widths");
     inline for (.{ .wasm32, .wasm64 }) |arch| {
         const target = b.resolveTargetQuery(.{
@@ -63,5 +67,6 @@ pub fn build(b: *std.Build) void {
         step.dependOn(&command.step);
         host_test.step.dependOn(&command.step);
         compiled.step.dependOn(&command.step);
+        compiled_loader.step.dependOn(&command.step);
     }
 }
