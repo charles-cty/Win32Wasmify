@@ -30,8 +30,12 @@ Pure dynamic calls now select automatically generated typed Zig functions.
 Comptime adapters flatten arguments and reconstruct model records; rejected
 functions retain generic execution. Selected suspended instructions also lower
 to typed register computations, with merged branch state and conditional
-diagnostics. Promotion across instructions, Windows process startup, and API adapters
-remain in development. See the
+diagnostics. Selected kernel32/kernelbase APIs now bind to the WANI Win32 SDK
+through explicit initialization and Windows machine ABI adapters. Address
+discovery supplies bounded suggestions across branches; Sail guards and generic
+execution retain correctness when suggestions are incomplete. Promotion across
+instructions, complete Windows process startup, and broader API adapters remain
+in development. See the
 [implementation status](docs/implementation.md).
 
 - [Design proposal](docs/design.md)

@@ -1,0 +1,14 @@
+LIBRARY KERNEL32.dll
+EXPORTS
+    SetLastError
+    GetLastError
+    GetStdHandle
+    WriteFile
+    CreateFileW
+    SetFilePointerEx
+    GetFileSizeEx
+    FlushFileBuffers
+    CloseHandle
+    QueryPerformanceCounter
+    QueryPerformanceFrequency
+    GetTickCount64

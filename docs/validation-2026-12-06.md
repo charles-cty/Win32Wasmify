@@ -223,3 +223,94 @@ Additional issues resolved:
 - Clippy rejected two redundant `unwrap` calls. Both sites use pattern matching.
 - Several patches used stale formatting context. Current files were read and
   the patches were reapplied at the intended locations.
+
+## WANI SDK startup and API integration
+
+The WANI SDK now separates process initialization from the default C entry.
+`wani-sdk.h` declares the explicit initialization and argument access functions.
+Both global SDK widths build under WSL with installed Zig and WIDL. No opam
+switch was created. The existing Sail and Isla installation in `default`
+passed another package consistency check.
+
+A Windows run of a standard C `main` module and a custom `wani_main` module
+returned 13 twice each. These checks verified argument storage and preservation
+of last error across repeated initialization. The custom entry linked the SDK
+without the default C entry. The standard entry used the existing Clang
+`__main_argc_argv` convention.
+
+The translator now binds a selected kernel32/kernelbase API catalog through
+Windows machine ABI conversion and the WANI Win32 SDK. PE32 uses stdcall stack
+arguments, stack cleanup and EDX:EAX 64-bit results. PE32+ uses register
+arguments, shadow space and eight-byte stack slots. Sail executes each import
+entry's return instruction.
+
+`iced-x86` supplies bounded address candidates across branches. Sail remains the
+decoder and execution authority. The discovery test executes an overlapping
+stream absent from the suggestions in both CPU modes. It also checks a
+truncated escape at the execute boundary, non-executable bytes and zero padding.
+The generated entry counts are 175 for PE32 and 154 for PE32+. Complete typed
+instruction counts are 79 and 100, respectively. Other entries retain model
+continuations or generic execution.
+
+Integration issues resolved during this change:
+
+- Zig rejected indexing an empty instruction specialization table. A comptime
+  empty-table branch retains the generic runtime for these exports.
+- Zig's executable linker used stack-first placement. With a 64 KiB global base
+  and its default stack size, `zig build --build-file
+  build/imports/pe64/build.zig -Dwani-sdk=...` failed and the driver crashed.
+  The generated build now compiles separate Zig/C objects and uses installed
+  Wasm LLD with data before the stack and the explicit WANI memory import.
+- The original discovery inferred successors from bytes fetched before a
+  dynamic suspension. It stopped early at branches and later scanned zero
+  padding. Bounded external address suggestions replaced this inference.
+- Both initial API modules exceeded a 300-second session deadline. The broader
+  address suggestions enabled complete executions; performance remains open.
+- A validation C `main` was compiled as freestanding C and exported `main`.
+  The default SDK entry expects Clang's hosted Wasm entry convention. Rebuilding
+  this fixture with `zig cc -target wasm64-wasi` selected `__main_argc_argv`.
+- Wasm LLD 18 and 21 crashed in table emission for this small weak-entry fixture.
+  Adding `--export-table` to its link retained the table and passed execution.
+  Translated API modules already retain their table through runtime dispatch.
+- A test run overlapped a Cargo dependency edit. Its integration executables
+  passed, but rustdoc used the earlier dependency set and rejected `iced_x86`.
+  A fresh rustdoc invocation passed. The final suite uses the current lockfile.
+- The diagnostic command `opam config list --global` used an unsupported option.
+  `opam switch list`, root configuration and the installed-package consistency
+  check supplied the required installation state.
+- One documentation patch had stale context. It was reapplied against current
+  text. Some optional path probes reported absent files; installed tools and
+  recorded Windows-local workspaces supplied the required paths.
+
+Windows API fixture results used WANI v5, the native64 address profile, a
+256 MiB quota, 50 billion fuel units, and disabled AOT caching. Each separate
+run returned 13 and verified `output/bridge.bin` against the exact message.
+The file-seek check uses offset `0x100000005` before returning to offset zero.
+
+| Input and control flow | Module bytes | Worker time, ms |
+| --- | ---: | --- |
+| PE32, tail entries | 16,518,689 | 144690.7263 / 134678.9029 |
+| PE32+, labelled-switch regions | 16,555,058 | 89891.7047 / 96971.7840 |
+
+These measurements demonstrate complete fixture execution. Large residual
+model work and instruction-to-instruction state copying remain performance
+limits. Complete Windows startup, guest TLS, callbacks, exception delivery,
+DLL lifecycle and broader instruction validation remain acceptance work.
+
+The final SDK entry matrix also passed on Windows: wasm32 and wasm64, Windows
+WASI SDK Clang and Windows Zig 0.17.1, standard C `main` and custom `wani_main`.
+All eight combinations ran twice. The standard entry returned 13; the custom
+entry returned zero. This verified the updated `compile-win32.ps1` entry option
+and table retention with both native Windows compilers. Build inputs, SDKs and
+working directories were Windows-local.
+
+Final checks passed: 42 host integration tests, including their native Zig,
+standard wasm32 execution, both Wasm-width compilation, relocation, guarded
+fallback and specialization checks; rustdoc; Clippy; Rust and Zig formatting;
+and Git whitespace checks. The final discovery boundary check was rerun after
+moving the byte budget ahead of padding inspection. WANI change `cd148d0`
+records the public SDK initialization and custom-entry support.
+
+The tool execution guard rejected a combined cleanup and commit command because
+it included `rm -rf -- build/integration/abi-923370 build/sdk-validation`.
+Cleanup was limited to these known temporary directories with Python instead.

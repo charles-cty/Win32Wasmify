@@ -6,6 +6,7 @@ rust-version = "1.85"
 description = "Translate Windows machine code through Sail semantics to Zig and WANI WebAssembly"
 
 [dependencies]
+iced-x86 = { version = "1.21.0", default-features = false, features = ["std", "decoder"] }
 isla-lib = { path = "third_party/isla/isla-lib" }
 num-bigint = { version = "0.4", features = ["serde"] }
 num-traits = "0.2"

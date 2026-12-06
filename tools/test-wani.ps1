@@ -4,6 +4,8 @@ param(
     [uint32]$ExpectedExitCode = 13,
     [ValidateRange(16, 256)][uint32]$MemoryMiB = 256,
     [ValidateRange(1000, 3600000)][uint32]$TimeoutMs = 120000,
+    [string]$ExpectedFile,
+    [string]$ExpectedText,
     [string]$WorkDirectory = (Join-Path $env:TEMP 'Win32Wasmify-wani-tests')
 )
 Set-StrictMode -Version 3.0
@@ -29,6 +31,10 @@ Set-Location -LiteralPath $runDirectory
 [Environment]::CurrentDirectory = $runDirectory
 try {
     for ($iteration = 0; $iteration -lt 2; $iteration++) {
+        if ($ExpectedFile) {
+            $expectedPath = Join-Path $outputDirectory $ExpectedFile
+            if (Test-Path -LiteralPath $expectedPath) { Remove-Item -LiteralPath $expectedPath }
+        }
         $metricsPath = Join-Path $runDirectory "metrics-$iteration.json"
         $PSNativeCommandUseErrorActionPreference = $false
         & $Runtime run $module $inputDirectory $outputDirectory --memory-mib $MemoryMiB --gas 50000000000 --timeout-ms $TimeoutMs --cache off --metrics $metricsPath
@@ -37,6 +43,9 @@ try {
         if ($actualExit -lt 0) { $actualExit += 4294967296 }
         if ($actualExit -ne $ExpectedExitCode) {
             throw "WANI returned $actualExit; expected $ExpectedExitCode."
+        }
+        if ($ExpectedFile -and [IO.File]::ReadAllText($expectedPath) -cne $ExpectedText) {
+            throw "Output file $ExpectedFile has unexpected contents."
         }
         $metrics = Get-Content -LiteralPath $metricsPath -Raw | ConvertFrom-Json
         "Run $iteration`: address_bits=$($metrics.address_bits) compile_ms=$($metrics.compile_ms) worker_ms=$($metrics.worker_ms)"

@@ -150,6 +150,15 @@ pub const Memory = struct {
         return bytes;
     }
 
+    pub fn checkRange(self: *Memory, address: u64, length: usize, kind: Access) Error!void {
+        var completed: usize = 0;
+        while (completed < length) {
+            const current = try self.access(address, kind, completed);
+            const entry = self.mapping(current).?;
+            completed += @intCast(@min(length - completed, entry.end - current));
+        }
+    }
+
     pub fn write(self: *Memory, address: u64, bytes: []const u8) Error!void {
         for (bytes, 0..) |byte, index| {
             const target: *allowzero align(1) volatile u8 = @ptrFromInt(try self.access(address, .write, index));

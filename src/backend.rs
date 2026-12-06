@@ -192,6 +192,7 @@ pub fn emit_runtime_with_entries(
         ("runtime", "import", "machine.zig"),
         ("cpu", "import", "x86.zig"),
         ("stages", "embedFile", "stages.bin"),
+        ("abi", "import", "abi.zig"),
     ] {
         module.bindings.push(Binding {
             name: name.into(),
@@ -270,6 +271,8 @@ pub fn emit_runtime_with_entries(
         ("primitive.zig", include_str!("../runtime/primitive.zig")),
         ("machine.zig", include_str!("../runtime/machine.zig")),
         ("x86.zig", include_str!("../runtime/x86.zig")),
+        ("abi.zig", include_str!("../runtime/abi.zig")),
+        ("imports.zig", include_str!("../runtime/imports.zig")),
     ] {
         fs::write(directory.join(name), source)?;
     }
@@ -278,6 +281,11 @@ pub fn emit_runtime_with_entries(
         name: "native64".into(),
         public: true,
         value: Expression::Bool(profile == Profile::WaniNative64),
+    });
+    configuration.bindings.push(Binding {
+        name: "has_imports".into(),
+        public: true,
+        value: Expression::Bool(false),
     });
     fs::write(directory.join("profile.zig"), configuration.to_string())?;
     Ok(())
@@ -302,6 +310,8 @@ struct ImageManifest {
     stack_bytes: u32,
     stop: u64,
     protections: Vec<Protection>,
+    thunk_base: u64,
+    imports: Vec<crate::api::Binding>,
 }
 
 pub fn emit_pe(
@@ -331,13 +341,13 @@ pub fn emit_pe_with_hints(
 ) -> Result<(), Box<dyn std::error::Error>> {
     hints.validate()?;
     use crate::pe::{Architecture, PeError};
-    let loaded = image.load(base)?;
+    let mut loaded = image.load(base)?;
     if image.is_dll {
         return Err(PeError::Unsupported("DLL process entry".into()).into());
     }
-    if !loaded.imports.is_empty() {
+    if !loaded.imports.is_empty() && profile != Profile::WaniNative64 {
         return Err(PeError::Unsupported(
-            "generated API and DLL import adapters are not available".into(),
+            "Win32 SDK imports require the wani-native64 profile".into(),
         )
         .into());
     }
@@ -369,6 +379,23 @@ pub fn emit_pe_with_hints(
     if image.architecture == Architecture::X86 && stop > u64::from(u32::MAX) {
         return Err(PeError::Unsupported("PE32 stack placement above 4 GiB".into()).into());
     }
+    let mut thunk_base = stop
+        .checked_add(0xffff)
+        .ok_or("import placement overflow")?
+        & !0xffff;
+    if thunk_base < image_end
+        && base
+            < thunk_base
+                .checked_add(0x10000)
+                .ok_or("import extent overflow")?
+    {
+        thunk_base = image_end
+            .checked_add(0xffff)
+            .ok_or("import placement overflow")?
+            & !0xffff;
+    }
+    let bound = crate::api::bind(&mut loaded, thunk_base)?;
+    let has_imports = !bound.entries.is_empty();
     let manifest = ImageManifest {
         profile,
         guest64: image.architecture == Architecture::X64,
@@ -388,6 +415,8 @@ pub fn emit_pe_with_hints(
                 execute: permissions.execute,
             })
             .collect(),
+        thunk_base: bound.base,
+        imports: bound.entries,
     };
     let entries = crate::stage::image_with_hints(
         program,
@@ -406,6 +435,23 @@ pub fn emit_pe_with_hints(
         serde_json::to_vec_pretty(hints)?,
     )?;
     fs::write(directory.join("image.mem"), &loaded.bytes)?;
+    fs::write(directory.join("imports.bin"), &bound.bytes)?;
+    fs::write(
+        directory.join("wani_bridge.c"),
+        include_str!("../runtime/wani_bridge.c"),
+    )?;
+    let mut configuration = Module::default();
+    configuration.bindings.push(Binding {
+        name: "native64".into(),
+        public: true,
+        value: Expression::Bool(profile == Profile::WaniNative64),
+    });
+    configuration.bindings.push(Binding {
+        name: "has_imports".into(),
+        public: true,
+        value: Expression::Bool(has_imports),
+    });
+    fs::write(directory.join("profile.zig"), configuration.to_string())?;
     fs::write(directory.join("image.json"), serde_json::to_vec(&manifest)?)?;
     fs::write(
         directory.join("launcher.zig"),
@@ -439,6 +485,7 @@ pub fn emit_pe_with_hints(
                 Expression::Builtin("embedFile", vec![Expression::String("stages.bin".into())]),
                 Expression::Builtin("embedFile", vec![Expression::String("image.json".into())]),
                 Expression::Builtin("embedFile", vec![Expression::String("image.mem".into())]),
+                Expression::Builtin("embedFile", vec![Expression::String("imports.bin".into())]),
             ],
         ))],
     });
@@ -455,6 +502,7 @@ pub fn emit_pe_with_hints(
         ("translation_fallback", "last_fallback"),
         ("translation_compiled", "last_compiled"),
         ("translation_lowered", "last_lowered"),
+        ("translation_imports", "last_imports"),
     ] {
         module.functions.push(Function {
             name: export.into(),

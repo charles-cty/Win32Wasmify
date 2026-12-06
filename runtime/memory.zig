@@ -139,6 +139,15 @@ pub const Memory = struct {
         return bytes;
     }
 
+    pub fn checkRange(self: *Memory, address: u64, length: usize, kind: Access) Error!void {
+        var completed: usize = 0;
+        while (completed < length) {
+            const entry = try self.access(address, kind, completed);
+            const current = address + completed;
+            completed += @intCast(@min(length - completed, entry.end - current));
+        }
+    }
+
     pub fn write(self: *Memory, address: u64, bytes: []const u8) Error!void {
         for (bytes, 0..) |byte, completed| {
             const entry = try self.access(address, .write, completed);

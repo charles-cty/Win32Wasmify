@@ -39,6 +39,7 @@ joint development. The toolchain checks below do not need a WANI checkout.
 | Z3 shared library | `4.8.12` from Ubuntu | Isla's native solver interface |
 | wasm-tools | `1.264.0` | Wasm validation and inspection |
 | Rust | `1.97.1` | Isla host tools |
+| Wasm LLD | `21.0.0` | Native SDK module layout and linking |
 | Node.js | `22.21.1` | Standard wasm32 integration checks |
 
 The Zig version is recorded in `.zigversion`. The required system development
@@ -153,6 +154,8 @@ upstream sources as explicit, reviewable patches or upstream commits.
 The host compiler uses Rust. It reuses the pinned Isla parser and uses
 `num-bigint` for exact Sail mathematical integers. Cargo.lock fixes the host
 dependency versions separately from Isla's standalone tools.
+`iced-x86` supplies bounded instruction-address suggestions. Sail decoding,
+staging guards and generic dispatch determine execution.
 
 ```sh
 cargo build --locked -p win32wasmify
@@ -208,9 +211,41 @@ Hints use image-relative RVAs in decimal JSON integers. For example:
 An RVA can suggest another decoding entry, including an overlapping instruction
 stream. Region membership selects generated grouping. The runtime still uses
 the canonical guest PC, byte and configuration guards, and generic fallback.
-Empty, oversized or ambiguous regions report a hint error. Repeated automatic
-discovery is bounded; supplied entries beyond that budget retain generic
+Empty, oversized or ambiguous regions report a hint error. Automatic discovery
+scans at most 1 MiB of executable bytes and stages at most 4096 entries. It omits
+trailing zero padding. Supplied entries beyond that budget retain generic
 execution. Hints can improve the output without becoming a correctness input.
+
+## Win32 API programs
+
+Build the WANI guest SDK in its existing checkout. The script installs it in
+the user environment:
+
+```sh
+bash ../WANI/scripts/build-sdk.sh 64
+```
+
+Generate either PE width with `wani-native64`, then link the generated project
+to the WANI wasm64 SDK:
+
+```sh
+cargo run --locked -- emit-pe build/model/x86.ir \
+    build/fixtures/win32-api64.exe build/api wani-native64
+zig build --build-file build/api/build.zig \
+    -Dwani-sdk="$HOME/.local/share/wani/sdk64"
+```
+
+The build uses Zig for the generated object and `zig cc` for the typed C bridge.
+Wasm LLD links shared memory as `wani_v5.memory`, puts data above the guarded
+low page, and places a 64 KiB stack after data. Set `-Dwasm-ld=PATH` to select
+the linker. All translated guest widths use the wasm64 SDK for this profile.
+PE32 arguments, return values and pointer widths remain 32-bit where required.
+The bridge calls WANI's public `wani_initialize_guest` SDK entry.
+
+The current adapter catalog covers selected kernel32/kernelbase integer, file,
+stream, clock and process APIs. Unknown imports report an unresolved import.
+Asynchronous I/O, security attributes, callbacks and general structure conversion
+still need adapters. See the implementation record for the supported profile.
 
 The native profile compiles with the same `zig build` command. Run Windows
 checks from a Windows-local directory with PowerShell 7.4 or later. Copy

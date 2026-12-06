@@ -18,4 +18,8 @@ for architecture in x86 x86_64; do
     zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector \
         -fno-builtin -O2 -nostdlib -shared tests/pe/exports.c tests/pe/exports.def \
         -Wl,-e,dll_entry -Wl,--subsystem,console -o "build/fixtures/exports$width.dll"
+    zig dlltool -k -m "$machine" -d "tests/pe/kernel32-$width.def" -l "build/fixtures/kernel32-$width.lib"
+    zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector \
+        -fno-builtin -O2 -nostdlib tests/pe/win32-api.c "build/fixtures/kernel32-$width.lib" \
+        -Wl,-e,entry -Wl,--subsystem,console -o "build/fixtures/win32-api$width.exe"
 done

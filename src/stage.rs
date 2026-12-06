@@ -224,10 +224,11 @@ pub fn image_with_hints(
 ) -> Result<BTreeMap<u64, Entry>, Failure> {
     let mut pending = VecDeque::from([image.entry]);
     pending.extend(hints.addresses(image.base));
+    pending.extend(crate::discovery::candidates(image));
     let mut seen = BTreeSet::new();
     let mut entries = BTreeMap::new();
     while let Some(address) = pending.pop_front() {
-        if seen.len() >= 64 || !seen.insert(address) {
+        if seen.len() >= 4096 || !seen.insert(address) {
             continue;
         }
         let Some(offset) = address.checked_sub(image.base) else {
@@ -275,14 +276,6 @@ pub fn image_with_hints(
         if let Some(entry) = instruction(cpu, address)? {
             // A candidate is a hint only. Every runtime address retains generic
             // dispatch, including interior entries and undiscovered targets.
-            if let Some(next) = entry
-                .fetches
-                .iter()
-                .filter_map(|fetch| fetch.address.checked_add(fetch.bytes.len() as u64))
-                .max()
-            {
-                pending.push_back(next);
-            }
             entries.insert(address, entry);
         }
     }

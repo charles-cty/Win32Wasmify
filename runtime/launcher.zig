@@ -3,11 +3,14 @@ const std = @import("std");
 const builtin = @import("builtin");
 const X86 = @import("x86.zig").X86;
 const memory = @import("memory.zig");
+const imports = @import("imports.zig");
+const profile = @import("profile.zig");
 pub var last_error: u32 = 0;
 pub var last_staged: u64 = 0;
 pub var last_fallback: u64 = 0;
 pub var last_compiled: u64 = 0;
 pub var last_lowered: u64 = 0;
+pub var last_imports: u64 = 0;
 const Protection = struct { start: u32, length: u32, read: bool, write: bool, execute: bool };
 const Image = struct {
     profile: enum { standard32, wani_native64 },
@@ -18,9 +21,11 @@ const Image = struct {
     stack_bytes: u32,
     stop: u64,
     protections: []const Protection,
+    thunk_base: u64,
+    imports: []const imports.Binding,
 };
 
-pub fn run(model: []const u8, stages: []const u8, image: []const u8, bytes: []const u8) i32 {
+pub fn run(model: []const u8, stages: []const u8, image: []const u8, bytes: []const u8, thunks: []const u8) i32 {
     if (memory.native64) {
         if (builtin.cpu.arch != .wasm64) @compileError("wani_native64 requires wasm64");
     } else if (builtin.cpu.arch != .wasm32) @compileError("standard32 requires wasm32");
@@ -29,13 +34,14 @@ pub fn run(model: []const u8, stages: []const u8, image: []const u8, bytes: []co
     last_fallback = 0;
     last_compiled = 0;
     last_lowered = 0;
-    return execute(model, stages, image, bytes) catch |err| {
+    last_imports = 0;
+    return execute(model, stages, image, bytes, thunks) catch |err| {
         last_error = @intFromError(err);
         return -1;
     };
 }
 
-fn execute(model: []const u8, stages: []const u8, image: []const u8, bytes: []const u8) !i32 {
+fn execute(model: []const u8, stages: []const u8, image: []const u8, bytes: []const u8, thunks: []const u8) !i32 {
     const allocator = std.heap.wasm_allocator;
     const parsed = try std.json.parseFromSlice(Image, allocator, image, .{});
     defer parsed.deinit();
@@ -43,11 +49,13 @@ fn execute(model: []const u8, stages: []const u8, image: []const u8, bytes: []co
     if ((config.profile == .wani_native64) != memory.native64) return error.InvalidModel;
     var cpu = try X86.init(allocator, model, config.guest64);
     defer cpu.deinit();
+    var bridge: imports.Bridge = .{ .allocator = allocator, .guest64 = config.guest64, .entries = config.imports };
     defer {
         last_staged = cpu.staged_instructions;
         last_fallback = cpu.fallback_instructions;
         last_compiled = cpu.machine.compiled_calls;
         last_lowered = cpu.machine.lowered_instructions;
+        last_imports = bridge.calls;
     }
     const data = @import("value.zig");
     const archive = try @import("data.zig").root(stages);
@@ -62,6 +70,11 @@ fn execute(model: []const u8, stages: []const u8, image: []const u8, bytes: []co
         });
     }
     const stack = try allocator.alloc(u8, config.stack_bytes);
+    if (profile.has_imports) {
+        try cpu.machine.memory.map(config.thunk_base, thunks, .read_execute);
+        bridge.initialize();
+        cpu.imports = bridge.hook();
+    }
     defer allocator.free(stack);
     @memset(stack, 0);
     try cpu.machine.memory.map(config.stack_base, stack, .read_write);

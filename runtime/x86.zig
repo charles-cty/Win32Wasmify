@@ -3,7 +3,13 @@ const std = @import("std");
 const vm = @import("machine.zig");
 const v = vm.values;
 pub const X86 = struct {
+    pub const ImportHook = struct {
+        context: *anyopaque,
+        before: *const fn (*anyopaque, *vm.Machine, u64) v.Error!bool,
+        after: *const fn (*anyopaque, u64) void,
+    };
     machine: vm.Machine,
+    imports: ?ImportHook = null,
     guest_instructions: u64 = 0,
     stages: ?v.Node = null,
     staged_instructions: u64 = 0,
@@ -68,7 +74,10 @@ pub const X86 = struct {
     }
 
     pub fn stepGeneric(self: *X86) v.Error!void {
+        const address = try self.pc();
+        if (self.imports) |hook| _ = try hook.before(hook.context, &self.machine, address);
         _ = try self.machine.call("x86_fetch_decode_execute", &.{.unit});
+        if (self.imports) |hook| hook.after(hook.context, address);
         self.fallback_instructions += 1;
         self.guest_instructions = std.math.add(u64, self.guest_instructions, 1) catch return error.Limit;
     }

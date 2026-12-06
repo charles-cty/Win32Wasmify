@@ -141,6 +141,7 @@ pub const Machine = struct {
     }
 
     fn loweredStage(self: *Machine, entry: Node) Error!bool {
+        if (comptime semantics.instructions.len == 0) return false;
         if (!self.compiled_enabled or !self.lowered_enabled) return false;
         const address = try values.address(try object(entry, "address"));
         var low: usize = 0;

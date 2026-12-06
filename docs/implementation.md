@@ -88,7 +88,8 @@ executables, import libraries, and DLLs. Integration tests execute both PE width
 through the Sail decoder at their preferred base and at bases on both sides of
 it. They also execute cross-module calls through name and ordinal IAT entries.
 PE32 entry configuration uses flat 32-bit user segments. Images with imports
-execute against the supplied test DLL; a Windows API bridge remains open.
+execute against the supplied test DLL. Selected system imports use the WANI SDK
+bridge described below.
 
 Use `cargo run --locked -- inspect-pe IMAGE.exe` to inspect the parsed image.
 The loader reports malformed input, missing imports, unsupported relocation types,
@@ -175,8 +176,9 @@ execute permission separately, and records write progress at a protection fault.
 
 `emit-pe` produces a standalone Zig project with a relocated image, protection
 metadata, model archive, shared runtime, and generated entry functions. The
-current entry profile supports import-free executable images. Imports, TLS,
-delayed imports, and CLR startup are explicit capability errors. Its guest stack
+current entry profile supports import-free executable images and selected Win32
+imports in native64. TLS, delayed imports, and CLR startup are explicit capability
+errors. Its guest stack
 and return boundary are synthetic entry state; Windows process startup remains
 required work.
 
@@ -334,8 +336,9 @@ the suspended frames and continues at the first dynamic operation. Dead-code
 elimination produces a PC mapping and preserves active snapshot instructions,
 including the call through which a suspended child must return.
 
-Discovery has a bounded attempt budget. It uses the PE entry and optional RVA
-hints, then tries the end of consumed instruction bytes as another candidate.
+Discovery has a bounded attempt budget. It uses the PE entry, optional RVA
+hints and a bounded `iced-x86` scan across executable pages. A separate decoder
+supplies addresses only. The Sail decoder determines each accepted entry.
 These candidates do not define legal runtime destinations. Missing or interior
 addresses continue through the generic model. Each entry validates bytes on
 every use, including after writes through software aliases.
@@ -362,3 +365,33 @@ PE32 workers took 9.10/9.14 seconds. PE32+ workers took 14.61/14.51 seconds;
 the earlier borrowed generic runtime took 23.37/24.09 seconds for PE32+.
 All runs disabled the AOT cache. These are baseline fixtures, with API startup
 and broader performance acceptance still open.
+
+## WANI SDK startup and selected system imports
+
+The WANI guest SDK separates explicit process initialization from the default
+C `main` entry. The translator supplies `wani_main` and calls the public
+`wani_initialize_guest` function. The default C entry remains a separate archive
+member. Installed SDK headers include `wani-sdk.h`.
+
+A typed catalog resolves selected kernel32 and kernelbase imports before any
+IAT mutation. Duplicate API entries share a loader-owned address. Each entry
+contains a guest return instruction; Sail executes its architectural stack and
+PC effects. The bridge converts integer parameters at the Windows machine ABI
+boundary: PE32 stdcall uses stack slots and EDX:EAX for 64-bit results; Win64
+uses RCX/RDX/R8/R9, shadow space and eight-byte stack slots. Special negative
+handle values extend across widths. Unrepresentable PE32 handles report a
+capability error before register mutation.
+
+Adapters cover last error, standard handles, synchronous file I/O, file
+creation, flush, close, file size, 64-bit seek, process and thread identity,
+clocks, sleep and process exit. Output ranges use guest mapping permissions.
+File buffers and DWORD counts preserve their original addresses and aliases.
+UTF-16 and narrow file names use bounded copies. Security attributes,
+asynchronous I/O, callbacks and unsupported imports report capability errors.
+The current profile has one guest execution thread. Guest TLS, PEB/TEB access,
+DLL initialization and general Win32 structure conversion remain open.
+
+The generated native64 API project uses `build.zig` for both Zig object
+compilation and `zig cc` bridge compilation. Wasm LLD links the shared WANI
+memory import, static data above 64 KiB, the following 64 KiB stack, and TLS
+exports. The guest CPU width stays independent of the wasm64 SDK width.
