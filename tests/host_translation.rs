@@ -165,7 +165,7 @@ fn instruction_specialization_preserves_dynamic_registers_without_a_decoder() {
             .arg(directory.join("main.zig"))
             .args([
                 "-O",
-                "ReleaseSmall",
+                "ReleaseFast",
                 "-target",
                 "wasm32-freestanding",
                 "-fsingle-threaded",
@@ -205,7 +205,7 @@ fn instruction_specialization_preserves_dynamic_registers_without_a_decoder() {
             .arg(directory.join("main.zig"))
             .args([
                 "-O",
-                "ReleaseSmall",
+                "ReleaseFast",
                 "-target",
                 "wasm32-freestanding",
                 "-fsingle-threaded",

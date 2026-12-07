@@ -120,6 +120,9 @@ pub struct Compiler {
     directory: PathBuf,
     profile: Profile,
     identity: String,
+    zig: PathBuf,
+    linker: PathBuf,
+    optimizer: PathBuf,
 }
 
 struct PendingModule(PathBuf);
@@ -131,19 +134,44 @@ impl Drop for PendingModule {
 }
 
 impl Compiler {
+    fn tool(name: &str) -> Result<PathBuf> {
+        let executable = if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.into()
+        };
+        let base = std::env::current_exe()?
+            .parent()
+            .ok_or("Compiler has no parent directory")?
+            .to_path_buf();
+        let packaged = if name == "zig" {
+            base.join("tools/zig").join(&executable)
+        } else {
+            base.join("tools").join(&executable)
+        };
+        Ok(if packaged.is_file() {
+            packaged
+        } else {
+            executable.into()
+        })
+    }
+
     pub fn new(model: Program, directory: &Path, profile: Profile) -> Result<Self> {
         use sha2::Digest;
-        let version = Command::new("zig").arg("version").output()?;
+        let zig = Self::tool("zig")?;
+        let linker = Self::tool("wasm-ld")?;
+        let optimizer = Self::tool("wasm-opt")?;
+        let version = Command::new(&zig).arg("version").output()?;
         if !version.status.success() {
             return Err("Cannot identify the Zig compiler".into());
         }
         let mut digest = sha2::Sha256::new();
         digest.input(&version.stdout);
-        let linker = Command::new("wasm-ld").arg("--version").output()?;
-        if !linker.status.success() {
+        let linker_output = Command::new(&linker).arg("--version").output()?;
+        if !linker_output.status.success() {
             return Err("Cannot identify the Wasm linker".into());
         }
-        let linker_version = String::from_utf8(linker.stdout)?;
+        let linker_version = String::from_utf8(linker_output.stdout)?;
         if profile == Profile::WaniNative64
             && linker_version
                 .split_whitespace()
@@ -155,6 +183,11 @@ impl Compiler {
             return Err("WANI native64 code modules require Wasm LLD 21 or newer".into());
         }
         digest.input(linker_version.as_bytes());
+        let optimizer_version = Command::new(&optimizer).arg("--version").output()?;
+        if !optimizer_version.status.success() {
+            return Err("Cannot identify Binaryen wasm-opt".into());
+        }
+        digest.input(&optimizer_version.stdout);
         for source in [
             &include_bytes!("service.rs")[..],
             &include_bytes!("translate.rs")[..],
@@ -186,6 +219,9 @@ impl Compiler {
             directory: fs::canonicalize(directory)?,
             profile,
             identity,
+            zig,
+            linker,
+            optimizer,
         })
     }
 
@@ -335,7 +371,7 @@ impl Compiler {
             "wasm32-freestanding"
         };
         let object = directory.join("code.o");
-        let mut compile = Command::new("zig");
+        let mut compile = Command::new(&self.zig);
         compile.arg("build-obj");
         if self.profile == Profile::WaniNative64 {
             compile.args(["-mcpu", "baseline+atomics+bulk_memory+tail_call"]);
@@ -347,7 +383,8 @@ impl Compiler {
                     "-target",
                     target,
                     "-O",
-                    "ReleaseSmall",
+                    "ReleaseFast",
+                    "-fllvm",
                     "-fPIC",
                     "-fsingle-threaded",
                     "-fstrip",
@@ -355,7 +392,7 @@ impl Compiler {
                 ])
                 .arg(format!("-femit-bin={}", object.display())),
         )?;
-        let mut link = Command::new("wasm-ld");
+        let mut link = Command::new(&self.linker);
         if self.profile == Profile::WaniNative64 {
             link.arg("--shared-memory");
         }
@@ -385,6 +422,29 @@ impl Compiler {
             .arg("-o")
             .arg(&output),
         )?;
+        let optimized = directory.join("optimized.wasm");
+        let mut optimize = Command::new(&self.optimizer);
+        optimize.args([
+            "-Oz",
+            "--enable-mutable-globals",
+            "--enable-nontrapping-float-to-int",
+            "--enable-bulk-memory",
+            "--enable-sign-ext",
+            "--enable-tail-call",
+            "--enable-multivalue",
+            "--enable-extended-const",
+            "--enable-bulk-memory-opt",
+            "--enable-call-indirect-overlong",
+        ]);
+        if self.profile == Profile::WaniNative64 {
+            optimize.args(["--enable-memory64", "--enable-threads"]);
+        }
+        if request.trace {
+            optimize.arg("-g");
+        }
+        checked(optimize.arg(&output).arg("-o").arg(&optimized))?;
+        fs::remove_file(&output)?;
+        fs::rename(optimized, &output)?;
         fs::write(directory.join("key.json"), key)?;
         if let Err(failure) = fs::rename(directory, &published) {
             // Another compiler process can publish the same content first.

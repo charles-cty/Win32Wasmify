@@ -8,7 +8,7 @@ mkdir -p -- "$output"
 cargo build --locked -p win32wasmify --release
 
 build_module() {
-    zig build --build-file "$output/build.zig" -Doptimize=ReleaseSmall "$@"
+    zig build --build-file "$output/build.zig" "$@"
     wasm-tools validate "$output/zig-out/bin/program.wasm"
 }
 

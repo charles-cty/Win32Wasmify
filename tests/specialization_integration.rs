@@ -70,7 +70,7 @@ fn run(module: &zig::Module, name: &str, cases: Vec<Json>) {
                 "-target",
                 &format!("{architecture}-freestanding"),
                 "-O",
-                "ReleaseSafe",
+                "ReleaseFast",
                 "-fno-entry",
                 "-rdynamic",
             ])

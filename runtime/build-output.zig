@@ -1,8 +1,19 @@
 const std = @import("std");
 const profile = @import("profile.zig");
+
+fn installOptimized(b: *std.Build, input: std.Build.LazyPath, debug: bool) void {
+    const optimize = b.addSystemCommand(&.{ b.option([]const u8, "wasm-opt", "Binaryen wasm-opt executable") orelse "wasm-opt", "--strip-dwarf", "-Oz", "--enable-mutable-globals", "--enable-nontrapping-float-to-int", "--enable-bulk-memory", "--enable-sign-ext", "--enable-tail-call", "--enable-multivalue", "--enable-extended-const", "--enable-bulk-memory-opt", "--enable-call-indirect-overlong" });
+    if (profile.native64) optimize.addArgs(&.{ "--enable-memory64", "--enable-threads" });
+    if (debug) optimize.addArg("-g");
+    optimize.addFileArg(input);
+    optimize.addArg("-o");
+    const output = optimize.addOutputFileArg("program.wasm");
+    b.getInstallStep().dependOn(&b.addInstallFileWithDir(output, .bin, "program.wasm").step);
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{ .default_target = .{ .cpu_arch = if (profile.native64) .wasm64 else .wasm32, .os_tag = .freestanding, .cpu_features_add = if (profile.native64) std.Target.wasm.featureSet(&.{ .tail_call, .atomics, .bulk_memory }) else std.Target.wasm.featureSet(&.{.tail_call}) } });
-    const optimize = b.option(std.builtin.OptimizeMode, "optimize", "Optimization mode") orelse .ReleaseSafe;
+    const optimize = b.option(std.builtin.OptimizeMode, "optimize", "Optimization mode") orelse .ReleaseFast;
     const strip = b.option(bool, "strip", "Remove debug information") orelse (optimize != .Debug);
     const stack_bytes = b.option(u64, "stack-bytes", "Generated Wasm execution stack size") orelse 16 * 1024 * 1024;
     const options = b.addOptions();
@@ -12,7 +23,7 @@ pub fn build(b: *std.Build) void {
     module.single_threaded = true;
     if (profile.native64) {
         module.single_threaded = true;
-        const object = b.addObject(.{ .name = "translated", .root_module = module });
+        const object = b.addObject(.{ .name = "translated", .root_module = module, .use_llvm = true });
         object.bundle_compiler_rt = true;
         // LLD places data at 64 KiB and the stack after data. Zig's executable
         // linker forces stack-first, which enters WANI's inaccessible low page.
@@ -27,15 +38,15 @@ pub fn build(b: *std.Build) void {
         }
         link.addArg("-o");
         const output = link.addOutputFileArg("program.wasm");
-        b.getInstallStep().dependOn(&b.addInstallFileWithDir(output, .bin, "program.wasm").step);
+        installOptimized(b, output, !strip);
     } else {
-        const object = b.addObject(.{ .name = "translated", .root_module = module });
+        const object = b.addObject(.{ .name = "translated", .root_module = module, .use_llvm = true });
         object.bundle_compiler_rt = true;
         const link = b.addSystemCommand(&.{ b.option([]const u8, "wasm-ld", "Wasm LLD executable") orelse "wasm-ld", "-m", "wasm32", "--no-entry", "--global-base=65536", "-z", b.fmt("stack-size={d}", .{stack_bytes}), "--export-memory", "--export-table", "--growable-table", "--export=__stack_pointer", "--export=wani_main", "--export=translation_failure", "--export=translation_imports", "--export=translation_tls_callbacks", "--export=translation_dll_calls", "--export=translation_loader_status", "--export=w32w_application_abi", "--export=w32w_reserve", "--export=w32w_current_pc" });
         if (strip) link.addArg("--strip-all");
         link.addFileArg(object.getEmittedBin());
         link.addArg("-o");
         const output = link.addOutputFileArg("program.wasm");
-        b.getInstallStep().dependOn(&b.addInstallFileWithDir(output, .bin, "program.wasm").step);
+        installOptimized(b, output, !strip);
     }
 }
