@@ -16,6 +16,14 @@ Explicit budgets report compiler capability errors.
 `src/zig.rs` prints that AST. Fixed bitvectors use unsigned integers; mathematical
 integers retain arbitrary precision. Records, tagged unions, enumerations and
 vectors have concrete Zig types. Model control flow becomes labelled switches.
+Residual helper and model-group calls use normal Zig calls so LLVM can inline
+and simplify them. Common residual CFGs retain their locals in one function;
+the large-CFG path requires more than 256 reachable blocks and 256 locals.
+Application and host code-module compilation use `ReleaseFast` with LLVM,
+followed by Binaryen `wasm-opt -Oz`. Dynamic modules retain `dylink.0` and
+their imported memory/table contracts. Cache identities include the optimizer
+version. Packages include the optimizer executable.
+See [optimization.md](optimization.md) for the optimization contract.
 The application dispatcher uses regions or block tail transfers. Each static
 entry calls its specialized function directly through a comptime function
 parameter. Unknown targets leave the region and request host compilation.
@@ -74,6 +82,34 @@ removes names; dynamic code modules retain their required `dylink.0` header.
 uses WANI native addresses and volatile accesses. PE32 guest layout is retained
 under either output width. The memory contract requires joint compiler and
 runtime support; wasm64 alone does not supply native addresses.
+
+WANI is the source of mapping state for the native backend. `vm_query` supplies
+commit state and guest permissions for reads, writes, byte guards and fetch.
+The application's allocation list records ownership for cleanup. The WANI VM
+also places PE32 SDK allocations within the 32-bit address range and retains
+logical execute permission without executable host pages for x86 bytes.
+
+## SDK and application packages
+
+`build.rs` embeds the SDK's `pe-exports.json`. `src/api.rs` uses it to bind
+imports and build guest thunks. `runtime/imports.zig` handles loader services,
+guest ABI arguments, LastError storage and synchronous callback reentry.
+Ordinary APIs pass through one `wani_pe_invoke` interface. WANI's
+`sdk/pe/exports.inc` owns the typed export declarations; its `guest/pe.c` owns
+Wine invocation and PE32 structure conversions. The translator-owned C API
+forwarders have been removed.
+
+`runtime/callback.zig` constructs Win64 register, shadow-space and stack
+arguments, or x86 stdcall stack arguments. Callback entry suspends the current
+machine and resumes dispatch with the same instruction budget. Callback return
+restores the suspended state while retaining guest memory effects. SDK calls
+inside a callback can enter another callback.
+
+`src/bundle.rs` writes a Windows package with the application, model, native
+translator, catalog and compiler tools. WANI checks its component hashes and
+passes the required SDK ABI to the application. The translator selects tools
+beside its executable and retains its versioned code cache. See
+[sdk-integration.md](sdk-integration.md) for commands and scope.
 
 See [validation.md](validation.md) for current evidence and
 [execution-profile.md](execution-profile.md) for limits.

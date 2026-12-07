@@ -54,3 +54,14 @@ an unavailable trailing instruction must preserve architectural fault metadata.
 
 WANI owns runtime module registration; Win32Wasmify owns PE semantics and model
 specialization. Windows runtime validation uses Windows-local workspaces.
+
+The WANI SDK owns the PE API catalog and typed Wine invocation adapters.
+The application calls `wani_pe_invoke` for ordinary APIs and uses the SDK
+execution context for synchronous callbacks. The native memory backend queries
+WANI VM state for SDK allocations and protection changes. Runtime code modules
+bind the same WANI services as the application and share its memory and table.
+
+An [application package](sdk-integration.md#windows-application-package) includes
+the application, native compiler, model, SDK catalog and compiler tools. WANI
+checks package component identities, passes the SDK ABI and selects a persistent
+code cache. The compiler selects package-local tools before the environment.

@@ -5,7 +5,8 @@ model into Zig, then compiles them to freestanding WebAssembly for WANI.
 
 Sail is a build-time semantic source. Model functions become typed Zig functions.
 Known instruction bytes and CPU configuration are inputs to partial evaluation.
-Zig and LLVM optimize the remaining code. Unknown or stale instruction entries
+Zig and LLVM optimize the remaining code in `ReleaseFast`; Binaryen then runs
+`wasm-opt -Oz`. Unknown or stale instruction entries
 request compilation from a shared host service. The host loads the new Wasm code
 into the application memory and function table. CFG recovery improves structure
 without restricting valid execution.
@@ -18,6 +19,8 @@ The current validation status is recorded in [implementation.md](docs/implementa
 
 - [Design](docs/design.md)
 - [Shared host translation](docs/host-translation.md)
+- [Residual optimization](docs/optimization.md)
+- [WANI SDK integration and packages](docs/sdk-integration.md)
 - [Execution contract](docs/execution-profile.md)
 - [Environment and build commands](docs/development.md)
 - [Model and toolchain audit](docs/feasibility.md)
@@ -29,6 +32,7 @@ zig build check-toolchain
 zig build model-ir
 zig build model-c
 zig build fixtures
+bash ../WANI/scripts/build-sdk.sh 64
 zig build check-compiled
 cargo test --locked -p win32wasmify
 ```
@@ -44,3 +48,14 @@ zig build --build-file build/example/build.zig
 needs SDK APIs. PE32 retains 32-bit guest pointers with that output profile. Standard
 memory64 and WANI native64 have different memory contracts; matching address
 width alone does not establish equivalent behavior.
+
+Build the WANI SDK before building the Rust translator. `WANI_SDK` selects its
+directory; the WSL default is `$HOME/.local/share/wani/sdk64`. The SDK supplies
+the PE export catalog and typed API adapters. The translator supplies PE loading,
+guest calling conventions and Sail instruction specialization.
+
+A Windows application package includes the application Wasm, native translator,
+model IR, SDK catalog, Zig distribution, Wasm linker and Binaryen. Run it with
+`wani.exe run PACKAGE_DIRECTORY INPUT_DIRECTORY OUTPUT_DIRECTORY`. WANI checks
+component identities, supplies the translation service and selects the code cache.
+See the [package commands and limits](docs/sdk-integration.md).

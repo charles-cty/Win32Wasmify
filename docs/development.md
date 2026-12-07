@@ -45,6 +45,7 @@ the broker and worker built from the same revision.
 | Z3 CLI | `4.12.2`, from `z3-solver==4.12.2.0` | Sail type constraints |
 | Z3 shared library | `4.8.12` from Ubuntu | Isla's native solver interface |
 | wasm-tools | `1.264.0` | Wasm validation and inspection |
+| Binaryen | `134` | Wasm post-optimization for applications and code modules |
 | Rust | `1.97.1` | Isla host tools |
 | Wasm LLD | `21.0.0` (WSL), `21.1.8` (Windows) | Native SDK module layout and linking |
 | Node.js | `22.21.1` | Standard wasm32 integration checks |
@@ -159,6 +160,15 @@ upstream sources as explicit, reviewable patches or upstream commits.
 
 ## Host tools and generated code
 
+Build the WANI wasm64 SDK before Cargo. The translator embeds the SDK's PE
+catalog at build time. `WANI_SDK` selects a directory that contains
+`pe-exports.json`; the WSL default is `$HOME/.local/share/wani/sdk64`.
+
+```sh
+bash ../WANI/scripts/build-sdk.sh 64
+export WANI_SDK="$HOME/.local/share/wani/sdk64"
+```
+
 The Rust host uses the pinned Isla parser and exact mathematical integers.
 `iced-x86` supplies bounded address suggestions. Sail semantics and runtime
 code guards determine execution. Discovery does not restrict valid addresses.
@@ -175,7 +185,7 @@ Generate a standalone PE project:
 
 ```sh
 cargo run --locked -- emit-pe build/model/x86.ir build/fixtures/image64.exe build/generated
-zig build --build-file build/generated/build.zig -Doptimize=ReleaseSafe
+zig build --build-file build/generated/build.zig
 ```
 
 The PE output contains specialized typed instruction functions, structured
@@ -187,9 +197,19 @@ standard Wasm execution checks.
 `--trace` retains model diagnostic events during translation. It is disabled by
 default and applies to both application entries and runtime code modules.
 Release linking strips function names. Use `-Dstrip=false` to retain application
-debug information and names.
+function names. Wasm post-optimization removes DWARF before its optimization
+passes; Binaryen 134 cannot retain all Zig DWARF line records.
 `-Dstack-bytes` sets the generated Wasm stack reservation. The default is
 16 MiB. This stack is separate from the architectural x86 stack.
+The default pipeline is `ReleaseFast` with LLVM, followed by Binaryen
+`wasm-opt -Oz`. Install Binaryen 134 and put `wasm-opt` on PATH. Generated builds
+accept `-Dwasm-opt=/path/to/wasm-opt` to select the executable. Host translation
+uses the same post-optimization stage and includes its version in cache keys.
+Application compilation and host-compiled instruction modules use this mode.
+Use `-Doptimize=ReleaseSafe` for extra generator diagnostics. The execution
+contract retains explicit guest faults and validity guards in every mode.
+See [optimization.md](optimization.md) for the specialization and optimization
+boundary and scalar-lowering requirements.
 `zig build check-loader` checks static DLL lifecycle, embedded dynamic DLLs,
 and nested guest callbacks with the compiled backend.
 
@@ -235,9 +255,11 @@ The compiler independently specializes up to 16 suggested entries and shares
 equal residual helpers in one code module. Discovery is bounded and optional;
 each entry has its own code and decode-context guards.
 
-Configure Windows WANI with `--translator`, `--translation-model` and
-`--translation-cache`. Use Windows-local absolute paths and a native Windows
-translator build. Zig and Wasm LLD must be in the broker environment. Build the
+Configure a loose Windows module with `--translator`, `--translation-model`
+and `--translation-cache`. Use Windows-local absolute paths and a native Windows
+translator build. Zig, Wasm LLD and Binaryen must be in the broker environment. A
+[package](sdk-integration.md#windows-application-package) supplies its native
+translator, model, Zig, Wasm LLD, Binaryen and default cache automatically. Build the
 application and runtime code modules with the same Zig version and runtime
 sources; ABI mismatches stop before execution.
 

@@ -72,13 +72,24 @@ and unsupported model operations report a compiler capability failure. They do n
 The loader supports section mapping, relocations, named and ordinal imports,
 supplied DLL dependencies, export forwarders, primary-thread state and static
 TLS. Runtime library services use the same canonical machine state and host compiler.
-Supported imports come from the typed catalog in `src/api.rs` and the WANI SDK.
+Supported imports come from the WANI SDK's `pe-exports.json` catalog.
+`src/api.rs` reads that catalog and builds guest import thunks. Ordinary calls
+use `wani_pe_invoke`; WANI's Wasm SDK owns the typed Wine calls and structure
+conversions. Loader services retain the application's module registry.
 An unresolved import reports a translation error.
 
 Nonzero TLS `SizeOfZeroFill`, delay-import completion, arbitrary system DLLs,
-general API callbacks, secondary threads and guest exception delivery need
-separate profile extensions. Loader callback support does not establish support
-for every Windows API callback signature.
+asynchronous API callbacks, secondary threads and guest exception delivery need
+separate profile extensions. Synchronous SDK callbacks use a versioned execution
+context. `CopyFileExW` progress callbacks support nine integer arguments, nested
+SDK calls and recursive guest callbacks for PE32 and PE32+. Each API needs an
+SDK adapter for its callback signature and nested structures.
+
+The native memory backend queries WANI's VM records for access and instruction
+fetch. SDK allocations and protection changes take effect without registering
+a second mapping. WANI records logical guest execute permission while it keeps
+the x86 byte storage nonexecutable on the host. PE32 automatic allocations use
+WANI's address constraint and stay below 4 GiB.
 
 [validation.md](validation.md) states which paths have execution evidence for
 the corrected backend. A supported representation or successful build alone
