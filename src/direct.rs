@@ -1,5 +1,5 @@
 //! Compile Sail IR to typed Zig declarations and direct control transfers.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::cfg::ControlFlow;
 use crate::model::{self, Expression, InstructionKind, Location, Operation, Program, Symbol, Type};
@@ -76,6 +76,7 @@ fn coerce(ty: &Type, value: E) -> E {
 }
 
 const MODEL_GROUP_SIZE: usize = 256;
+const MODEL_OUTLINE_BLOCKS: usize = 256;
 
 fn outline_transfers(statements: Vec<S>, group: usize) -> Vec<S> {
     statements
@@ -130,7 +131,6 @@ struct Compiler<'a> {
     extra_functions: Vec<Function>,
     extra_bindings: Vec<Binding>,
     sequence: usize,
-    specialized: BTreeSet<Symbol>,
 }
 
 impl Compiler<'_> {
@@ -325,7 +325,9 @@ impl Compiler<'_> {
             }
         }
         let cfg = ControlFlow::build(&function.body)?;
-        let outlined = self.locals.len() > 256 && cfg.reachable.len() > 8;
+        // Keep ordinary residual control flow and locals in one LLVM function.
+        // Outline only large reachable graphs that need bounded compilation.
+        let outlined = self.locals.len() > 256 && cfg.reachable.len() > MODEL_OUTLINE_BLOCKS;
         self.local_storage = outlined.then(|| "locals".into());
         let mut body = vec![S::Discard(E::AddressOf(Box::new(context())))];
         let mut initial = Vec::new();
@@ -384,21 +386,7 @@ impl Compiler<'_> {
                             }
                         }
                         let value = if self.program.functions.contains_key(target) {
-                            let function = id(&name("f", *target));
-                            if !self.specialized.contains(target) {
-                                // General model functions remain shared.
-                                // Proved finite functions can inline directly.
-                                attempt(E::Builtin(
-                                    "call",
-                                    vec![
-                                        E::EnumLiteral("never_inline".into()),
-                                        function,
-                                        E::Tuple(args),
-                                    ],
-                                ))
-                            } else {
-                                attempt(call(function, args))
-                            }
+                            attempt(call(id(&name("f", *target)), args))
                         } else if let Some((ty, payload)) =
                             self.program.unions.iter().find_map(|(ty, fields)| {
                                 fields
@@ -585,13 +573,9 @@ impl Compiler<'_> {
                     Some(natural(group)),
                     vec![S::Assign {
                         name: "pc".into(),
-                        value: attempt(E::Builtin(
-                            "call",
-                            vec![
-                                E::EnumLiteral("never_inline".into()),
-                                id(&block_name),
-                                E::Tuple(vec![context(), id("locals"), id("pc")]),
-                            ],
+                        value: attempt(call(
+                            id(&block_name),
+                            vec![context(), id("locals"), id("pc")],
                         )),
                     }],
                 ));
@@ -758,7 +742,6 @@ pub fn compile_translation(
         extra_functions: vec![],
         extra_bindings: vec![],
         sequence: 0,
-        specialized: BTreeSet::new(),
     };
     let initializer = module
         .functions
@@ -838,7 +821,6 @@ fn generate(
         extra_functions: Vec::new(),
         extra_bindings: Vec::new(),
         sequence: 0,
-        specialized: BTreeSet::new(),
     };
     let mut module = Module::default();
     module.bindings.push(Binding {
@@ -952,7 +934,6 @@ fn generate(
             &mut specialization_steps,
         );
         let generated = if let Ok(body) = lowered {
-            compiler.specialized.insert(function.name);
             let mut parameters = vec![(
                 "ctx".into(),
                 T::Pointer(Box::new(T::Named(vec!["Context".into()]))),

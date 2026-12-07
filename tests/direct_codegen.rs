@@ -168,12 +168,14 @@ fn large_model_functions_use_compiled_control_flow_with_precise_errors() {
         directory.join("test.zig"),
     )
     .unwrap();
-    check(
-        Command::new("zig")
-            .arg("test")
-            .arg(directory.join("test.zig"))
-            .args(["-O", "ReleaseSafe", "-fsingle-threaded"]),
-    );
+    for mode in ["ReleaseSafe", "ReleaseFast"] {
+        check(
+            Command::new("zig")
+                .arg("test")
+                .arg(directory.join("test.zig"))
+                .args(["-O", mode, "-fsingle-threaded"]),
+        );
+    }
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -303,7 +305,7 @@ fn check_typed_model(trace: bool) {
                 "-target",
                 "wasm32-freestanding",
                 "-O",
-                "ReleaseSmall",
+                "ReleaseFast",
                 "-fno-entry",
                 "-rdynamic",
                 "-fsingle-threaded",
