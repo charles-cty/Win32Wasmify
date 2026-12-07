@@ -375,10 +375,40 @@ impl Compiler<'_> {
                         arguments,
                         ..
                     } => {
+                        let external = self.program.externals.get(target);
+                        let primitive = (!self.program.functions.contains_key(target))
+                            .then(|| {
+                                Primitive::resolve(
+                                    external
+                                        .map(|value| value.primitive.as_str())
+                                        .unwrap_or(self.program.name(*target)),
+                                )
+                            })
+                            .flatten();
                         let mut args = vec![context()];
                         if let Some(signature) = self.program.signatures.get(target) {
                             for (argument, ty) in arguments.iter().zip(&signature.parameters) {
-                                args.push(coerce(ty, self.expression(argument, Some(ty))?));
+                                let source = match argument {
+                                    Expression::Read(symbol) => self
+                                        .locals
+                                        .get(symbol)
+                                        .or_else(|| self.globals.get(symbol))
+                                        .cloned(),
+                                    Expression::Constant(ty, _) => Some(ty.clone()),
+                                    Expression::Bits { width, .. } => Some(Type::Bits(*width)),
+                                    _ => None,
+                                };
+                                let scalar = primitive.is_some()
+                                    && matches!(
+                                        (&source, ty),
+                                        (Some(Type::Bits(_)), Type::DynamicBits)
+                                            | (Some(Type::MachineInteger), Type::Integer)
+                                    );
+                                args.push(if scalar {
+                                    self.expression(argument, source.as_ref())?
+                                } else {
+                                    coerce(ty, self.expression(argument, Some(ty))?)
+                                });
                             }
                         } else {
                             for argument in arguments {
@@ -401,12 +431,6 @@ impl Compiler<'_> {
                             )])
                             .as_type(typed(&Type::Union(ty)))
                         } else {
-                            let external = self.program.externals.get(target);
-                            let primitive = Primitive::resolve(
-                                external
-                                    .map(|value| value.primitive.as_str())
-                                    .unwrap_or(self.program.name(*target)),
-                            );
                             let ty = self.location(destination)?.1;
                             match primitive {
                                 Some(primitive) => attempt(rt(

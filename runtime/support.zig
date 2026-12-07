@@ -283,13 +283,54 @@ fn asInteger(ctx: anytype, value: anytype) Error!Integer {
 fn asBits(ctx: anytype, value: anytype) Error!Bits {
     return coerce(Bits, ctx, value);
 }
-fn offsetIndex(value: anytype) Error!u32 {
-    if (@TypeOf(value) == Integer) {
-        const result = value.toInt(u32) catch return error.InvalidModel;
-        if (result > 1_048_576) return error.Limit;
-        return result;
+
+fn fixedBits(comptime T: type) bool {
+    return @typeInfo(T) == .int and @typeInfo(T).int.signedness == .unsigned;
+}
+
+// Keep proved bit widths in scalar types across stateful model operations.
+// A dynamic bitvector result still uses the model ABI at this boundary.
+fn fixedBitsResult(comptime T: type, ctx: anytype, value: anytype) Error!T {
+    if (@typeInfo(T) == .int and @bitSizeOf(T) != @bitSizeOf(@TypeOf(value))) return error.InvalidModel;
+    return coerce(T, ctx, value);
+}
+
+fn integerPairType(comptime A: type, comptime B: type) type {
+    const a = @bitSizeOf(A) + @as(u32, @intFromBool(@typeInfo(A).int.signedness == .unsigned));
+    const b = @bitSizeOf(B) + @as(u32, @intFromBool(@typeInfo(B).int.signedness == .unsigned));
+    return std.meta.Int(.signed, @max(a, b) + 1);
+}
+
+fn integerOrder(ctx: anytype, left: anytype, right: anytype) Error!std.math.Order {
+    const A = @TypeOf(left);
+    const B = @TypeOf(right);
+    if (@typeInfo(A) == .int and @typeInfo(B) == .int) {
+        const Wide = integerPairType(A, B);
+        return std.math.order(@as(Wide, left), @as(Wide, right));
     }
-    return std.math.cast(u32, value) orelse error.InvalidModel;
+    if (A == Integer and @typeInfo(B) == .int) return left.orderAgainstScalar(right);
+    if (@typeInfo(A) == .int and B == Integer) return right.orderAgainstScalar(left).invert();
+    return (try asInteger(ctx, left)).order(try asInteger(ctx, right));
+}
+
+fn equalBits(left: anytype, right: anytype) Error!bool {
+    const A = @TypeOf(left);
+    const B = @TypeOf(right);
+    const left_width = if (comptime fixedBits(A)) @bitSizeOf(A) else left.width;
+    const right_width = if (comptime fixedBits(B)) @bitSizeOf(B) else right.width;
+    if (left_width != right_width) return error.InvalidModel;
+    if (comptime fixedBits(A) and fixedBits(B)) return @as(std.meta.Int(.unsigned, @max(@bitSizeOf(A), @bitSizeOf(B))), left) == right;
+    if (comptime fixedBits(A)) return right.data.orderAgainstScalar(left) == .eq;
+    if (comptime fixedBits(B)) return left.data.orderAgainstScalar(right) == .eq;
+    return left.data.order(right.data) == .eq;
+}
+fn offsetIndex(value: anytype) Error!u32 {
+    const result = if (@TypeOf(value) == Integer)
+        value.toInt(u32) catch return error.InvalidModel
+    else
+        std.math.cast(u32, value) orelse return error.InvalidModel;
+    if (result > 1_048_576) return error.Limit;
+    return result;
 }
 pub fn equal(a: anytype, b: anytype) bool {
     const T = @TypeOf(a);
@@ -396,10 +437,12 @@ pub fn primitive(comptime kind: Primitive, comptime T: type, ctx: anytype, args:
         .Not => return !args[0],
         .And => return args[0] and args[1],
         .Or => return args[0] or args[1],
-        .EqualBool, .EqualBits, .EqualInteger => return equal(args[0], args[1]),
+        .EqualBool => return equal(args[0], args[1]),
+        .EqualBits => return equalBits(args[0], args[1]),
+        .EqualInteger => return (try integerOrder(ctx, args[0], args[1])) == .eq,
         .EqualString => return std.mem.eql(u8, args[0], args[1]),
         .Less, .LessEqual, .Greater, .GreaterEqual => {
-            const order = (try asInteger(ctx, args[0])).order(try asInteger(ctx, args[1]));
+            const order = try integerOrder(ctx, args[0], args[1]);
             return switch (kind) {
                 .Less => order == .lt,
                 .LessEqual => order != .gt,
@@ -408,6 +451,12 @@ pub fn primitive(comptime kind: Primitive, comptime T: type, ctx: anytype, args:
             };
         },
         .AddInteger, .SubtractInteger, .MultiplyInteger, .DivideTruncated, .RemainderTruncated => {
+            if ((kind == .AddInteger or kind == .SubtractInteger) and @typeInfo(@TypeOf(args[0])) == .int and @typeInfo(@TypeOf(args[1])) == .int) {
+                const Wide = integerPairType(@TypeOf(args[0]), @TypeOf(args[1]));
+                const left: Wide = args[0];
+                const right: Wide = args[1];
+                return coerce(T, ctx, if (kind == .AddInteger) left + right else left - right);
+            }
             const result = try number.arithmetic(allocator, switch (kind) {
                 .AddInteger => .add,
                 .SubtractInteger => .subtract,
@@ -429,22 +478,68 @@ pub fn primitive(comptime kind: Primitive, comptime T: type, ctx: anytype, args:
             for (result) |*entry| entry.* = if (kind == .UndefinedVector) try coerce(Child, ctx, args[1]) else try zero(Child, ctx);
             return coerce(T, ctx, result);
         },
-        .Length => return coerce(T, ctx, (try asBits(ctx, args[0])).width),
-        .Unsigned => return coerce(T, ctx, (try asBits(ctx, args[0])).data),
-        .Signed => return coerce(T, ctx, try number.signed(allocator, try asBits(ctx, args[0]))),
+        .Length => {
+            if (comptime fixedBits(@TypeOf(args[0]))) return coerce(T, ctx, @as(u32, @bitSizeOf(@TypeOf(args[0]))));
+            return coerce(T, ctx, (try asBits(ctx, args[0])).width);
+        },
+        .Unsigned => {
+            if (comptime fixedBits(@TypeOf(args[0]))) return coerce(T, ctx, args[0]);
+            return coerce(T, ctx, (try asBits(ctx, args[0])).data);
+        },
+        .Signed => {
+            if (comptime fixedBits(@TypeOf(args[0]))) {
+                const width = @bitSizeOf(@TypeOf(args[0]));
+                if (width == 0) return coerce(T, ctx, @as(i1, 0));
+                return coerce(T, ctx, @as(std.meta.Int(.signed, width), @bitCast(args[0])));
+            }
+            return coerce(T, ctx, try number.signed(allocator, try asBits(ctx, args[0])));
+        },
         .SignExtend, .ZeroExtend, .Truncate => {
+            if (comptime fixedBits(@TypeOf(args[0])) and @typeInfo(T) == .int) {
+                const width = try offsetIndex(args[1]);
+                const source_width = @bitSizeOf(@TypeOf(args[0]));
+                const result_width = @bitSizeOf(T);
+                if (width != result_width or (if (kind == .Truncate) width > source_width else width < source_width)) return error.InvalidModel;
+                const Result = std.meta.Int(.unsigned, result_width);
+                if (kind == .Truncate) {
+                    if (result_width <= source_width) return fixedBitsResult(T, ctx, @as(Result, @truncate(args[0])));
+                } else if (result_width >= source_width) {
+                    if (kind == .SignExtend and source_width != 0) {
+                        const signed: std.meta.Int(.signed, source_width) = @bitCast(args[0]);
+                        const extended: std.meta.Int(.signed, result_width) = signed;
+                        return fixedBitsResult(T, ctx, @as(Result, @bitCast(extended)));
+                    }
+                    return fixedBitsResult(T, ctx, @as(Result, args[0]));
+                }
+                return error.InvalidModel;
+            }
             const bits = try asBits(ctx, args[0]);
             const width = try offsetIndex(args[1]);
             if (if (kind == .Truncate) width > bits.width else width < bits.width) return error.InvalidModel;
             return coerce(T, ctx, try makeBits(ctx, width, if (kind == .SignExtend) try number.signed(allocator, bits) else bits.data));
         },
         .Append => {
+            if (comptime fixedBits(@TypeOf(args[0])) and fixedBits(@TypeOf(args[1]))) {
+                const left_width = @bitSizeOf(@TypeOf(args[0]));
+                const right_width = @bitSizeOf(@TypeOf(args[1]));
+                if (left_width + right_width <= 65535) {
+                    const Result = std.meta.Int(.unsigned, left_width + right_width);
+                    if (left_width == 0) return fixedBitsResult(T, ctx, args[1]);
+                    return fixedBitsResult(T, ctx, (@as(Result, args[0]) << right_width) | args[1]);
+                }
+            }
             const left = try asBits(ctx, args[0]);
             const right = try asBits(ctx, args[1]);
             return coerce(T, ctx, try makeBits(ctx, left.width + right.width, try number.arithmetic(allocator, .bit_or, try number.shift(allocator, true, left.data, right.width), right.data)));
         },
         .Access => {
             const offset = try offsetIndex(args[1]);
+            if (comptime fixedBits(@TypeOf(args[0]))) {
+                const width = @bitSizeOf(@TypeOf(args[0]));
+                if (offset >= width) return error.InvalidModel;
+                if (width != 0) return fixedBitsResult(T, ctx, @as(u1, @truncate(args[0] >> @intCast(offset))));
+                return error.InvalidModel;
+            }
             if (@TypeOf(args[0]) == Bits or @typeInfo(@TypeOf(args[0])) == .int) return coerce(T, ctx, try number.slice(allocator, try asBits(ctx, args[0]), offset, 1));
             if (offset >= args[0].len) return error.InvalidModel;
             return coerce(T, ctx, args[0][offset]);
@@ -468,10 +563,19 @@ pub fn primitive(comptime kind: Primitive, comptime T: type, ctx: anytype, args:
             return coerce(T, ctx, try makeBits(ctx, bits.width, try number.arithmetic(allocator, .add, bits.data, try asInteger(ctx, args[1]))));
         },
         .NotBits => {
+            if (comptime fixedBits(@TypeOf(args[0]))) return fixedBitsResult(T, ctx, ~args[0]);
             const bits = try asBits(ctx, args[0]);
             return coerce(T, ctx, try makeBits(ctx, bits.width, try number.arithmetic(allocator, .bit_xor, try number.mask(allocator, bits.width), bits.data)));
         },
         .AndBits, .OrBits, .XorBits => {
+            if (comptime fixedBits(@TypeOf(args[0])) and fixedBits(@TypeOf(args[1]))) {
+                if (@TypeOf(args[0]) != @TypeOf(args[1])) return error.InvalidModel;
+                return fixedBitsResult(T, ctx, switch (kind) {
+                    .AndBits => args[0] & args[1],
+                    .OrBits => args[0] | args[1],
+                    else => args[0] ^ args[1],
+                });
+            }
             const a = try asBits(ctx, args[0]);
             const b = try asBits(ctx, args[1]);
             if (a.width != b.width) return error.InvalidModel;
@@ -526,7 +630,10 @@ pub fn primitive(comptime kind: Primitive, comptime T: type, ctx: anytype, args:
             return;
         },
         .ReadMemory, .AnnounceWrite, .WriteMemory => {
-            const address = (try asBits(ctx, args[2])).data.toInt(u64) catch return error.InvalidModel;
+            const address = if (comptime fixedBits(@TypeOf(args[2])))
+                std.math.cast(u64, args[2]) orelse return error.InvalidModel
+            else
+                (try asBits(ctx, args[2])).data.toInt(u64) catch return error.InvalidModel;
             const length = try offsetIndex(args[3]);
             const width = std.math.mul(u32, length, 8) catch return error.Limit;
             if (width > 1_048_576) return error.Limit;
@@ -535,10 +642,26 @@ pub fn primitive(comptime kind: Primitive, comptime T: type, ctx: anytype, args:
                 const read_kind = @tagName(args[0]);
                 const execute = std.mem.eql(u8, read_kind, "Read_ifetch");
                 if (!execute and !std.mem.eql(u8, read_kind, "Read_plain")) return error.Capability;
+                if (comptime fixedBits(T) and @bitSizeOf(T) % 8 == 0 and @bitSizeOf(T) <= 512) {
+                    if (width == @bitSizeOf(T)) {
+                        var bytes: [@bitSizeOf(T) / 8]u8 = undefined;
+                        try ctx.memory.readInto(address, &bytes, execute);
+                        var result: T = 0;
+                        inline for (0..bytes.len) |offset| result |= @as(T, bytes[offset]) << (offset * 8);
+                        return result;
+                    }
+                }
                 const bytes = try ctx.memory.read(allocator, address, length, execute);
                 var result = try number.scalar(allocator, 0);
                 for (bytes, 0..) |byte, offset| result = try number.arithmetic(allocator, .bit_or, result, try number.shift(allocator, true, try number.scalar(allocator, byte), @intCast(offset * 8)));
                 return coerce(T, ctx, try makeBits(ctx, width, result));
+            }
+            if (comptime fixedBits(@TypeOf(args[4])) and @bitSizeOf(@TypeOf(args[4])) % 8 == 0 and @bitSizeOf(@TypeOf(args[4])) <= 512) {
+                if (width != @bitSizeOf(@TypeOf(args[4]))) return error.InvalidModel;
+                var bytes: [@bitSizeOf(@TypeOf(args[4])) / 8]u8 = undefined;
+                inline for (0..bytes.len) |offset| bytes[offset] = @truncate(args[4] >> (offset * 8));
+                try ctx.memory.write(address, &bytes);
+                return true;
             }
             const bits = try asBits(ctx, args[4]);
             if (bits.width != width) return error.InvalidModel;
@@ -588,7 +711,19 @@ pub fn operation(comptime kind: Operation, comptime T: type, ctx: anytype, args:
         .NotEqual => return !equal(args[0], args[1]),
         .Less, .LessEqual, .Greater, .GreaterEqual => return primitive(@field(Primitive, @tagName(kind)), T, ctx, args),
         .Add, .Subtract => return primitive(if (kind == .Add) .AddInteger else .SubtractInteger, T, ctx, args),
-        .Slice => return coerce(T, ctx, try number.slice(allocator, try asBits(ctx, args[0]), try offsetIndex(args[1]), extra)),
+        .Slice => {
+            if (comptime fixedBits(@TypeOf(args[0]))) {
+                const offset = try offsetIndex(args[1]);
+                const width = @bitSizeOf(@TypeOf(args[0]));
+                if (extra <= width) {
+                    if (offset > width - extra) return error.InvalidModel;
+                    if (extra == 0) return fixedBitsResult(T, ctx, @as(u0, 0));
+                    return fixedBitsResult(T, ctx, @as(std.meta.Int(.unsigned, extra), @truncate(args[0] >> @intCast(offset))));
+                }
+                return error.InvalidModel;
+            }
+            return coerce(T, ctx, try number.slice(allocator, try asBits(ctx, args[0]), try offsetIndex(args[1]), extra));
+        },
         .SetSlice => return primitive(.UpdateBits, T, ctx, args),
         .Signed => return primitive(.Signed, T, ctx, args),
         .Unsigned => return primitive(.Unsigned, T, ctx, args),
@@ -598,6 +733,10 @@ pub fn operation(comptime kind: Operation, comptime T: type, ctx: anytype, args:
         .BitsXor => return primitive(.XorBits, T, ctx, args),
         .BitsAnd => return primitive(.AndBits, T, ctx, args),
         .BitsAdd, .BitsSubtract => {
+            if (comptime fixedBits(@TypeOf(args[0])) and fixedBits(@TypeOf(args[1]))) {
+                if (@TypeOf(args[0]) != @TypeOf(args[1])) return error.InvalidModel;
+                return fixedBitsResult(T, ctx, if (kind == .BitsAdd) args[0] +% args[1] else args[0] -% args[1]);
+            }
             const a = try asBits(ctx, args[0]);
             const b = try asBits(ctx, args[1]);
             if (a.width != b.width) return error.InvalidModel;

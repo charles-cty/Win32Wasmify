@@ -1,0 +1,105 @@
+val zextend = "sign_extend" : (%bv, %i) -> %bv
+val ztruncate = "sail_truncate" : (%bv, %i) -> %bv
+val zunsigned = "sail_unsigned" : (%bv) -> %i
+val zsigned = "sail_signed" : (%bv) -> %i
+val zadd = "add_int" : (%i, %i) -> %i
+val zsubtract = "sub_int" : (%i, %i) -> %i
+val zequal_bits = "eq_bits" : (%bv, %bv) -> %bool
+val zequal_integer = "eq_int" : (%i, %i) -> %bool
+val zless_integer = "lt" : (%i, %i) -> %bool
+register zsum : %bv64
+register zdifference : %bv64
+register zinverted : %bv64
+register zcombined : %bv64
+register zmasked : %bv64
+register zexclusive : %bv64
+register zpart : %bv8
+register zextended : %bv64
+register zinterpreted : %i64
+register zjoined : %bv64
+register zbit : %bv1
+register zmath : %i64
+register zunsigned_value : %i64
+enum zread_kind { zRead_plain, zRead_ifetch }
+enum zwrite_kind { zWrite_plain }
+val zread = "platform_read_mem" : (%enum zread_kind, %i64, %bv, %i) -> %bv
+val zwrite = "platform_write_mem" : (%enum zwrite_kind, %i64, %bv, %i, %bv) -> %bool
+
+val zfixed : (%bv64, %bv64, %i64) -> %unit
+fn zfixed(zleft, zright, zoffset) {
+    zlow_left : %bv32;
+    zlow_right : %bv32;
+    zsum = @bvadd(zleft, zright);
+    zdifference = @bvsub(zleft, zright);
+    zinverted = @bvnot(zleft);
+    zcombined = @bvor(zleft, zright);
+    zmasked = @bvand(zleft, zright);
+    zexclusive = @bvxor(zleft, zright);
+    zpart = @slice::<8>(zleft, zoffset);
+    zextended = zextend(zpart, 64);
+    zinterpreted = zsigned(zpart);
+    zunsigned_value = zunsigned(zpart);
+    zlow_left = @slice::<32>(zleft, 0);
+    zlow_right = @slice::<32>(zright, 0);
+    zjoined = @concat(zlow_left, zlow_right);
+    zbit = @bvaccess(zright, zoffset);
+    zpart = ztruncate(zright, 8);
+    end;
+}
+
+val zmismatch : (%bv64) -> %unit
+fn zmismatch(zleft) {
+    zsum = zleft;
+    zpart = @bvnot(zleft);
+    zdifference = zleft;
+    end;
+}
+
+val zempty : (%bv64, %i64) -> %unit
+fn zempty(zleft, zoffset) {
+    znothing : %bv0;
+    znothing = @slice::<0>(zleft, zoffset);
+    zsum = @concat(znothing, zleft);
+    zdifference = @concat(zleft, znothing);
+    end;
+}
+
+val zmathematical : (%i64, %i64) -> %unit
+fn zmathematical(zleft, zright) {
+    zsum = 0x0000000000000011;
+    zmath = zadd(zleft, zright);
+    zsum = 0x0000000000000022;
+    zmath = zsubtract(zleft, zright);
+    zsum = 0x0000000000000033;
+    end;
+}
+
+val zmemory : (%bv64, %bv64) -> %unit
+fn zmemory(zaddress, zvalue) {
+    zsuccess : %bool;
+    zsum = 0x0000000000000011;
+    zsum = zread(zRead_plain, 0, zaddress, 8);
+    zdifference = 0x0000000000000022;
+    zsuccess = zwrite(zWrite_plain, 0, zaddress, 8, zvalue);
+    zdifference = 0x0000000000000033;
+    zsum = zread(zRead_plain, 0, zaddress, 8);
+    end;
+}
+
+val zmixed_bits : (%bv8, %bv) -> %bool
+fn zmixed_bits(zleft, zright) {
+    return = zequal_bits(zleft, zright);
+    end;
+}
+
+val zmixed_integer : (%i64, %i) -> %bool
+fn zmixed_integer(zleft, zright) {
+    return = zequal_integer(zleft, zright);
+    end;
+}
+
+val zmixed_less : (%i64, %i) -> %bool
+fn zmixed_less(zleft, zright) {
+    return = zless_integer(zleft, zright);
+    end;
+}
