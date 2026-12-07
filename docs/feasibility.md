@@ -312,7 +312,7 @@ the WANI runtime acceptance tests in the design.
 
 The 2026-12-06 validation used WANI commit
 `fe57262` and Wasmtime-WANI commit
-`a2af2eb44f623a8eee04b2b398e433475a4e18fe`. WANI uses the `wani_v5`
+`a2af2eb44f623a8eee04b2b398e433475a4e18fe`. WANI uses the `wani_v6`
 namespace. Sources were copied as committed snapshots into a separate
 Windows-local workspace. The runtime-only Release build used MSVC 2022 and the
 existing Rust 1.97.1 toolchain. The WSL source checkouts stayed unchanged.

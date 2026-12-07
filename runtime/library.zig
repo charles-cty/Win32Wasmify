@@ -20,7 +20,7 @@ extern fn GetLastError() u32;
 pub const Source = struct {
     files: []const File = &.{},
     bytes: []const u8 = &.{},
-    directory: []const u8 = "input/",
+    directory: []const u8 = "C:/app/",
     limit: usize = 512 * 1024 * 1024,
 
     pub fn open(self: Source, allocator: v.Allocator, name: []const u8) v.Error!Result {

@@ -9,8 +9,8 @@ const v = @import("support.zig");
 pub const Thread = struct { base: u64, last_error: u64 };
 pub const Module = @import("loader.zig").Initial;
 pub const Counts = struct { callbacks: u64 = 0, dll_calls: u64 = 0 };
-extern "wani_v5" fn process_id(*u32) u32;
-extern "wani_v5" fn thread_id() u32;
+extern "wani_v6" fn process_id(*u32) u32;
+extern "wani_v6" fn thread_id() u32;
 
 pub fn initialize(cpu: *X86, guest64: bool, thread: Thread, bytes: []const u8) v.Error!void {
     try cpu.machine.memory.map(thread.base, bytes, .read_write);

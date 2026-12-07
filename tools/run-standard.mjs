@@ -67,7 +67,7 @@ export function instantiate(application, { compiler, model, cache }) {
         const tableBase = Math.ceil(table.length / alignment) * alignment;
         table.grow(tableBase + allocation.tableElements - table.length);
         const code = new WebAssembly.Instance(module, {
-            wani_v5: { memory },
+            wani_v6: { memory },
             env: {
                 memory,
                 __indirect_function_table: table,
@@ -90,6 +90,6 @@ export function instantiate(application, { compiler, model, cache }) {
         if (status === 1) throw new Error("Newly compiled instruction failed its validity guard");
         return status;
     };
-    instance = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(application)), { wani_v5: { translate } });
+    instance = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(application)), { wani_v6: { translate } });
     return { instance, close() { service.postMessage({ close: true }); }, get compilations() { return compilations; } };
 }

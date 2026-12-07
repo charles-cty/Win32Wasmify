@@ -37,7 +37,7 @@ New-Item -ItemType Directory -Force -Path $runDirectory | Out-Null
 $module = Join-Path $runDirectory 'program.wasm'
 $inputDirectory = Join-Path $runDirectory 'input'
 $outputDirectory = Join-Path $runDirectory 'output'
-New-Item -ItemType Directory -Path $inputDirectory, $outputDirectory | Out-Null
+New-Item -ItemType Directory -Path $inputDirectory, $outputDirectory, (Join-Path $runDirectory 'app') | Out-Null
 if ($InputSourceDirectory) {
     foreach ($entry in Get-ChildItem -LiteralPath $InputSourceDirectory) {
         Copy-Item -LiteralPath $entry.FullName -Destination $inputDirectory -Recurse
@@ -57,7 +57,7 @@ try {
         }
         $metricsPath = Join-Path $runDirectory "metrics-$iteration.json"
         $PSNativeCommandUseErrorActionPreference = $false
-        & $Runtime run $module $inputDirectory $outputDirectory --memory-mib $MemoryMiB --gas $Fuel --timeout-ms $TimeoutMs --cache off --metrics $metricsPath @translationArguments
+        & $Runtime run $module --mount 'C:\' $runDirectory --mount-ro 'C:\input' $inputDirectory --mount-ro 'C:\app' $inputDirectory --cwd 'C:\' --memory-mib $MemoryMiB --gas $Fuel --timeout-ms $TimeoutMs --cache off --metrics $metricsPath @translationArguments
         $actualExit = [long]$LASTEXITCODE
         $PSNativeCommandUseErrorActionPreference = $true
         if ($actualExit -lt 0) { $actualExit += 4294967296 }

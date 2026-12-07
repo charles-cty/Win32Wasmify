@@ -90,7 +90,7 @@ run this command in a Windows-local workspace:
 
 ```powershell
 .\win32wasmify.exe bundle .\program.wasm .\x86.ir .\win32wasmify.exe .\application-package --zig-directory C:\Tools\zig --linker C:\Tools\llvm\bin\wasm-ld.exe --wasm-opt C:\Tools\binaryen\bin\wasm-opt.exe
-.\wani.exe run .\application-package .\input .\output
+.\wani.exe run .\application-package --mount 'C:\' $PWD --mount-ro 'C:\app' .\input --cwd 'C:\'
 ```
 
 The output directory must not exist. The package contains:
@@ -111,7 +111,7 @@ Zig executable, linker executable and optimizer executable. WANI checks these co
 launch. The complete Zig directory is copied; its support files are outside
 the seven component hashes. The application also compares its SDK ABI with the
 linked SDK and the package requirement. WANI passes that requirement in broker
-transport version 11. Native engine artifacts use configuration identity
+transport version 12. Native engine artifacts use configuration identity
 `wani-native64-3`.
 
 WANI starts the package translator and selects
@@ -144,3 +144,20 @@ removed from PATH. It checks component tampering and SDK ABI mismatch before
 guest file effects. WANI's VM integration test checks logical execute permission
 against independent `VirtualQuery` results, consumed guards, decommit/recommit
 and PE32 allocation boundaries.
+
+## Mount namespace and I/O ABI
+
+The runtime and generated modules use `wani_v6`, including its shared-memory
+import. Rebuild generated applications and code modules with the matching SDK.
+WANI has no implicit input/output directories or reserved drive letters.
+
+The integration runners explicitly mount their fixture workspace at `C:\`,
+source files at `C:\input`, and external DLLs at `C:\app`. The application's
+`input/` and `output/` names are ordinary relative directories in that workspace.
+The DLL provider's default search directory is `C:/app/`. Embedded DLL files
+still take precedence under the application's existing loader policy.
+
+Mount selection belongs to WANI. The translator uses SDK file operations and
+has no separate host-path or mount fallback. `--mount-ro` sets source access;
+`--mount` permits the supported writes. A more specific mount shadows its
+complete subtree and missing files do not fall through to a parent mount.

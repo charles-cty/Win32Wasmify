@@ -2,7 +2,7 @@
 const std = @import("std");
 const model = @import("semantics.zig");
 const rt = @import("support.zig");
-extern "wani_v5" fn translate(ctx: *model.Context, request: [*]const u8, bytes: usize) u32;
+extern "wani_v6" fn translate(ctx: *model.Context, request: [*]const u8, bytes: usize) u32;
 
 pub fn fingerprint() u64 {
     return comptime contract: {

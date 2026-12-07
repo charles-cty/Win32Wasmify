@@ -35,7 +35,7 @@ Copy-Item -LiteralPath (Join-Path $ProjectSource 'tools/test-wani.ps1') -Destina
 Set-Location -LiteralPath $WorkDirectory
 [Environment]::CurrentDirectory = $WorkDirectory
 & $ZigExecutable build-obj main.zig -target wasm64-freestanding -mcpu 'baseline+atomics+bulk_memory+tail_call' -O ReleaseFast -fllvm -fsingle-threaded -fcompiler-rt '-femit-bin=application.o'
-& $LinkerExecutable -m wasm64 --no-entry --global-base=65536 -z 'stack-size=16777216' --shared-memory '--import-memory=wani_v5,memory' --export-memory --max-memory=268500992 --export=wani_main --export=w32w_application_abi --export=w32w_reserve --export=w32w_current_pc --export=__stack_pointer --export-table --growable-table application.o -o application.wasm
+& $LinkerExecutable -m wasm64 --no-entry --global-base=65536 -z 'stack-size=16777216' --shared-memory '--import-memory=wani_v6,memory' --export-memory --max-memory=268500992 --export=wani_main --export=w32w_application_abi --export=w32w_reserve --export=w32w_current_pc --export=__stack_pointer --export-table --growable-table application.o -o application.wasm
 & $OptimizerExecutable application.wasm --strip-dwarf -Oz --enable-memory64 --enable-threads --enable-mutable-globals --enable-nontrapping-float-to-int --enable-bulk-memory --enable-sign-ext --enable-tail-call --enable-multivalue --enable-extended-const --enable-bulk-memory-opt --enable-call-indirect-overlong -o optimized.wasm
 Move-Item -LiteralPath optimized.wasm -Destination application.wasm -Force
 & (Join-Path $WorkDirectory 'test-wani.ps1') -Runtime $Runtime -SourceModule (Join-Path $WorkDirectory 'application.wasm') -TimeoutMs 300000 -Translator $Translator -TranslationModel $TranslationModel -TranslationCache $TranslationCache

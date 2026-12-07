@@ -24,10 +24,11 @@ Set-Location -LiteralPath $WorkDirectory
 $package = Join-Path $WorkDirectory ('package-' + [guid]::NewGuid().ToString('N'))
 $outputDirectory = Join-Path $WorkDirectory 'output'
 New-Item -ItemType Directory -Force -Path $outputDirectory | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $WorkDirectory 'input'), (Join-Path $WorkDirectory 'app') | Out-Null
 & $Translator bundle $Module $Model $Translator $package --zig-directory $ZigDirectory --linker (Join-Path $LinkerDirectory 'wasm-ld.exe') --wasm-opt $OptimizerExecutable
 $optimizerDirectory = Split-Path $OptimizerExecutable
 $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -ne $ZigDirectory -and $_ -ne $LinkerDirectory -and $_ -ne $optimizerDirectory }) -join ';'
-$runArguments = @('run', $package, $InputDirectory, $outputDirectory,
+$runArguments = @('run', $package, '--mount', 'C:\', $WorkDirectory, '--mount-ro', 'C:\input', $InputDirectory, '--mount-ro', 'C:\app', $InputDirectory, '--cwd', 'C:\',
     '--memory-mib', '256', '--gas', '50000000000', '--timeout-ms', '300000', '--cache', 'off')
 foreach ($iteration in 0, 1) {
     $PSNativeCommandUseErrorActionPreference = $false

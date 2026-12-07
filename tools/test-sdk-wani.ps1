@@ -24,9 +24,10 @@ if ($OptimizerDirectory) { $env:PATH = "$OptimizerDirectory;$env:PATH" }
 New-Item -ItemType Directory -Force -Path $WorkDirectory | Out-Null
 $outputDirectory = Join-Path $WorkDirectory 'output'
 New-Item -ItemType Directory -Force -Path $outputDirectory | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $WorkDirectory 'input'), (Join-Path $WorkDirectory 'app') | Out-Null
 Set-Location -LiteralPath $WorkDirectory
 [Environment]::CurrentDirectory = $WorkDirectory
-$runArguments = @('run', $Module, $InputDirectory, $outputDirectory,
+$runArguments = @('run', $Module, '--mount', 'C:\', $WorkDirectory, '--mount-ro', 'C:\input', $InputDirectory, '--mount-ro', 'C:\app', $InputDirectory, '--cwd', 'C:\',
     '--memory-mib', '256', '--gas', '50000000000', '--timeout-ms', '300000', '--cache', 'off',
     '--translator', $Translator, '--translation-model', $Model,
     '--translation-cache', (Join-Path $WorkDirectory 'code-cache'))

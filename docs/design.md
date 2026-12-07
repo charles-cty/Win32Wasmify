@@ -314,7 +314,7 @@ not guarantee an address below 4 GiB. WANI's wasm64 SDK structures cannot be
 reused as 32-bit guest structures without conversion. Handle values,
 pseudohandles, nested pointers, and callbacks also need typed treatment.
 
-Current WANI exposes the versioned NT-level `wani_v5` imports. Its guest SDK
+Current WANI exposes the versioned NT-level `wani_v6` imports. Its guest SDK
 supplies supported Win32 functions through WINE. Reuse that implementation and
 keep machine-ABI adaptation in this project:
 
@@ -323,7 +323,7 @@ guest x86 call
   -> guest-address import entry
   -> calling-convention and representation adapter
   -> WANI guest SDK function
-  -> wani_v5 imports
+  -> wani_v6 imports
 ```
 
 An x86 import call is not directly a Wasm function call. Recover arguments from

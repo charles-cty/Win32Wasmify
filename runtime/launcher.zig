@@ -6,7 +6,7 @@ const memory = @import("memory.zig");
 const imports = @import("imports.zig");
 const profile = @import("profile.zig");
 const startup = @import("startup.zig");
-extern "wani_v5" fn sdk_abi(*u64) u32;
+extern "wani_v6" fn sdk_abi(*u64) u32;
 pub var last_error: u32 = 0;
 pub var last_imports: u64 = 0;
 pub var last_callbacks: u64 = 0;

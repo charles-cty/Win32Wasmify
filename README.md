@@ -56,6 +56,6 @@ guest calling conventions and Sail instruction specialization.
 
 A Windows application package includes the application Wasm, native translator,
 model IR, SDK catalog, Zig distribution, Wasm linker and Binaryen. Run it with
-`wani.exe run PACKAGE_DIRECTORY INPUT_DIRECTORY OUTPUT_DIRECTORY`. WANI checks
+`wani.exe run PACKAGE_DIRECTORY --mount C:\ HOST_WORKSPACE --mount-ro C:\app HOST_DLL_DIRECTORY --cwd C:\`. WANI checks
 component identities, supplies the translation service and selects the code cache.
 See the [package commands and limits](docs/sdk-integration.md).

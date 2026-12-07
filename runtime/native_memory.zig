@@ -17,11 +17,11 @@ pub const Fault = struct { address: u64, access: Access, completed: usize };
 pub const Mapping = struct { start: u64, end: u64, permissions: Permissions };
 const Allocation = struct { address: u64, bytes: u64, mapped_address: u64, mapped_bytes: usize };
 const Range = extern struct { address: u64, bytes: u64 };
-extern "wani_v5" fn vm_allocate(range: *Range, kind: u32, protection: u32) u32;
-extern "wani_v5" fn vm_free(range: *Range, kind: u32) u32;
+extern "wani_v6" fn vm_allocate(range: *Range, kind: u32, protection: u32) u32;
+extern "wani_v6" fn vm_free(range: *Range, kind: u32) u32;
 const Region = extern struct { base: u64, allocation_base: u64, bytes: u64, allocation_bytes: u64, charged_bytes: u64, allocation_protect: u32, state: u32, protect: u32, kind: u32 };
-extern "wani_v5" fn vm_query(address: u64, region: *Region) u32;
-extern "wani_v5" fn vm_protect(range: *Range, protection: u32, previous: *u32) u32;
+extern "wani_v6" fn vm_query(address: u64, region: *Region) u32;
+extern "wani_v6" fn vm_protect(range: *Range, protection: u32, previous: *u32) u32;
 
 fn protection(permissions: Permissions) u32 {
     if (permissions.execute) return if (permissions.write) 0x40 else if (permissions.read) 0x20 else 0x10;

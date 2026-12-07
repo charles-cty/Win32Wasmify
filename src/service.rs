@@ -406,7 +406,7 @@ impl Compiler {
                 },
                 "--shared",
                 "--experimental-pic",
-                "--import-memory=wani_v5,memory",
+                "--import-memory=wani_v6,memory",
                 "--import-table",
                 "--export=w32w_code_enter",
                 "--export=w32w_code_abi",
