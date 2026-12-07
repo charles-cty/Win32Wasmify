@@ -1,6 +1,7 @@
 mod abstract_domain;
 pub mod api;
 pub mod backend;
+pub mod bundle;
 pub mod cfg;
 pub mod direct;
 pub mod discovery;

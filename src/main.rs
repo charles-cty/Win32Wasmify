@@ -17,6 +17,33 @@ fn main() {
 fn run() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     match arguments.as_slice() {
+        [
+            command,
+            application,
+            model,
+            compiler,
+            output,
+            zig_option,
+            zig,
+            linker_option,
+            linker,
+            optimizer_option,
+            optimizer,
+        ] if command == "bundle"
+            && zig_option == "--zig-directory"
+            && linker_option == "--linker"
+            && optimizer_option == "--wasm-opt" =>
+        {
+            win32wasmify::bundle::create(
+                application.as_ref(),
+                model.as_ref(),
+                compiler.as_ref(),
+                output.as_ref(),
+                zig.as_ref(),
+                linker.as_ref(),
+                optimizer.as_ref(),
+            )?;
+        }
         [command, model, cache, profile] if command == "serve-binary" => {
             let program = Program::parse(&fs::read_to_string(model)?)?;
             let compiler = win32wasmify::service::Compiler::new(
@@ -253,6 +280,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         _ => {
             return Err(concat!(
                 "usage: win32wasmify inspect-model MODEL.ir\n",
+                "       win32wasmify bundle APPLICATION.wasm MODEL.ir TRANSLATOR.exe OUTPUT_DIRECTORY --zig-directory DIR --linker FILE --wasm-opt FILE\n",
                 "       win32wasmify inspect-pe IMAGE.exe\n",
                 "       win32wasmify eval-model MODEL.ir FUNCTION [VALUE ...]\n",
                 "       win32wasmify emit-function MODEL.ir FUNCTION OUTPUT.zig [ARGUMENT ...]\n",
