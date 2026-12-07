@@ -1,215 +1,139 @@
 //! Win32 signatures and loader-owned import entries. CPU returns execute in Sail.
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::pe::{Architecture, ImportSymbol, LoadedImage, PeError};
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Parameter {
     U32,
     U64,
     Pointer,
     Handle,
+    Size,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResultKind {
     Void,
     U32,
     U64,
     Handle,
+    Pointer,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Api {
-    GetLastError,
-    SetLastError,
-    GetStdHandle,
-    CloseHandle,
-    ReadFile,
-    WriteFile,
-    FlushFileBuffers,
-    CreateFileW,
-    CreateFileA,
-    GetFileType,
-    SetFilePointerEx,
-    GetFileSizeEx,
-    GetCurrentProcessId,
-    GetCurrentThreadId,
-    GetTickCount,
-    GetTickCount64,
-    QueryPerformanceCounter,
-    QueryPerformanceFrequency,
-    Sleep,
-    ExitProcess,
-    GetModuleHandleA,
-    GetModuleHandleW,
-    GetProcAddress,
-    LoadLibraryA,
-    LoadLibraryW,
-    FreeLibrary,
+#[derive(Debug, Deserialize)]
+pub struct Export {
+    pub id: u32,
+    pub name: String,
+    pub result: ResultKind,
+    pub behavior: String,
+    pub parameters: Vec<Parameter>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Catalog {
+    pub version: u32,
+    pub abi: String,
+    pub libraries: Vec<String>,
+    pub exports: Vec<Export>,
+}
+
+pub fn catalog() -> &'static Catalog {
+    static CATALOG: std::sync::OnceLock<Catalog> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let result: Catalog =
+            serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/pe-exports.json")))
+                .expect("WANI SDK export catalog must be valid JSON");
+        assert_eq!(result.version, 1, "Unsupported WANI SDK export catalog");
+        for (index, export) in result.exports.iter().enumerate() {
+            assert_eq!(
+                export.id as usize, index,
+                "SDK export identifiers must be dense"
+            );
+            assert!(
+                export.parameters.len() <= 16,
+                "SDK parameter limit exceeded"
+            );
+        }
+        result
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Api(u32);
+
+impl Serialize for Api {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let name = if self.portable() {
+            match self.name() {
+                "GetLastError" => "get_last_error",
+                "SetLastError" => "set_last_error",
+                "ExitProcess" => "exit_process",
+                "GetModuleHandleA" => "get_module_handle_a",
+                "GetModuleHandleW" => "get_module_handle_w",
+                "GetProcAddress" => "get_proc_address",
+                "LoadLibraryA" => "load_library_a",
+                "LoadLibraryW" => "load_library_w",
+                "FreeLibrary" => "free_library",
+                _ => panic!("Unknown SDK local-service contract"),
+            }
+        } else {
+            "sdk"
+        };
+        serializer.serialize_str(name)
+    }
 }
 
 impl Api {
     pub fn find(library: &str, symbol: &ImportSymbol) -> Option<Self> {
-        if !["kernel32.dll", "kernelbase.dll"]
+        if !catalog()
+            .libraries
             .iter()
             .any(|name| library.eq_ignore_ascii_case(name))
         {
             return None;
         }
-        let ImportSymbol::Name(name) = symbol else {
-            return None;
-        };
-        Some(match name.as_str() {
-            "GetLastError" => Self::GetLastError,
-            "SetLastError" => Self::SetLastError,
-            "GetStdHandle" => Self::GetStdHandle,
-            "CloseHandle" => Self::CloseHandle,
-            "ReadFile" => Self::ReadFile,
-            "WriteFile" => Self::WriteFile,
-            "FlushFileBuffers" => Self::FlushFileBuffers,
-            "CreateFileW" => Self::CreateFileW,
-            "CreateFileA" => Self::CreateFileA,
-            "GetFileType" => Self::GetFileType,
-            "SetFilePointerEx" => Self::SetFilePointerEx,
-            "GetFileSizeEx" => Self::GetFileSizeEx,
-            "GetCurrentProcessId" => Self::GetCurrentProcessId,
-            "GetCurrentThreadId" => Self::GetCurrentThreadId,
-            "GetTickCount" => Self::GetTickCount,
-            "GetTickCount64" => Self::GetTickCount64,
-            "QueryPerformanceCounter" => Self::QueryPerformanceCounter,
-            "QueryPerformanceFrequency" => Self::QueryPerformanceFrequency,
-            "Sleep" => Self::Sleep,
-            "ExitProcess" => Self::ExitProcess,
-            "GetModuleHandleA" => Self::GetModuleHandleA,
-            "GetModuleHandleW" => Self::GetModuleHandleW,
-            "GetProcAddress" => Self::GetProcAddress,
-            "LoadLibraryA" => Self::LoadLibraryA,
-            "LoadLibraryW" => Self::LoadLibraryW,
-            "FreeLibrary" => Self::FreeLibrary,
-            _ => return None,
-        })
+        match symbol {
+            ImportSymbol::Name(name) => catalog()
+                .exports
+                .iter()
+                .find(|item| &item.name == name)
+                .map(|item| Self(item.id)),
+            // SDK ordinals are published in the synthetic PE export table.
+            ImportSymbol::Ordinal(ordinal) => ordinal
+                .checked_sub(1)
+                .map(u32::from)
+                .filter(|id| (*id as usize) < catalog().exports.len())
+                .map(Self),
+        }
+    }
+
+    pub fn named(name: &str) -> Self {
+        Self::find("kernel32.dll", &ImportSymbol::Name(name.into())).expect("SDK export is absent")
+    }
+
+    pub fn all() -> Vec<Self> {
+        catalog().exports.iter().map(|item| Self(item.id)).collect()
     }
 
     pub fn portable(self) -> bool {
-        matches!(
-            self,
-            Self::GetLastError
-                | Self::SetLastError
-                | Self::ExitProcess
-                | Self::GetModuleHandleA
-                | Self::GetModuleHandleW
-                | Self::GetProcAddress
-                | Self::LoadLibraryA
-                | Self::LoadLibraryW
-                | Self::FreeLibrary
-        )
+        catalog().exports[self.0 as usize].behavior == "local"
     }
-
     pub fn name(self) -> &'static str {
-        match self {
-            Self::GetLastError => "GetLastError",
-            Self::SetLastError => "SetLastError",
-            Self::GetStdHandle => "GetStdHandle",
-            Self::CloseHandle => "CloseHandle",
-            Self::ReadFile => "ReadFile",
-            Self::WriteFile => "WriteFile",
-            Self::FlushFileBuffers => "FlushFileBuffers",
-            Self::CreateFileW => "CreateFileW",
-            Self::CreateFileA => "CreateFileA",
-            Self::GetFileType => "GetFileType",
-            Self::SetFilePointerEx => "SetFilePointerEx",
-            Self::GetFileSizeEx => "GetFileSizeEx",
-            Self::GetCurrentProcessId => "GetCurrentProcessId",
-            Self::GetCurrentThreadId => "GetCurrentThreadId",
-            Self::GetTickCount => "GetTickCount",
-            Self::GetTickCount64 => "GetTickCount64",
-            Self::QueryPerformanceCounter => "QueryPerformanceCounter",
-            Self::QueryPerformanceFrequency => "QueryPerformanceFrequency",
-            Self::Sleep => "Sleep",
-            Self::ExitProcess => "ExitProcess",
-            Self::GetModuleHandleA => "GetModuleHandleA",
-            Self::GetModuleHandleW => "GetModuleHandleW",
-            Self::GetProcAddress => "GetProcAddress",
-            Self::LoadLibraryA => "LoadLibraryA",
-            Self::LoadLibraryW => "LoadLibraryW",
-            Self::FreeLibrary => "FreeLibrary",
-        }
+        &catalog().exports[self.0 as usize].name
     }
-
-    pub const ALL: &'static [Self] = &[
-        Self::GetLastError,
-        Self::SetLastError,
-        Self::GetStdHandle,
-        Self::CloseHandle,
-        Self::ReadFile,
-        Self::WriteFile,
-        Self::FlushFileBuffers,
-        Self::CreateFileW,
-        Self::CreateFileA,
-        Self::GetFileType,
-        Self::SetFilePointerEx,
-        Self::GetFileSizeEx,
-        Self::GetCurrentProcessId,
-        Self::GetCurrentThreadId,
-        Self::GetTickCount,
-        Self::GetTickCount64,
-        Self::QueryPerformanceCounter,
-        Self::QueryPerformanceFrequency,
-        Self::Sleep,
-        Self::ExitProcess,
-        Self::GetModuleHandleA,
-        Self::GetModuleHandleW,
-        Self::GetProcAddress,
-        Self::LoadLibraryA,
-        Self::LoadLibraryW,
-        Self::FreeLibrary,
-    ];
-
     pub fn parameters(self) -> &'static [Parameter] {
-        use Parameter::*;
-        match self {
-            Self::GetLastError
-            | Self::GetCurrentProcessId
-            | Self::GetCurrentThreadId
-            | Self::GetTickCount
-            | Self::GetTickCount64 => &[],
-            Self::SetLastError | Self::GetStdHandle | Self::Sleep | Self::ExitProcess => &[U32],
-            Self::GetModuleHandleA
-            | Self::GetModuleHandleW
-            | Self::LoadLibraryA
-            | Self::LoadLibraryW
-            | Self::FreeLibrary => &[Pointer],
-            Self::GetProcAddress => &[Pointer, Pointer],
-            Self::CloseHandle | Self::FlushFileBuffers | Self::GetFileType => &[Handle],
-            Self::ReadFile | Self::WriteFile => &[Handle, Pointer, U32, Pointer, Pointer],
-            Self::CreateFileW | Self::CreateFileA => {
-                &[Pointer, U32, U32, Pointer, U32, U32, Handle]
-            }
-            Self::SetFilePointerEx => &[Handle, U64, Pointer, U32],
-            Self::GetFileSizeEx => &[Handle, Pointer],
-            Self::QueryPerformanceCounter | Self::QueryPerformanceFrequency => &[Pointer],
-        }
+        &catalog().exports[self.0 as usize].parameters
     }
-
     pub fn result(self) -> ResultKind {
-        match self {
-            Self::SetLastError | Self::Sleep | Self::ExitProcess => ResultKind::Void,
-            Self::GetStdHandle
-            | Self::CreateFileW
-            | Self::CreateFileA
-            | Self::GetModuleHandleA
-            | Self::GetModuleHandleW
-            | Self::GetProcAddress => ResultKind::Handle,
-            Self::LoadLibraryA | Self::LoadLibraryW => ResultKind::Handle,
-            Self::GetTickCount64 => ResultKind::U64,
-            _ => ResultKind::U32,
-        }
+        catalog().exports[self.0 as usize].result
+    }
+    pub fn id(self) -> u32 {
+        self.0
     }
 }
 
@@ -217,6 +141,7 @@ impl Api {
 pub struct Binding {
     pub address: u64,
     pub api: Api,
+    pub sdk_id: u32,
     pub parameters: &'static [Parameter],
     pub result: ResultKind,
     pub code: Vec<u8>,
@@ -288,18 +213,17 @@ pub fn bind_registry(
     }
     let lookup = apis.iter().any(|api| {
         matches!(
-            api,
-            Api::GetProcAddress
-                | Api::GetModuleHandleA
-                | Api::GetModuleHandleW
-                | Api::LoadLibraryA
-                | Api::LoadLibraryW
+            api.name(),
+            "GetProcAddress"
+                | "GetModuleHandleA"
+                | "GetModuleHandleW"
+                | "LoadLibraryA"
+                | "LoadLibraryW"
         )
     });
     let bound = if lookup {
-        let apis: Vec<_> = Api::ALL
-            .iter()
-            .copied()
+        let apis: Vec<_> = Api::all()
+            .into_iter()
             .filter(|api| sdk || api.portable())
             .collect();
         let bound = crate::lookup::sdk(architecture, base, &apis)?;
@@ -371,6 +295,7 @@ pub(crate) fn table(
         bindings.push(Binding {
             address: base + (index * 16) as u64,
             api,
+            sdk_id: api.id(),
             parameters,
             result: api.result(),
             code,

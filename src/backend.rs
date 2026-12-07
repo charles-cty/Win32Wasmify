@@ -119,6 +119,11 @@ fn emit_units(
             value: Expression::Bool(value),
         });
     }
+    configuration.bindings.push(Binding {
+        name: "sdk_abi".into(),
+        public: true,
+        value: Expression::Integer(crate::api::catalog().abi.parse()?),
+    });
     fs::write(directory.join("profile.zig"), configuration.to_string())?;
     Ok(())
 }
@@ -447,10 +452,6 @@ pub fn emit_process(
     fs::write(directory.join("thread.mem"), &thread.bytes)?;
     fs::write(directory.join("imports.bin"), &bound.bytes)?;
     fs::write(directory.join("files.bin"), &resource_bytes)?;
-    fs::write(
-        directory.join("wani_bridge.c"),
-        include_str!("../runtime/wani_bridge.c"),
-    )?;
     let mut configuration = Module::default();
     configuration.bindings.push(Binding {
         name: "native64".into(),
@@ -466,6 +467,11 @@ pub fn emit_process(
         name: "has_imports".into(),
         public: true,
         value: Expression::Bool(has_imports),
+    });
+    configuration.bindings.push(Binding {
+        name: "sdk_abi".into(),
+        public: true,
+        value: Expression::Integer(crate::api::catalog().abi.parse()?),
     });
     fs::write(directory.join("profile.zig"), configuration.to_string())?;
     fs::write(directory.join("image.json"), serde_json::to_vec(&manifest)?)?;

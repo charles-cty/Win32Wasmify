@@ -367,6 +367,7 @@ pub const Manager = struct {
         const limit: u64 = if (self.guest64) 0x800000000000 else 0x100000000;
         if (base == 0 or base % 0x10000 != 0 or base >= limit or bytes > limit - base) return false;
         if (mem.native64 and base < 0x10010000) return false;
+        if (comptime mem.native64) return memory.available(base, bytes);
         const rounded = std.mem.alignForward(u64, base + bytes, 0x10000);
         for (memory.mappings.items) |mapping| {
             const end = std.mem.alignForward(u64, mapping.end, 0x10000);

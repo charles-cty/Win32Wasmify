@@ -22,15 +22,6 @@ pub fn build(b: *std.Build) void {
         link.addFileArg(object.getEmittedBin());
         if (profile.uses_sdk) {
             const sdk = b.option([]const u8, "wani-sdk", "Path to the WANI wasm64 SDK") orelse @panic("Set -Dwani-sdk to the WANI wasm64 SDK directory");
-            const bridge = b.addSystemCommand(&.{ b.graph.zig_exe, "cc", "-target", "wasm64-freestanding", "-O2", "-nostdlibinc", "-D_WIN32", "-D_WIN64", "-DWIN32_LEAN_AND_MEAN", "-D_NO_CRT_STDIO_INLINE", "-fshort-wchar", "-ffreestanding", "-matomics", "-mbulk-memory", "-I" });
-            bridge.addArg(b.pathJoin(&.{ sdk, "include" }));
-            bridge.addArg("-isystem");
-            bridge.addArg(b.pathJoin(&.{ sdk, "include", "msvcrt" }));
-            bridge.addArg("-c");
-            bridge.addFileArg(b.path("wani_bridge.c"));
-            bridge.addArg("-o");
-            const bridge_object = bridge.addOutputFileArg("wani_bridge.o");
-            link.addFileArg(bridge_object);
             link.addFileArg(.{ .cwd_relative = b.pathJoin(&.{ sdk, "lib", "wani-win32.a" }) });
             link.addArgs(&.{ "--export=__wasm_init_tls", "--export=__tls_size", "--export=__tls_align" });
         }

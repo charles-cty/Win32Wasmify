@@ -11,11 +11,11 @@ pub const Content = struct {
     }
 };
 pub const Result = union(enum) { content: Content, failure: u32 };
-extern fn w32w_CreateFileW(u64, u32, u32, u32, u32, u64) u64;
-extern fn w32w_GetFileSizeEx(u64, *u64) u32;
-extern fn w32w_ReadFile(u64, u64, u32, u64) u32;
-extern fn w32w_CloseHandle(u64) u32;
-extern fn w32w_GetLastError() u32;
+extern fn wani_pe_open_file([*:0]const u16) u64;
+extern fn wani_pe_file_size(u64, *u64) u32;
+extern fn wani_pe_read_file(u64, [*]u8, u32, *u32) u32;
+extern fn wani_pe_close_file(u64) u32;
+extern fn GetLastError() u32;
 
 pub const Source = struct {
     files: []const File = &.{},
@@ -43,14 +43,14 @@ pub const Source = struct {
             else => error.Capability,
         };
         defer allocator.free(wide);
-        const handle = w32w_CreateFileW(@intFromPtr(wide.ptr), 0x80000000, 7, 3, 0x80, 0);
-        if (handle == std.math.maxInt(u64)) return .{ .failure = switch (w32w_GetLastError()) {
+        const handle = wani_pe_open_file(wide.ptr);
+        if (handle == std.math.maxInt(u64)) return .{ .failure = switch (GetLastError()) {
             2, 3 => 126,
             else => |code| code,
         } };
-        defer if (w32w_CloseHandle(handle) == 0) @panic("Cannot close a DLL source handle");
+        defer if (wani_pe_close_file(handle) != 0) @panic("Cannot close a DLL source handle");
         var size: u64 = 0;
-        if (w32w_GetFileSizeEx(handle, &size) == 0) return .{ .failure = w32w_GetLastError() };
+        if (wani_pe_file_size(handle, &size) != 0) return .{ .failure = GetLastError() };
         if (size > self.limit) return error.Limit;
         const bytes = try allocator.alloc(u8, @intCast(size));
         errdefer allocator.free(bytes);
@@ -58,8 +58,8 @@ pub const Source = struct {
         while (completed < bytes.len) {
             const count: u32 = @intCast(@min(bytes.len - completed, 1024 * 1024));
             var actual: u32 = 0;
-            if (w32w_ReadFile(handle, @intFromPtr(bytes.ptr + completed), count, @intFromPtr(&actual)) == 0) {
-                const failure = w32w_GetLastError();
+            if (wani_pe_read_file(handle, bytes.ptr + completed, count, &actual) != 0) {
+                const failure = GetLastError();
                 allocator.free(bytes);
                 return .{ .failure = failure };
             }

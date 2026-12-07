@@ -19,11 +19,14 @@ const Allocation = struct { address: u64, bytes: u64, mapped_address: u64, mappe
 const Range = extern struct { address: u64, bytes: u64 };
 extern "wani_v5" fn vm_allocate(range: *Range, kind: u32, protection: u32) u32;
 extern "wani_v5" fn vm_free(range: *Range, kind: u32) u32;
+const Region = extern struct { base: u64, allocation_base: u64, bytes: u64, allocation_bytes: u64, charged_bytes: u64, allocation_protect: u32, state: u32, protect: u32, kind: u32 };
+extern "wani_v5" fn vm_query(address: u64, region: *Region) u32;
 extern "wani_v5" fn vm_protect(range: *Range, protection: u32, previous: *u32) u32;
 
 fn protection(permissions: Permissions) u32 {
+    if (permissions.execute) return if (permissions.write) 0x40 else if (permissions.read) 0x20 else 0x10;
     if (permissions.write) return 4;
-    if (permissions.read or permissions.execute) return 2;
+    if (permissions.read) return 2;
     return 1;
 }
 
@@ -51,8 +54,27 @@ pub const Memory = struct {
     }
 
     pub fn mapping(self: *const Memory, address: u64) ?Mapping {
-        for (self.mappings.items) |entry| if (entry.start <= address and address < entry.end) return entry;
-        return null;
+        _ = self;
+        var region: Region = undefined;
+        if (vm_query(address, &region) != 0 or region.state != 0x1000 or region.allocation_base < 0x10010000 or region.protect & 0x100 != 0) return null;
+        const flags = region.protect & 0xff;
+        return .{ .start = region.base, .end = region.base + region.bytes, .permissions = .{
+            .read = flags == 2 or flags == 4 or flags == 8 or flags == 0x20 or flags == 0x40 or flags == 0x80,
+            .write = flags == 4 or flags == 8 or flags == 0x40 or flags == 0x80,
+            .execute = flags == 0x10 or flags == 0x20 or flags == 0x40 or flags == 0x80,
+        } };
+    }
+
+    pub fn available(self: *const Memory, address: u64, bytes: usize) bool {
+        _ = self;
+        const end = std.math.add(u64, address, bytes) catch return false;
+        var cursor = address;
+        while (cursor < end) {
+            var region: Region = undefined;
+            if (vm_query(cursor, &region) != 0 or region.state != 0x10000 or region.bytes == 0) return false;
+            cursor = @min(end, region.base + region.bytes);
+        }
+        return true;
     }
 
     pub fn matches(self: *const Memory, address: u64, expected: []const u8) bool {
@@ -169,9 +191,16 @@ pub const Memory = struct {
     }
 
     pub fn readInto(self: *Memory, address: u64, bytes: []u8, execute: bool) Error!void {
-        for (bytes, 0..) |*byte, index| {
-            const source: *allowzero align(1) const volatile u8 = @ptrFromInt(try self.access(address, if (execute) .execute else .read, index));
-            byte.* = source.*;
+        var completed: usize = 0;
+        while (completed < bytes.len) {
+            const current = try self.access(address, if (execute) .execute else .read, completed);
+            const entry = self.mapping(current).?;
+            const count: usize = @intCast(@min(bytes.len - completed, entry.end - current));
+            for (bytes[completed..][0..count], 0..) |*byte, index| {
+                const source: *allowzero align(1) const volatile u8 = @ptrFromInt(current + index);
+                byte.* = source.*;
+            }
+            completed += count;
         }
     }
 
@@ -185,9 +214,16 @@ pub const Memory = struct {
     }
 
     pub fn write(self: *Memory, address: u64, bytes: []const u8) Error!void {
-        for (bytes, 0..) |byte, index| {
-            const target: *allowzero align(1) volatile u8 = @ptrFromInt(try self.access(address, .write, index));
-            target.* = byte;
+        var completed: usize = 0;
+        while (completed < bytes.len) {
+            const current = try self.access(address, .write, completed);
+            const entry = self.mapping(current).?;
+            const count: usize = @intCast(@min(bytes.len - completed, entry.end - current));
+            for (bytes[completed..][0..count], 0..) |byte, index| {
+                const target: *allowzero align(1) volatile u8 = @ptrFromInt(current + index);
+                target.* = byte;
+            }
+            completed += count;
         }
     }
 };

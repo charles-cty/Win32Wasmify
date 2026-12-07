@@ -6,6 +6,7 @@ const memory = @import("memory.zig");
 const imports = @import("imports.zig");
 const profile = @import("profile.zig");
 const startup = @import("startup.zig");
+extern "wani_v5" fn sdk_abi(*u64) u32;
 pub var last_error: u32 = 0;
 pub var last_imports: u64 = 0;
 pub var last_callbacks: u64 = 0;
@@ -49,6 +50,10 @@ pub fn run(config: Image, bytes: []const u8, thunks: []const u8, thread: []const
 fn execute(config: Image, bytes: []const u8, thunks: []const u8, thread: []const u8, files: []const u8) !i32 {
     const allocator = std.heap.wasm_allocator;
     if ((config.profile == .wani_native64) != memory.native64) return error.InvalidModel;
+    if (comptime memory.native64) {
+        var expected: u64 = 0;
+        if (sdk_abi(&expected) != 0 or (expected != 0 and expected != profile.sdk_abi)) return error.InvalidModel;
+    }
     var cpu = try X86.init(allocator);
     defer cpu.deinit();
     var bridge: imports.Bridge = .{ .allocator = allocator, .guest64 = config.guest64, .entries = config.imports, .registry = .{ .modules = config.lookup }, .last_error_address = config.thread.last_error };
@@ -68,7 +73,7 @@ fn execute(config: Image, bytes: []const u8, thunks: []const u8, thread: []const
     const stack = try allocator.alloc(u8, config.stack_bytes);
     if (profile.has_imports) {
         try cpu.machine.memory.map(config.thunk_base, thunks, .read_execute);
-        bridge.initialize();
+        try bridge.initialize();
         cpu.imports = bridge.hook();
     }
     defer allocator.free(stack);
@@ -80,6 +85,7 @@ fn execute(config: Image, bytes: []const u8, thunks: []const u8, thread: []const
         if (profile.has_imports) _ = bridge.selectLastError(previous_error);
     }
     var context: @import("flow.zig").Context = .{ .cpu = &cpu, .stop = config.stop, .remaining = 10_000_000 };
+    bridge.execution = &context;
     const stack_top = config.stack_base + config.stack_bytes;
     const modules = try allocator.alloc(startup.Module, config.modules.len);
     defer allocator.free(modules);

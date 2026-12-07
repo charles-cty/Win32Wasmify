@@ -10,23 +10,6 @@ const loader = @import("loader.zig");
 pub const Api = enum {
     get_last_error,
     set_last_error,
-    get_std_handle,
-    close_handle,
-    read_file,
-    write_file,
-    flush_file_buffers,
-    create_file_w,
-    create_file_a,
-    get_file_type,
-    set_file_pointer_ex,
-    get_file_size_ex,
-    get_current_process_id,
-    get_current_thread_id,
-    get_tick_count,
-    get_tick_count64,
-    query_performance_counter,
-    query_performance_frequency,
-    sleep,
     exit_process,
     get_module_handle_a,
     get_module_handle_w,
@@ -34,27 +17,20 @@ pub const Api = enum {
     load_library_a,
     load_library_w,
     free_library,
+    sdk,
 };
-pub const Binding = struct { address: u64, api: Api, parameters: []const abi.Parameter, result: abi.Result, code: []const u8 };
-extern fn w32w_sdk_initialize() void;
-extern fn w32w_swap_last_error_storage(u64) u64;
-extern fn w32w_GetStdHandle(u32) u64;
-extern fn w32w_CloseHandle(u64) u32;
-extern fn w32w_FlushFileBuffers(u64) u32;
-extern fn w32w_GetFileType(u64) u32;
-extern fn w32w_ReadFile(u64, u64, u32, u64) u32;
-extern fn w32w_WriteFile(u64, u64, u32, u64) u32;
-extern fn w32w_CreateFileW(u64, u32, u32, u32, u32, u64) u64;
-extern fn w32w_CreateFileA(u64, u32, u32, u32, u32, u64) u64;
-extern fn w32w_SetFilePointerEx(u64, u64, ?*u64, u32) u32;
-extern fn w32w_GetFileSizeEx(u64, *u64) u32;
-extern fn w32w_QueryPerformanceCounter(*u64) u32;
-extern fn w32w_QueryPerformanceFrequency(*u64) u32;
-extern fn w32w_GetCurrentProcessId() u32;
-extern fn w32w_GetCurrentThreadId() u32;
-extern fn w32w_GetTickCount() u32;
-extern fn w32w_GetTickCount64() u64;
-extern fn w32w_Sleep(u32) void;
+pub const Binding = struct { address: u64, api: Api, sdk_id: u32, parameters: []const abi.Parameter, result: abi.Result, code: []const u8 };
+const SdkContext = extern struct {
+    version: u32 = 1,
+    address_bits: u32,
+    context: *anyopaque,
+    callback: *const fn (*anyopaque, u64, [*]const u64, [*]const u8, u32, *u64) callconv(.c) u32,
+    callback_status: u32 = 0,
+};
+extern fn wani_initialize_guest() u32;
+extern fn wani_swap_last_error_storage(usize) usize;
+extern fn wani_pe_abi() u64;
+extern fn wani_pe_invoke(*SdkContext, u32, [*]const u64, u32, *u64) u32;
 
 pub const Bridge = struct {
     allocator: v.Allocator,
@@ -66,15 +42,20 @@ pub const Bridge = struct {
     pending_return: ?u64 = null,
     calls: u64 = 0,
     exit_code: ?u32 = null,
+    execution: ?*@import("flow.zig").Context = null,
+    active_machine: ?*vm.Context = null,
 
     pub fn selectLastError(self: *Bridge, address: u64) u64 {
         _ = self;
-        return if (comptime profile.uses_sdk) w32w_swap_last_error_storage(address) else 0;
+        return if (comptime profile.uses_sdk) wani_swap_last_error_storage(@intCast(address)) else 0;
     }
 
-    pub fn initialize(self: *Bridge) void {
+    pub fn initialize(self: *Bridge) v.Error!void {
         _ = self;
-        if (comptime profile.uses_sdk) w32w_sdk_initialize();
+        if (comptime profile.uses_sdk) {
+            if (wani_pe_abi() != profile.sdk_abi) return error.InvalidModel;
+            _ = wani_initialize_guest();
+        }
     }
     pub fn hook(self: *Bridge) X86.ImportHook {
         return .{ .context = self, .before = before, .after = after };
@@ -115,7 +96,7 @@ pub const Bridge = struct {
                 }
                 return self.advanceLoader(machine);
             }
-            const value = try self.invoke(arena.allocator(), machine, entry.api, arguments);
+            const value = try self.invoke(machine, entry, arguments);
             try abi.result(arena.allocator(), machine, self.guest64, entry.result, value);
             self.pending_return = address;
             self.calls = std.math.add(u64, self.calls, 1) catch return error.Limit;
@@ -167,29 +148,8 @@ pub const Bridge = struct {
         if (self.pending_return == address) self.pending_return = null;
     }
 
-    fn output(machine: *vm.Context, address: u64, length: usize) v.Error!void {
-        if (address != 0) try machine.memory.checkRange(address, length, .write);
-    }
-    fn put64(machine: *vm.Context, address: u64, value: u64) v.Error!void {
-        var bytes: [8]u8 = undefined;
-        std.mem.writeInt(u64, &bytes, value, .little);
-        try machine.memory.write(address, &bytes);
-    }
-    fn string(allocator: v.Allocator, machine: *vm.Context, address: u64, comptime wide: bool) v.Error!u64 {
-        if (address == 0) return 0;
-        const Unit = if (wide) u16 else u8;
-        var result: std.ArrayList(Unit) = .empty;
-        for (0..32768) |index| {
-            const current = std.math.add(u64, address, index * @sizeOf(Unit)) catch return error.MemoryFault;
-            const bytes = try machine.memory.read(allocator, current, @sizeOf(Unit), false);
-            const value = if (wide) std.mem.readInt(u16, bytes[0..2], .little) else bytes[0];
-            try result.append(allocator, value);
-            if (value == 0) return @intFromPtr(result.items.ptr);
-        }
-        return error.Limit;
-    }
-
-    fn invoke(self: *Bridge, allocator: v.Allocator, machine: *vm.Context, api: Api, args: []const u64) v.Error!u64 {
+    fn invoke(self: *Bridge, machine: *vm.Context, binding: Binding, args: []const u64) v.Error!u64 {
+        const api = binding.api;
         switch (api) {
             .get_last_error => {
                 var bytes: [4]u8 = undefined;
@@ -202,14 +162,14 @@ pub const Bridge = struct {
             },
             .get_module_handle_a, .get_module_handle_w => {
                 const value = if (api == .get_module_handle_w)
-                    try self.currentRegistry().handle(&machine.memory, allocator, args[0], true)
+                    try self.currentRegistry().handle(&machine.memory, self.allocator, args[0], true)
                 else
-                    try self.currentRegistry().handle(&machine.memory, allocator, args[0], false);
+                    try self.currentRegistry().handle(&machine.memory, self.allocator, args[0], false);
                 if (value == 0) try self.setLastError(machine, 126);
                 return value;
             },
             .get_proc_address => {
-                switch (try self.currentRegistry().procedure(&machine.memory, allocator, args[0], args[1])) {
+                switch (try self.currentRegistry().procedure(&machine.memory, self.allocator, args[0], args[1])) {
                     .found => |value| return value,
                     .missing => |failure| {
                         try self.setLastError(machine, @intFromEnum(failure));
@@ -221,7 +181,7 @@ pub const Bridge = struct {
                 self.exit_code = @intCast(args[0]);
                 return error.ProcessExit;
             },
-            else => return if (comptime profile.uses_sdk) self.invokeSdk(allocator, machine, api, args) else error.Capability,
+            else => return if (comptime profile.uses_sdk) self.invokeSdk(machine, binding.sdk_id, args) else error.Capability,
         }
     }
     fn setLastError(self: *Bridge, machine: *vm.Context, value: u32) v.Error!void {
@@ -229,59 +189,40 @@ pub const Bridge = struct {
         std.mem.writeInt(u32, &bytes, value, .little);
         try machine.memory.write(self.last_error_address, &bytes);
     }
-    fn invokeSdk(self: *Bridge, allocator: v.Allocator, machine: *vm.Context, api: Api, args: []const u64) v.Error!u64 {
-        return switch (api) {
-            .get_last_error, .set_last_error, .get_module_handle_a, .get_module_handle_w, .get_proc_address, .exit_process, .load_library_a, .load_library_w, .free_library => unreachable,
-            .get_std_handle => w32w_GetStdHandle(@intCast(args[0])),
-            .close_handle => w32w_CloseHandle(abi.handle(self.guest64, args[0])),
-            .flush_file_buffers => w32w_FlushFileBuffers(abi.handle(self.guest64, args[0])),
-            .get_file_type => w32w_GetFileType(abi.handle(self.guest64, args[0])),
-            .get_current_process_id => w32w_GetCurrentProcessId(),
-            .get_current_thread_id => w32w_GetCurrentThreadId(),
-            .get_tick_count => w32w_GetTickCount(),
-            .get_tick_count64 => w32w_GetTickCount64(),
-            .sleep => blk: {
-                w32w_Sleep(@intCast(args[0]));
-                break :blk 0;
-            },
-            .read_file, .write_file => blk: {
-                if (args[4] != 0) return error.Capability;
-                // Preserve aliases between the data buffer and the DWORD result.
-                if (args[3] % @alignOf(u32) != 0) return error.Capability;
-                try machine.memory.checkRange(args[1], @intCast(args[2]), if (api == .read_file) .write else .read);
-                try output(machine, args[3], 4);
-                const handle = abi.handle(self.guest64, args[0]);
-                break :blk if (api == .read_file) w32w_ReadFile(handle, args[1], @intCast(args[2]), args[3]) else w32w_WriteFile(handle, args[1], @intCast(args[2]), args[3]);
-            },
-            .create_file_w, .create_file_a => blk: {
-                if (args[3] != 0) return error.Capability;
-                const name = if (api == .create_file_w) try string(allocator, machine, args[0], true) else try string(allocator, machine, args[0], false);
-                const template_file = abi.handle(self.guest64, args[6]);
-                break :blk if (api == .create_file_w) w32w_CreateFileW(name, @intCast(args[1]), @intCast(args[2]), @intCast(args[4]), @intCast(args[5]), template_file) else w32w_CreateFileA(name, @intCast(args[1]), @intCast(args[2]), @intCast(args[4]), @intCast(args[5]), template_file);
-            },
-            .set_file_pointer_ex => blk: {
-                try output(machine, args[2], 8);
-                var position: u64 = undefined;
-                const ok = w32w_SetFilePointerEx(abi.handle(self.guest64, args[0]), args[1], if (args[2] == 0) null else &position, @intCast(args[3]));
-                if (ok != 0 and args[2] != 0) try put64(machine, args[2], position);
-                break :blk ok;
-            },
-            .get_file_size_ex => blk: {
-                if (args[1] == 0) return error.Capability;
-                try output(machine, args[1], 8);
-                var size: u64 = undefined;
-                const ok = w32w_GetFileSizeEx(abi.handle(self.guest64, args[0]), &size);
-                if (ok != 0) try put64(machine, args[1], size);
-                break :blk ok;
-            },
-            .query_performance_counter, .query_performance_frequency => blk: {
-                if (args[0] == 0) return error.Capability;
-                try output(machine, args[0], 8);
-                var value: u64 = undefined;
-                const ok = if (api == .query_performance_counter) w32w_QueryPerformanceCounter(&value) else w32w_QueryPerformanceFrequency(&value);
-                if (ok != 0) try put64(machine, args[0], value);
-                break :blk ok;
-            },
-        };
+    fn invokeSdk(self: *Bridge, machine: *vm.Context, id: u32, args: []const u64) v.Error!u64 {
+        const previous = self.active_machine;
+        self.active_machine = machine;
+        defer self.active_machine = previous;
+        var context: SdkContext = .{ .address_bits = if (self.guest64) 64 else 32, .context = self, .callback = sdkCallback };
+        var result: u64 = 0;
+        const status = wani_pe_invoke(&context, id, args.ptr, @intCast(args.len), &result);
+        if (status != 0) return v.statusError(status);
+        return result;
+    }
+
+    fn sdkCallback(user_context: *anyopaque, address: u64, arguments: [*]const u64, widths: [*]const u8, count: u32, result: *u64) callconv(.c) u32 {
+        const self: *Bridge = @ptrCast(@alignCast(user_context));
+        result.* = self.runCallback(address, arguments[0..count], widths[0..count]) catch |failure| return v.modelStatus(failure);
+        return 0;
+    }
+
+    fn runCallback(self: *Bridge, address: u64, arguments: []const u64, widths: []const u8) v.Error!u64 {
+        const execution = self.execution orelse return error.InvalidModel;
+        const machine = self.active_machine orelse return error.InvalidModel;
+        const continuation = execution.stop + 0x200;
+        var frame = try @import("callback.zig").Frame.beginTyped(machine, self.guest64, continuation, address, arguments, widths);
+        defer frame.deinit();
+        const pending = self.pending_return;
+        self.pending_return = null;
+        defer self.pending_return = pending;
+        var nested = execution.*;
+        nested.stop = continuation;
+        nested.failure = null;
+        self.execution = &nested;
+        defer self.execution = execution;
+        if (@import("execution_options").regions) @import("regions.zig").run(&nested) else @import("blocks.zig").run(&nested);
+        execution.remaining = nested.remaining;
+        if (nested.failure) |failure| return failure;
+        return frame.complete(machine);
     }
 };

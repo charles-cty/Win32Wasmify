@@ -146,7 +146,7 @@ fn forwarded_exports_can_resolve_to_sdk_services_without_shadowing_supplied_dlls
         .unwrap();
     assert!(matches!(
         resolved.target,
-        Target::Api(api::Api::GetLastError)
+        Target::Api(api) if api.name() == "GetLastError"
     ));
     assert_eq!(resolved.modules, ["exports.dll", "exports.dll"]);
     assert!(matches!(
@@ -154,7 +154,7 @@ fn forwarded_exports_can_resolve_to_sdk_services_without_shadowing_supplied_dlls
             .resolve_import("exports", &ImportSymbol::Name("forwarded".into()), false)
             .unwrap()
             .target,
-        Target::Api(api::Api::GetLastError)
+        Target::Api(api) if api.name() == "GetLastError"
     ));
     assert!(matches!(
         modules.resolve("exports", &ImportSymbol::Name("forwarded".into())),

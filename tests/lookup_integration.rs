@@ -9,13 +9,13 @@ fn sdk_catalog_images_parse_and_export_canonical_guest_addresses() {
         } else {
             0x170000000
         };
-        let bound = win32wasmify::lookup::sdk(architecture, base, Api::ALL).unwrap();
+        let bound = win32wasmify::lookup::sdk(architecture, base, &Api::all()).unwrap();
         for module in &bound.modules {
             let offset = (module.base - base) as usize;
             let image = Image::parse(bound.bytes[offset..offset + module.bytes].to_vec()).unwrap();
             let image = image.load(module.base).unwrap();
-            assert_eq!(image.exports.len(), Api::ALL.len());
-            for (index, api) in Api::ALL.iter().enumerate() {
+            assert_eq!(image.exports.len(), Api::all().len());
+            for (index, api) in Api::all().iter().enumerate() {
                 assert_eq!(
                     Api::find(&module.name, &ImportSymbol::Name(api.name().into())),
                     Some(*api)

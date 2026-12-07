@@ -1,0 +1,11 @@
+LIBRARY KERNEL32.dll
+EXPORTS
+    VirtualAlloc@16
+    VirtualFree@12
+    VirtualProtect@16
+    FlushInstructionCache@12
+    GetCurrentProcess@0
+    GetLastError@0
+    SetLastError@4
+    CopyFileExW@24
+    CopyFileW@12

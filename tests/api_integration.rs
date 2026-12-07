@@ -45,9 +45,9 @@ fn pe_import_binding_is_atomic_and_uses_machine_return_instructions() {
                     .code
                     .clone()
             };
-            assert_eq!(pop(Api::SetFilePointerEx), [0xc2, 20, 0]);
-            assert_eq!(pop(Api::CreateFileW), [0xc2, 28, 0]);
-            assert_eq!(pop(Api::GetLastError), [0xc2, 0, 0]);
+            assert_eq!(pop(Api::named("SetFilePointerEx")), [0xc2, 20, 0]);
+            assert_eq!(pop(Api::named("CreateFileW")), [0xc2, 28, 0]);
+            assert_eq!(pop(Api::named("GetLastError")), [0xc2, 0, 0]);
         }
         let mut invalid = image.load(image.preferred_base).unwrap();
         let original = invalid.bytes.clone();
@@ -64,7 +64,7 @@ fn pe_import_binding_is_atomic_and_uses_machine_return_instructions() {
     }
     assert_eq!(
         Api::find("KeRnElBaSe.DlL", &ImportSymbol::Name("GetLastError".into())),
-        Some(Api::GetLastError)
+        Some(Api::named("GetLastError"))
     );
-    assert_eq!(Api::find("kernel32.dll", &ImportSymbol::Ordinal(7)), None);
+    assert_eq!(Api::find("kernel32.dll", &ImportSymbol::Ordinal(0)), None);
 }

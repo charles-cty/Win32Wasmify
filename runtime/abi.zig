@@ -2,8 +2,8 @@
 const std = @import("std");
 const vm = @import("semantics.zig");
 const v = vm.rt;
-pub const Parameter = enum { u32, u64, pointer, handle };
-pub const Result = enum { void, u32, u64, handle };
+pub const Parameter = enum { u32, u64, pointer, handle, size };
+pub const Result = enum { void, u32, u64, handle, pointer };
 
 pub fn register(machine: *const vm.Context, name: []const u8) v.Error!u64 {
     return machine.scalarRegister(name);
@@ -38,6 +38,10 @@ pub fn result(allocator: v.Allocator, machine: *vm.Context, guest64: bool, kind:
     switch (kind) {
         .void => {},
         .u32 => try setRegister(allocator, machine, "rax", @as(u32, @truncate(value))),
+        .pointer => {
+            if (!guest64 and value > std.math.maxInt(u32)) return error.Capability;
+            try setRegister(allocator, machine, "rax", value);
+        },
         .handle => {
             if (!guest64 and value > std.math.maxInt(u32) and value < std.math.maxInt(u64) - 5) return error.Capability;
             try setRegister(allocator, machine, "rax", if (guest64) value else @as(u32, @truncate(value)));

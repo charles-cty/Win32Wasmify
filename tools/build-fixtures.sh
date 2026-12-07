@@ -20,6 +20,9 @@ for architecture in x86 x86_64; do
         -Wl,-e,dll_entry -Wl,--subsystem,console -o "build/fixtures/exports$width.dll"
     zig dlltool -m "$machine" -d tests/pe/lookup-exports.def -l "build/fixtures/lookup-exports$width.lib"
     zig dlltool -k -m "$machine" -d "tests/pe/kernel32-$width.def" -l "build/fixtures/kernel32-$width.lib"
+    zig dlltool -k -m "$machine" -d "tests/pe/sdk-$width.def" -l "build/fixtures/sdk-$width.lib"
+    zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -mno-sse -mno-sse2 -O1 -nostdlib \
+        tests/pe/sdk-execution.c "build/fixtures/sdk-$width.lib" -Wl,-e,entry -o "build/fixtures/sdk-execution$width.exe"
     for side in a b; do
         zig dlltool -m "$machine" -d "tests/pe/dynamic-cycle-$side.def" -l "build/fixtures/cycle-$side$width.lib"
     done
