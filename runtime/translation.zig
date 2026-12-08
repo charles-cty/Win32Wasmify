@@ -57,7 +57,7 @@ pub fn applicationAbi() u64 {
 
 pub fn reserve(bytes: usize, alignment: usize) usize {
     if (bytes == 0 or !std.math.isPowerOfTwo(alignment)) return 0;
-    const allocation = std.heap.wasm_allocator.rawAlloc(bytes, .fromByteUnits(alignment), @returnAddress()) orelse return 0;
+    const allocation = @import("allocation.zig").allocator.rawAlloc(bytes, .fromByteUnits(alignment), @returnAddress()) orelse return 0;
     @memset(allocation[0..bytes], 0);
     return @intFromPtr(allocation);
 }

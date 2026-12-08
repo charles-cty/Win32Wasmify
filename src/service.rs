@@ -206,6 +206,8 @@ impl Compiler {
             &include_bytes!("../runtime/support.zig")[..],
             &include_bytes!("../runtime/number.zig")[..],
             &include_bytes!("../runtime/translation.zig")[..],
+            &include_bytes!("../runtime/allocation.zig")[..],
+            &include_bytes!("../runtime/code-profile.zig")[..],
             &include_bytes!("../runtime/code-entry.zig")[..],
             &include_bytes!("../runtime/memory.zig")[..],
             &include_bytes!("../runtime/native_memory.zig")[..],
@@ -350,6 +352,8 @@ impl Compiler {
             ("main.zig", include_str!("../runtime/code-entry.zig")),
             ("support.zig", include_str!("../runtime/support.zig")),
             ("number.zig", include_str!("../runtime/number.zig")),
+            ("allocation.zig", include_str!("../runtime/allocation.zig")),
+            ("profile.zig", include_str!("../runtime/code-profile.zig")),
             (
                 "translation.zig",
                 include_str!("../runtime/translation.zig"),

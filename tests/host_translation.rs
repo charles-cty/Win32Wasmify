@@ -191,9 +191,18 @@ fn instruction_specialization_preserves_dynamic_registers_without_a_decoder() {
             String::from_utf8_lossy(&result.stderr)
         );
     }
-    for source in ["translation.zig", "translation-exports.zig"] {
+    for source in [
+        "translation.zig",
+        "translation-exports.zig",
+        "allocation.zig",
+    ] {
         fs::copy(root.join("runtime").join(source), directory.join(source)).unwrap();
     }
+    fs::copy(
+        root.join("runtime/code-profile.zig"),
+        directory.join("profile.zig"),
+    )
+    .unwrap();
     fs::copy(
         root.join("tests/direct/host-miss.zig"),
         directory.join("main.zig"),

@@ -191,6 +191,16 @@ pub const Memory = struct {
     }
 
     pub fn readInto(self: *Memory, address: u64, bytes: []u8, execute: bool) Error!void {
+        // Keep naturally aligned scalar accesses in one native operation.
+        // Control machines share these locations with the primary machine.
+        inline for (.{ u8, u16, u32, u64 }) |Scalar| {
+            if (bytes.len == @sizeOf(Scalar) and address % @alignOf(Scalar) == 0) {
+                const current = try self.access(address, if (execute) .execute else .read, 0);
+                const source: *const volatile Scalar = @ptrFromInt(current);
+                std.mem.writeInt(Scalar, bytes[0..@sizeOf(Scalar)], source.*, .little);
+                return;
+            }
+        }
         var completed: usize = 0;
         while (completed < bytes.len) {
             const current = try self.access(address, if (execute) .execute else .read, completed);
@@ -214,6 +224,14 @@ pub const Memory = struct {
     }
 
     pub fn write(self: *Memory, address: u64, bytes: []const u8) Error!void {
+        inline for (.{ u8, u16, u32, u64 }) |Scalar| {
+            if (bytes.len == @sizeOf(Scalar) and address % @alignOf(Scalar) == 0) {
+                const current = try self.access(address, .write, 0);
+                const target: *volatile Scalar = @ptrFromInt(current);
+                target.* = std.mem.readInt(Scalar, bytes[0..@sizeOf(Scalar)], .little);
+                return;
+            }
+        }
         var completed: usize = 0;
         while (completed < bytes.len) {
             const current = try self.access(address, .write, completed);
