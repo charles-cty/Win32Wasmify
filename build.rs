@@ -27,4 +27,11 @@ fn main() {
             catalog.display()
         )
     });
+    let archive = sdk.join("lib/wani-win32.a");
+    println!("cargo:rerun-if-changed={}", archive.display());
+    std::fs::copy(
+        &archive,
+        PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("wani-win32.a"),
+    )
+    .unwrap_or_else(|error| panic!("Cannot read {}: {error}", archive.display()));
 }

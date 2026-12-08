@@ -465,6 +465,101 @@ impl Compiler {
         })
     }
 
+    pub fn compile_image(&self, name: &str, bytes: &[u8]) -> Result<Response> {
+        use sha2::Digest;
+        if self.profile != Profile::WaniNative64
+            || name.is_empty()
+            || name.len() > 1024
+            || name.contains(['/', '\\', '\0'])
+            || bytes.len() > 256 * 1024 * 1024
+        {
+            return Err("Invalid child image request".into());
+        }
+        let archive = include_bytes!(concat!(env!("OUT_DIR"), "/wani-win32.a"));
+        let mut digest = sha2::Sha256::new();
+        digest.input(self.identity.as_bytes());
+        digest.input(self.model.identity.as_bytes());
+        digest.input(include_bytes!("backend.rs"));
+        digest.input(include_bytes!("../runtime/launcher.zig"));
+        digest.input(include_bytes!("../runtime/loader.zig"));
+        digest.input(include_bytes!("../runtime/control.zig"));
+        for source in [
+            include_bytes!("../runtime/imports.zig").as_slice(),
+            include_bytes!("../runtime/startup.zig").as_slice(),
+            include_bytes!("../runtime/build-output.zig").as_slice(),
+            include_bytes!("../runtime/pe.zig").as_slice(),
+            include_bytes!("../runtime/library.zig").as_slice(),
+            include_bytes!("../runtime/callback.zig").as_slice(),
+            include_bytes!("../runtime/lookup.zig").as_slice(),
+            include_bytes!("api.rs").as_slice(),
+            include_bytes!("loader.rs").as_slice(),
+            include_bytes!("pe.rs").as_slice(),
+            include_bytes!("startup.rs").as_slice(),
+        ] {
+            digest.input(source);
+        }
+        digest.input((archive.len() as u64).to_le_bytes());
+        digest.input(archive);
+        digest.input((name.len() as u64).to_le_bytes());
+        digest.input(name.as_bytes());
+        digest.input((bytes.len() as u64).to_le_bytes());
+        digest.input(bytes);
+        let directory = self.directory.join(format!("image-{:x}", digest.result()));
+        let output = directory.join("zig-out/bin/program.wasm");
+        if !output.is_file() {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos();
+            let pending = PendingModule(
+                self.directory
+                    .join(format!("pending-image-{}-{stamp}", std::process::id())),
+            );
+            let image = crate::pe::Image::parse(bytes.to_vec())?;
+            let base = if image.architecture == crate::pe::Architecture::X86 {
+                0x40000000
+            } else {
+                image.preferred_base
+            };
+            crate::backend::emit_process(
+                &self.model,
+                &image,
+                base,
+                crate::loader::Inputs {
+                    executable_name: name,
+                    libraries: &[],
+                    resources: &[],
+                },
+                &pending.0,
+                crate::backend::EmitOptions {
+                    profile: Profile::WaniNative64,
+                    hints: &crate::hints::Hints::default(),
+                    trace: false,
+                },
+            )?;
+            let sdk = pending.0.join("sdk");
+            fs::create_dir_all(sdk.join("lib"))?;
+            fs::write(sdk.join("lib/wani-win32.a"), archive)?;
+            checked(
+                Command::new(&self.zig)
+                    .current_dir(&pending.0)
+                    .args(["build", "-Doptimize=ReleaseFast"])
+                    .arg(format!("-Dwani-sdk={}", sdk.display()))
+                    .arg(format!("-Dwasm-ld={}", self.linker.display()))
+                    .arg(format!("-Dwasm-opt={}", self.optimizer.display())),
+            )?;
+            if let Err(error) = fs::rename(&pending.0, &directory) {
+                if !output.is_file() {
+                    return Err(error.into());
+                }
+            }
+        }
+        Ok(Response {
+            version: 1,
+            abi: crate::api::catalog().abi.clone(),
+            module: output,
+        })
+    }
+
     pub fn serve_binary(
         &self,
         mut input: impl std::io::Read,
@@ -476,13 +571,48 @@ impl Compiler {
                 return Ok(());
             }
             input.read_exact(&mut header[1..])?;
-            let length = u32::from_le_bytes(header) as usize;
-            if length == 0 || length > 32768 {
+            let header = u32::from_le_bytes(header);
+            let image = header & 0x80000000 != 0;
+            let length = (header & 0x7fffffff) as usize;
+            if length == 0 || length > if image { 256 * 1024 * 1024 } else { 32768 } {
                 return Err("Invalid translation frame length".into());
             }
             let mut request = vec![0; length];
             input.read_exact(&mut request)?;
-            let response = self.compile(serde_json::from_slice(&request)?)?;
+            let result = if image {
+                (|| {
+                    if request.len() < 4 {
+                        return Err("Invalid child image header".into());
+                    }
+                    let name_bytes = u32::from_le_bytes(request[..4].try_into()?) as usize;
+                    if name_bytes > request.len() - 4 {
+                        return Err("Invalid child image name".into());
+                    }
+                    self.compile_image(
+                        std::str::from_utf8(&request[4..4 + name_bytes])?,
+                        &request[4 + name_bytes..],
+                    )
+                })()
+            } else {
+                serde_json::from_slice(&request)
+                    .map_err(Into::into)
+                    .and_then(|request| self.compile(request))
+            };
+            let response = match result {
+                Ok(response) => response,
+                Err(failure) => {
+                    let message = failure.to_string();
+                    let bytes = message.as_bytes();
+                    let mut count = bytes.len().min(32768);
+                    while !message.is_char_boundary(count) {
+                        count -= 1;
+                    }
+                    output.write_all(&(0x80000000u32 | count as u32).to_le_bytes())?;
+                    output.write_all(&bytes[..count])?;
+                    output.flush()?;
+                    continue;
+                }
+            };
             let module = fs::read(response.module)?;
             output.write_all(&u32::try_from(module.len())?.to_le_bytes())?;
             output.write_all(&module)?;

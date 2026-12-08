@@ -93,6 +93,57 @@ fn one_specialization_reads_each_threads_segment_base() {
 }
 
 #[test]
+fn binary_service_frames_request_errors_and_accepts_the_next_request() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let model =
+        Program::parse(&fs::read_to_string(root.join("build/model/x86.ir")).unwrap()).unwrap();
+    let compiler = win32wasmify::service::Compiler::new(
+        model,
+        &root.join("build/host-binary-errors"),
+        win32wasmify::backend::Profile::Standard32,
+    )
+    .unwrap();
+    let mut input = Vec::new();
+    let boundary = serde_json::to_vec(&serde_json::json!({ "中".repeat(10916): 0 })).unwrap();
+    for request in [b"{}".as_slice(), b"[]".as_slice(), boundary.as_slice()] {
+        input.extend_from_slice(&(request.len() as u32).to_le_bytes());
+        input.extend_from_slice(request);
+    }
+    // Malformed images are recoverable request errors, including counted names
+    // that extend beyond their frame. A later JSON request must still be read.
+    for request in [
+        vec![0],
+        17u32.to_le_bytes().to_vec(),
+        [1u32.to_le_bytes().as_slice(), b"\xffMZ"].concat(),
+        [0u32.to_le_bytes().as_slice(), b"MZ"].concat(),
+    ] {
+        input.extend_from_slice(&(0x80000000 | request.len() as u32).to_le_bytes());
+        input.extend_from_slice(&request);
+    }
+    input.extend_from_slice(&2u32.to_le_bytes());
+    input.extend_from_slice(b"{}");
+    let mut output = Vec::new();
+    compiler
+        .serve_binary(input.as_slice(), &mut output)
+        .unwrap();
+    let mut cursor = 0;
+    for _ in 0..8 {
+        let header = u32::from_le_bytes(output[cursor..cursor + 4].try_into().unwrap());
+        assert_ne!(header & 0x80000000, 0);
+        let bytes = (header & 0x7fffffff) as usize;
+        assert!(bytes > 0 && bytes <= 32768);
+        cursor += 4;
+        assert!(
+            !std::str::from_utf8(&output[cursor..cursor + bytes])
+                .unwrap()
+                .is_empty()
+        );
+        cursor += bytes;
+    }
+    assert_eq!(cursor, output.len());
+}
+
+#[test]
 fn specialized_effects_agree_with_model_for_flags_memory_and_branches() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let model =
