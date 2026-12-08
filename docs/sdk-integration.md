@@ -24,7 +24,7 @@ On Windows, set `WANI_SDK` to a Windows-local SDK directory before Cargo.
 The build embeds that directory's catalog. Both guest architectures use the
 wasm64 SDK for `wani-native64` output.
 
-The catalog currently has 37 entries: 28 SDK calls and nine application services.
+The catalog currently has 45 entries: 36 SDK calls and nine application services.
 The application services manage LastError, process exit and the guest module
 registry. Their names and signatures also come from the SDK catalog. Supplied
 DLL export ordinals follow the DLL's PE export directory. Builtin SDK ordinal
@@ -77,10 +77,28 @@ restores the suspended registers on return. It preserves guest memory effects,
 shares the instruction budget and redirects LastError to the guest TEB. A guest
 callback can call the SDK and trigger another guest callback synchronously.
 
-The current execution profile has one primary guest thread. Asynchronous
-callbacks, callbacks on other threads, floating-point callback parameters and
-other callback signatures need explicit extensions. SDK thread support for C
-programs does not extend the translated x86 execution profile.
+## Asynchronous console upcalls
+
+The native profile registers a WANI control executor before application startup.
+`runtime/control.zig` creates a separate machine, native stack, TEB, TLS storage,
+LastError location and import bridge on each control thread. Memory and the PEB
+are shared. The executor invokes the registered x86 handler with its machine
+calling convention and restores its frame after each call. Handler code can run
+while the primary machine computes without OS calls.
+
+The SDK allocator is shared across Stores. Each Store owns its translated code
+bindings. FS/GS bases remain dynamic, so AOT entries can serve threads with
+different TEB addresses. Missing instructions use the host compiler. The
+compiler cache retains guarded variants; each receiving Store binds its own instances.
+Configure the matching native translator, model and Zig version for this path.
+
+Loader transactions and thread attach/detach notifications hold the guest loader
+lock. New threads copy each live module's TLS template. Mapped images register
+their range and guest path with WANI for manifest and message resources. Shutdown
+joins control handlers before process detach notifications or image cleanup.
+The primary and control machines share application memory; application code must
+synchronize shared data. General x86 thread creation, locked instruction semantics,
+SEH and floating-point callback signatures require separate implementation.
 
 ## Windows application package
 
@@ -111,7 +129,7 @@ Zig executable, linker executable and optimizer executable. WANI checks these co
 launch. The complete Zig directory is copied; its support files are outside
 the seven component hashes. The application also compares its SDK ABI with the
 linked SDK and the package requirement. WANI passes that requirement in broker
-transport version 12. Native engine artifacts use configuration identity
+transport version 17. Native engine artifacts use configuration identity
 `wani-native64-3`.
 
 WANI starts the package translator and selects
@@ -139,6 +157,16 @@ callback verifies all nine arguments, reads and writes LastError, and calls a
 second `CopyFileExW` with the same callback. Both destination files must match.
 
 `tools/test-sdk-wani.ps1` runs each PE width twice through Windows WANI.
+`tests/pe/control.c` checks real x86 console handlers during a pure computation
+loop, repeat delivery, handler order, separate thread identity/TEB and LastError.
+Build both PE widths with `tools/build-fixtures.sh`, emit each with the native
+profile, and run `tools/test-controls-wani.ps1` with WANI's `console-native.exe`
+test runner. The runner uses a Windows pseudoconsole and the configured native
+host translator. Each invocation repeats the test with the same code cache.
+`tools/build-native-memory.sh OUTPUT SDK` builds and validates the concurrent
+native memory test. Run its `program.wasm` with Windows WANI and a 128 MiB
+memory budget. It checks 150,000 concurrent scalar reads plus asymmetric
+alignment and page-boundary accesses.
 `tools/test-bundle-wani.ps1` runs the package twice with external tool directories
 removed from PATH. It checks component tampering and SDK ABI mismatch before
 guest file effects. WANI's VM integration test checks logical execute permission

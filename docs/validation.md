@@ -7,7 +7,7 @@ outside the application.
 
 ## Compiler checks
 
-The Cargo suite contains 44 integration cases. Project Clippy passes with
+The Cargo suite contains 46 integration cases. Project Clippy passes with
 warnings denied. Rust formatting, Zig formatting and Git whitespace checks
 pass. The pinned Isla dependency retains its upstream style warnings.
 
@@ -81,6 +81,21 @@ pass. The VM test compares logical guest execute permission with physical
 PE32 placement below 4 GiB. Linux builds both SDK widths. Linux and MSVC catalog
 utilities produce equivalent catalog data. WANI's standard worker also builds
 with the shared code-module service binder.
+
+The console fixture runs PE32 and PE32+ handlers while the primary machine
+computes without SDK calls. Two event deliveries check reverse handler order,
+FALSE propagation, distinct thread IDs and TEBs, TEB process IDs, independent
+LastError, and return to primary execution. A model comparison also executes
+one FS/GS specialization at three distinct thread bases at each PE width.
+The binary service checks malformed JSON and image frames followed by another
+request, including UTF-8 error boundaries.
+
+WANI's `tests/pe-child.ps1` runs both parent Wasm widths with both PE widths,
+first compiling each image and then reusing its cache. It checks suspended
+startup, resume, distinct identities, exit code 37 and exact file bytes.
+The parent also supplies an inherited output file and closes its own handle
+before resume. Both PE widths must write the asymmetric inherited-output bytes
+through `GetStdHandle` and `WriteFile` in the translated child.
 
 ## Reproduction
 

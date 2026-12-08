@@ -44,6 +44,16 @@ with persistent model loading, bounded translation requests and a code cache.
 The standard host owns one JSON compiler service in a worker thread. The WANI
 broker owns one binary compiler service per session. Binary frames use a
 little-endian u32 length, followed by JSON request bytes or Wasm response bytes.
+An image request sets the length's high bit. Its body contains a little-endian
+u32 UTF-8 basename length, the basename, and counted PE bytes. The body limit is
+256 MiB. The broker reads these bytes through the guest's mount grants. Image
+compilation uses the native64 profile, embedded matching SDK, model and explicit
+compiler tools. The resulting child uses an independent sandbox worker. Cache
+identity covers the image, basename, SDK, model, runtime and compiler sources,
+and tool versions. A complete image directory is published by atomic rename.
+An error response sets the length's high bit and carries at most 32768 UTF-8
+diagnostic bytes. The broker reports that error to the session. Compiler startup
+errors and unexpected exits include captured stderr and the compiler exit code.
 Requests have a 32768-byte limit, include trace mode and contain up to 128
 available executable bytes. A module can provide up to 16 entries. The compiler
 uses nearby decode suggestions to select candidates, then independently stages
@@ -54,6 +64,12 @@ an unavailable trailing instruction must preserve architectural fault metadata.
 
 WANI owns runtime module registration; Win32Wasmify owns PE semantics and model
 specialization. Windows runtime validation uses Windows-local workspaces.
+
+FS/GS thread bases remain dynamic in instruction specializations. Discovery can
+use the configured instruction-fetch context. Staging suspends before model
+calls read a thread segment or its FS/GS MSR. Guards retain known elements of
+the remaining configuration vectors. One specialization can therefore serve
+control threads with different TEB addresses while retaining decode checks.
 
 The WANI SDK owns the PE API catalog and typed Wine invocation adapters.
 The application calls `wani_pe_invoke` for ordinary APIs and uses the SDK

@@ -15,14 +15,16 @@ audit in [feasibility.md](feasibility.md) records instruction and CPU limits.
 
 ## Machine and environment
 
-Run one primary guest thread in the model's user application view. PE32 uses
+Run a primary guest thread in the model's user application view. The native
+profile also runs independent machines for WANI console control threads. PE32 uses
 32-bit guest addresses and FS thread state. PE32+ uses 64-bit guest addresses
 and GS thread state. Both use the Windows integer calling convention of their
 guest architecture. Guest calls and returns update guest memory and registers.
 They do not allocate a matching chain of Wasm call frames.
 
 Ordinary memory must belong to a supported mapping and permit each requested
-access. The profile excludes device memory, concurrent mutation, locked
+access. Native control machines share naturally aligned scalar memory accesses
+with the primary machine. The profile excludes device memory, locked
 operations, x86 memory-order observations across threads, and guest exception
 delivery. Fault diagnostics terminate execution. A program that requires guest
 SEH is outside this profile. Floating-point and vector instruction completeness
@@ -78,12 +80,14 @@ use `wani_pe_invoke`; WANI's Wasm SDK owns the typed Wine calls and structure
 conversions. Loader services retain the application's module registry.
 An unresolved import reports a translation error.
 
-Nonzero TLS `SizeOfZeroFill`, delay-import completion, arbitrary system DLLs,
-asynchronous API callbacks, secondary threads and guest exception delivery need
+Delay-import completion, arbitrary system DLLs, general asynchronous API
+callbacks, application-created secondary threads and guest exception delivery need
 separate profile extensions. Synchronous SDK callbacks use a versioned execution
 context. `CopyFileExW` progress callbacks support nine integer arguments, nested
 SDK calls and recursive guest callbacks for PE32 and PE32+. Each API needs an
 SDK adapter for its callback signature and nested structures.
+Native console events use the independent machine executor described in
+[SDK integration](sdk-integration.md#asynchronous-console-upcalls).
 
 The native memory backend queries WANI's VM records for access and instruction
 fetch. SDK allocations and protection changes take effect without registering
