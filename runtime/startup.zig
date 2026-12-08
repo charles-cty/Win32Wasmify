@@ -5,6 +5,8 @@ const abi = @import("abi.zig");
 const flow = @import("flow.zig");
 const memory = @import("memory.zig");
 const v = @import("support.zig");
+const profile = @import("profile.zig");
+extern fn wani_pe_shutdown_controls() void;
 
 pub const Thread = struct { base: u64, last_error: u64 };
 pub const Module = @import("loader.zig").Initial;
@@ -87,13 +89,17 @@ fn detach(context: *flow.Context, guest64: bool, modules: []const Module, stack_
 
 pub fn process(context: *flow.Context, guest64: bool, modules: []const Module, stack_top: u64, exit_code: *const ?u32, counts: *Counts, bridge: ?*@import("imports.zig").Bridge) v.Error!u64 {
     std.debug.assert(modules.len > 0);
-    var attached: usize = 1;
-    while (attached < modules.len) : (attached += 1) {
-        if (!try notify(context, guest64, modules[attached], stack_top, 1, 1, true, counts)) {
-            return error.DllInitFailed;
+    {
+        if (bridge) |imports| try imports.lockLoader();
+        defer if (bridge) |imports| imports.unlockLoader();
+        var attached: usize = 1;
+        while (attached < modules.len) : (attached += 1) {
+            if (!try notify(context, guest64, modules[attached], stack_top, 1, 1, true, counts)) {
+                return error.DllInitFailed;
+            }
         }
+        counts.callbacks += try callbacks(context, guest64, modules[0], stack_top, 1);
     }
-    counts.callbacks += try callbacks(context, guest64, modules[0], stack_top, 1);
     const entry = modules[0].entry orelse return error.InvalidModel;
     var explicit_exit = false;
     const result = invoke(context, guest64, entry, stack_top, &.{}) catch |failure| exit: {
@@ -102,6 +108,9 @@ pub fn process(context: *flow.Context, guest64: bool, modules: []const Module, s
         explicit_exit = true;
         break :exit exit_code.* orelse return error.InvalidModel;
     };
+    if (comptime profile.uses_sdk) wani_pe_shutdown_controls();
+    if (bridge) |imports| try imports.lockLoader();
+    defer if (bridge) |imports| imports.unlockLoader();
     if (!explicit_exit) {
         if (bridge) |imports| try imports.notifyLoaded(context, 3, 0, true);
         try detach(context, guest64, modules[1..], stack_top, 3, 0, true, counts);
@@ -110,6 +119,16 @@ pub fn process(context: *flow.Context, guest64: bool, modules: []const Module, s
     if (bridge) |imports| try imports.notifyLoaded(context, 0, 1, explicit_exit);
     try detach(context, guest64, modules[1..], stack_top, 0, 1, explicit_exit, counts);
     return result;
+}
+
+pub fn threadNotify(context: *flow.Context, guest64: bool, modules: []const Module, stack_top: u64, reason: u32, counts: *Counts) v.Error!void {
+    if (reason == 2) {
+        for (modules[1..]) |module| _ = try notify(context, guest64, module, stack_top, reason, 0, true, counts);
+        counts.callbacks += try callbacks(context, guest64, modules[0], stack_top, reason);
+    } else {
+        counts.callbacks += try callbacks(context, guest64, modules[0], stack_top, reason);
+        try detach(context, guest64, modules[1..], stack_top, reason, 0, true, counts);
+    }
 }
 
 fn readPointer(cpu: *X86, guest64: bool, address: u64) v.Error!u64 {

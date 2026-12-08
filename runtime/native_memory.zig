@@ -36,6 +36,17 @@ pub const Memory = struct {
     mappings: std.ArrayList(Mapping) = .empty,
     fault: ?Fault = null,
     last_status: u32 = 0,
+    shared_owner: ?*Memory = null,
+
+    pub fn allocate(self: *Memory, bytes: usize, permissions: Permissions, address32: bool) Error!u64 {
+        try self.allocations.ensureUnusedCapacity(self.allocator, 1);
+        try self.mappings.ensureUnusedCapacity(self.allocator, 1);
+        var range: Range = .{ .address = 0, .bytes = bytes };
+        try self.status(vm_allocate(&range, 0x3000 | (if (address32) @as(u32, 0x80000000) else 0), protection(permissions)));
+        self.allocations.appendAssumeCapacity(.{ .address = range.address, .bytes = range.bytes, .mapped_address = range.address, .mapped_bytes = bytes });
+        self.mappings.appendAssumeCapacity(.{ .start = range.address, .end = range.address + bytes, .permissions = permissions });
+        return range.address;
+    }
 
     fn status(self: *Memory, result: u32) Error!void {
         self.last_status = result;
@@ -89,6 +100,7 @@ pub const Memory = struct {
     }
 
     pub fn map(self: *Memory, address: u64, bytes: []const u8, permissions: Permissions) Error!void {
+        if (self.shared_owner) |owner| return owner.map(address, bytes, permissions);
         if (@bitSizeOf(usize) != 64) @compileError("WANI native memory requires a 64-bit Wasm address type");
         if (bytes.len == 0) return error.InvalidModel;
         const end = std.math.add(u64, address, bytes.len) catch return error.InvalidModel;
@@ -108,6 +120,7 @@ pub const Memory = struct {
     }
 
     pub fn unmap(self: *Memory, address: u64, length: usize) Error!void {
+        if (self.shared_owner) |owner| return owner.unmap(address, length);
         for (self.allocations.items, 0..) |allocation, index| {
             if (allocation.mapped_address != address or allocation.mapped_bytes != length) continue;
             var range: Range = .{ .address = allocation.address, .bytes = 0 };
@@ -140,6 +153,7 @@ pub const Memory = struct {
     }
 
     pub fn protect(self: *Memory, address: u64, length: usize, permissions: Permissions) Error!void {
+        if (self.shared_owner) |owner| return owner.protect(address, length, permissions);
         if (length == 0) return;
         const end = std.math.add(u64, address, length) catch return error.InvalidModel;
         var cursor = address;

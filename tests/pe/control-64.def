@@ -1,0 +1,9 @@
+LIBRARY kernel32.dll
+EXPORTS
+GetCurrentThreadId
+GetCurrentProcessId
+GetLastError
+SetLastError
+GetStdHandle
+WriteFile
+SetConsoleCtrlHandler

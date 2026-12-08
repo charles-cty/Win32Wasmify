@@ -7,6 +7,7 @@ const imports = @import("imports.zig");
 const profile = @import("profile.zig");
 const startup = @import("startup.zig");
 extern "wani_v6" fn sdk_abi(*u64) u32;
+extern fn wani_initialize_guest() u32;
 pub var last_error: u32 = 0;
 pub var last_imports: u64 = 0;
 pub var last_callbacks: u64 = 0;
@@ -48,7 +49,8 @@ pub fn run(config: Image, bytes: []const u8, thunks: []const u8, thread: []const
 }
 
 fn execute(config: Image, bytes: []const u8, thunks: []const u8, thread: []const u8, files: []const u8) !i32 {
-    const allocator = std.heap.wasm_allocator;
+    if (comptime profile.uses_sdk) _ = wani_initialize_guest();
+    const allocator = @import("allocation.zig").allocator;
     if ((config.profile == .wani_native64) != memory.native64) return error.InvalidModel;
     if (comptime memory.native64) {
         var expected: u64 = 0;
@@ -56,7 +58,7 @@ fn execute(config: Image, bytes: []const u8, thunks: []const u8, thread: []const
     }
     var cpu = try X86.init(allocator);
     defer cpu.deinit();
-    var bridge: imports.Bridge = .{ .allocator = allocator, .guest64 = config.guest64, .entries = config.imports, .registry = .{ .modules = config.lookup }, .last_error_address = config.thread.last_error };
+    var bridge: imports.Bridge = .{ .allocator = allocator, .guest64 = config.guest64, .entries = config.imports, .registry = .{ .modules = config.lookup }, .last_error_address = config.thread.last_error, .thread_base = config.thread.base };
     defer {
         last_imports = bridge.calls;
     }
@@ -84,7 +86,7 @@ fn execute(config: Image, bytes: []const u8, thunks: []const u8, thread: []const
     defer {
         if (profile.has_imports) _ = bridge.selectLastError(previous_error);
     }
-    var context: @import("flow.zig").Context = .{ .cpu = &cpu, .stop = config.stop, .remaining = 10_000_000 };
+    var context: @import("flow.zig").Context = .{ .cpu = &cpu, .stop = config.stop, .remaining = if (profile.uses_sdk) std.math.maxInt(u64) else 10_000_000 };
     bridge.execution = &context;
     const stack_top = config.stack_base + config.stack_bytes;
     const modules = try allocator.alloc(startup.Module, config.modules.len);
@@ -94,6 +96,9 @@ fn execute(config: Image, bytes: []const u8, thunks: []const u8, thread: []const
     defer manager.deinit();
     manager.source = .{ .files = config.files, .bytes = files };
     bridge.loader = &manager;
+    var controls: @import("control.zig").Process = undefined;
+    if (comptime profile.uses_sdk) try controls.initialize(config, thread, &cpu, &bridge, modules);
+    defer if (comptime profile.uses_sdk) controls.deinitialize();
     var counts: startup.Counts = .{};
     defer {
         last_callbacks = counts.callbacks + manager.callbacks;

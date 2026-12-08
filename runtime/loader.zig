@@ -7,6 +7,9 @@ const pe = @import("pe.zig");
 const lookup = @import("lookup.zig");
 const library = @import("library.zig");
 const Frame = @import("callback.zig").Frame;
+const profile = @import("profile.zig");
+extern fn wani_pe_register_image(u64, u64, [*:0]const u16) u32;
+extern fn wani_pe_unregister_image(u64) u32;
 
 pub const Initial = struct { base: u64, entry: ?u64, tls_directory: ?u64 };
 pub const Kind = enum { load, free, notification };
@@ -29,6 +32,7 @@ const Module = struct {
     tls_slot: ?usize = null,
     tls_base: u64 = 0,
     tls_bytes: usize = 0,
+    registered: bool = false,
 };
 const Transaction = struct {
     kind: Kind,
@@ -83,6 +87,7 @@ pub const Manager = struct {
             };
             if (tls != null) slots += 1;
             try self.modules.append(allocator, .{ .name = loaded.name, .base = loaded.base, .bytes = loaded.bytes, .entry = entry, .tls_directory = tls, .sdk = loaded.sdk, .pinned = true, .state = .ready });
+            try self.registerImage(self.modules.items.len - 1);
         }
         if (slots > self.slotLimit()) return error.Limit;
         @memset(self.tls_slots[0..slots], true);
@@ -94,6 +99,9 @@ pub const Manager = struct {
         for (self.transactions.items) |*transaction| transaction.deinit(self.allocator);
         self.transactions.deinit(self.allocator);
         for (self.modules.items) |*module| {
+            if (comptime profile.uses_sdk) {
+                if (module.registered and wani_pe_unregister_image(module.base) != 0) @trap();
+            }
             if (module.image) |*image| image.deinit();
             module.dependencies.deinit(self.allocator);
             if (!module.pinned) self.allocator.free(module.name);
@@ -104,6 +112,46 @@ pub const Manager = struct {
 
     pub fn registry(self: *Manager) lookup.Registry {
         return .{ .modules = self.views.items, .observer = .{ .context = self, .visit = observe } };
+    }
+
+    fn registerImage(self: *Manager, id: Id) v.Error!void {
+        if (comptime !profile.uses_sdk) return;
+        const module = &self.modules.items[id];
+        if (module.sdk) return;
+        const path = try std.mem.concat(self.allocator, u8, &.{ self.source.directory, module.name });
+        defer self.allocator.free(path);
+        const wide = std.unicode.utf8ToUtf16LeAllocZ(self.allocator, path) catch |failure| return switch (failure) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.InvalidModel,
+        };
+        defer self.allocator.free(wide);
+        if (wani_pe_register_image(module.base, module.bytes, wide.ptr) != 0) return error.Capability;
+        module.registered = true;
+    }
+
+    pub fn initializeThread(self: *Manager, machine: *vm.Context, base: u64) v.Error!void {
+        if (comptime !mem.native64) return error.Capability;
+        for (self.modules.items) |module| {
+            if (module.state != .ready or module.tls_directory == null) continue;
+            const directory = module.tls_directory.?;
+            const first = try self.readPointer(machine, directory);
+            const last = try self.readPointer(machine, directory + self.width());
+            const index = try self.readPointer(machine, directory + 2 * self.width());
+            var scalar: [4]u8 = undefined;
+            try machine.memory.readInto(index, &scalar, false);
+            const slot = std.mem.readInt(u32, &scalar, .little);
+            if (slot >= self.slotLimit() or last < first) return error.InvalidModel;
+            try machine.memory.readInto(directory + 4 * self.width(), &scalar, false);
+            const zero = std.mem.readInt(u32, &scalar, .little);
+            const size = std.math.add(u64, last - first, zero) catch return error.Limit;
+            if (size > 64 * 1024 * 1024) return error.Limit;
+            const storage = try machine.memory.allocate(@intCast(@max(size, 1)), .read_write, !self.guest64);
+            if (last != first) {
+                const source: [*]const u8 = @ptrFromInt(first);
+                try machine.memory.write(storage, source[0..@intCast(last - first)]);
+            }
+            try self.pointer(machine, base + 0x3000 + slot * self.width(), storage);
+        }
     }
 
     fn observe(context: *anyopaque, initial: lookup.Module, current: lookup.Module) v.Error!void {
@@ -236,6 +284,7 @@ pub const Manager = struct {
         try machine.memory.map(image.base, image.bytes, .read_write);
         self.modules.items[id].state = .mapped;
         try self.transactions.items[transaction].created.append(self.allocator, id);
+        try self.registerImage(id);
         try self.refresh();
         return id;
     }
@@ -584,6 +633,12 @@ pub const Manager = struct {
             try machine.memory.unmap(module.tls_base, module.tls_bytes);
             self.tls_slots[slot] = false;
             module.tls_slot = null;
+        }
+        if (comptime profile.uses_sdk) {
+            if (module.registered) {
+                if (wani_pe_unregister_image(module.base) != 0) return error.InvalidModel;
+                module.registered = false;
+            }
         }
         try machine.memory.unmap(module.base, module.bytes);
         if (module.image) |*image| image.deinit();

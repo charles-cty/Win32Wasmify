@@ -21,6 +21,9 @@ for architecture in x86 x86_64; do
     zig dlltool -m "$machine" -d tests/pe/lookup-exports.def -l "build/fixtures/lookup-exports$width.lib"
     zig dlltool -k -m "$machine" -d "tests/pe/kernel32-$width.def" -l "build/fixtures/kernel32-$width.lib"
     zig dlltool -k -m "$machine" -d "tests/pe/sdk-$width.def" -l "build/fixtures/sdk-$width.lib"
+    zig dlltool -k -m "$machine" -d "tests/pe/control-$width.def" -l "build/fixtures/control$width.lib"
+    zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -mno-sse -mno-sse2 -O1 -nostdlib \
+        tests/pe/control.c "build/fixtures/control$width.lib" -Wl,-e,entry -o "build/fixtures/control$width.exe"
     zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -mno-sse -mno-sse2 -O1 -nostdlib \
         tests/pe/sdk-execution.c "build/fixtures/sdk-$width.lib" -Wl,-e,entry -o "build/fixtures/sdk-execution$width.exe"
     for side in a b; do

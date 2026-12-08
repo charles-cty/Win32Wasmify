@@ -78,6 +78,7 @@ fn emit_units(
     for (name, source) in [
         ("support.zig", include_str!("../runtime/support.zig")),
         ("allocation.zig", include_str!("../runtime/allocation.zig")),
+        ("control.zig", include_str!("../runtime/control.zig")),
         ("number.zig", include_str!("../runtime/number.zig")),
         (
             "translation.zig",

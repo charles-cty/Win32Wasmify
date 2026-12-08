@@ -31,6 +31,8 @@ extern fn wani_initialize_guest() u32;
 extern fn wani_swap_last_error_storage(usize) usize;
 extern fn wani_pe_abi() u64;
 extern fn wani_pe_invoke(*SdkContext, u32, [*]const u64, u32, *u64) u32;
+extern fn LdrLockLoaderLock(u32, ?*u32, *usize) u32;
+extern fn LdrUnlockLoaderLock(u32, usize) u32;
 
 pub const Bridge = struct {
     allocator: v.Allocator,
@@ -44,6 +46,36 @@ pub const Bridge = struct {
     exit_code: ?u32 = null,
     execution: ?*@import("flow.zig").Context = null,
     active_machine: ?*vm.Context = null,
+    thread_base: u64 = 0,
+    loader_locks: u32 = 0,
+    loader_cookie: usize = 0,
+    previous_loader_base: u64 = 0,
+
+    pub fn lockLoader(self: *Bridge) v.Error!void {
+        if (comptime profile.uses_sdk) {
+            var cookie: usize = 0;
+            if (LdrLockLoaderLock(0, null, &cookie) != 0) return error.Capability;
+            if (self.loader_locks == 0) {
+                self.loader_cookie = cookie;
+                if (self.loader) |manager| {
+                    self.previous_loader_base = manager.thread_base;
+                    manager.thread_base = self.thread_base;
+                }
+            }
+            self.loader_locks += 1;
+        }
+    }
+
+    pub fn unlockLoader(self: *Bridge) void {
+        if (comptime profile.uses_sdk) {
+            std.debug.assert(self.loader_locks != 0);
+            self.loader_locks -= 1;
+            if (self.loader_locks == 0) if (self.loader) |manager| {
+                manager.thread_base = self.previous_loader_base;
+            };
+            if (LdrUnlockLoaderLock(0, self.loader_cookie) != 0) @trap();
+        }
+    }
 
     pub fn selectLastError(self: *Bridge, address: u64) u64 {
         _ = self;
@@ -63,7 +95,7 @@ pub const Bridge = struct {
     fn before(context: *anyopaque, machine: *vm.Context, address: u64) v.Error!X86.Action {
         const self: *Bridge = @ptrCast(@alignCast(context));
         if (self.loader) |manager| {
-            if (manager.accepts(address)) {
+            if (address == manager.continuation and manager.accepts(address)) {
                 try manager.returned(machine);
                 return self.advanceLoader(machine);
             }
@@ -78,6 +110,8 @@ pub const Bridge = struct {
             defer arena.deinit();
             const arguments = try abi.arguments(arena.allocator(), machine, self.guest64, entry.parameters);
             if (entry.api == .load_library_a or entry.api == .load_library_w or entry.api == .free_library) {
+                try self.lockLoader();
+                errdefer self.unlockLoader();
                 const manager = self.loader orelse return error.Capability;
                 self.calls = std.math.add(u64, self.calls, 1) catch return error.Limit;
                 if (entry.api == .free_library) {
@@ -96,6 +130,9 @@ pub const Bridge = struct {
                 }
                 return self.advanceLoader(machine);
             }
+            const queries_loader = entry.api == .get_module_handle_a or entry.api == .get_module_handle_w or entry.api == .get_proc_address;
+            if (queries_loader) try self.lockLoader();
+            defer if (queries_loader) self.unlockLoader();
             const value = try self.invoke(machine, entry, arguments);
             try abi.result(arena.allocator(), machine, self.guest64, entry.result, value);
             self.pending_return = address;
@@ -119,11 +156,14 @@ pub const Bridge = struct {
         defer arena.deinit();
         try abi.result(arena.allocator(), machine, self.guest64, if (completed.kind == .load) .handle else .u32, completed.value);
         self.pending_return = completed.entry;
+        self.unlockLoader();
         return .redirect;
     }
 
     pub fn notifyLoaded(self: *Bridge, context: *@import("flow.zig").Context, reason: u32, reserved: u64, tls: bool) v.Error!void {
         const manager = self.loader orelse return;
+        try self.lockLoader();
+        defer self.unlockLoader();
         try manager.notify(context.stop, reason, reserved, tls);
         _ = try self.advanceLoader(&context.cpu.machine);
         if (@import("execution_options").regions) {
@@ -206,7 +246,7 @@ pub const Bridge = struct {
         return 0;
     }
 
-    fn runCallback(self: *Bridge, address: u64, arguments: []const u64, widths: []const u8) v.Error!u64 {
+    pub fn runCallback(self: *Bridge, address: u64, arguments: []const u64, widths: []const u8) v.Error!u64 {
         const execution = self.execution orelse return error.InvalidModel;
         const machine = self.active_machine orelse return error.InvalidModel;
         const continuation = execution.stop + 0x200;
