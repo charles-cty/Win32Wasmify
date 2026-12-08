@@ -15,6 +15,7 @@ pub(crate) struct State {
     pub writes: BTreeSet<Symbol>,
     pub dynamic_input: Option<Symbol>,
     pub operation: Option<String>,
+    pub thread_state_dynamic: bool,
 }
 
 impl State {
@@ -50,6 +51,12 @@ impl State {
             known,
             ..Self::default()
         }
+    }
+
+    fn dynamic_threads(program: &Program) -> Self {
+        let mut state = Self::new(program);
+        state.thread_state_dynamic = true;
+        state
     }
 
     pub fn read(&mut self, symbol: Symbol, value: &Value) -> Result<(), FailureKind> {
@@ -105,11 +112,49 @@ pub struct Entry {
     pub code: BTreeMap<u64, u8>,
 }
 
-pub fn instruction(mut cpu: X86<'_>, address: u64) -> Result<Option<Entry>, Failure> {
+pub fn instruction(cpu: X86<'_>, address: u64) -> Result<Option<Entry>, Failure> {
+    let Some(discovered) = instruction_inner(cpu.clone(), address, false)? else {
+        return Ok(None);
+    };
+    let Some(mut dynamic) = instruction_inner(cpu.clone(), address, true)? else {
+        return Ok(None);
+    };
+    if dynamic.fetches.is_empty() {
+        dynamic.fetches = discovered.fetches;
+    }
+    for (name, slots) in [
+        ("seg_hidden_bases", &[4usize, 5][..]),
+        ("msrs", &[1usize, 2][..]),
+    ] {
+        if let Some(symbol) = cpu.machine.program.find(name) {
+            let mut value = cpu.machine.globals[&symbol].clone();
+            if let Value::Vector(values) = &mut value {
+                for slot in slots {
+                    values[*slot] = Value::Uninitialized(Type::Bits(64));
+                }
+            }
+            if dynamic.inputs.contains_key(&symbol) {
+                dynamic.inputs.insert(symbol, value.clone());
+            }
+            dynamic.configuration.insert(symbol, value);
+        }
+    }
+    Ok(Some(dynamic))
+}
+
+fn instruction_inner(
+    mut cpu: X86<'_>,
+    address: u64,
+    dynamic_threads: bool,
+) -> Result<Option<Entry>, Failure> {
     cpu.configure("rip", address.into())?;
     cpu.machine.memory.events.clear();
     cpu.machine.events.clear();
-    cpu.machine.staging = Some(std::cell::RefCell::new(State::new(cpu.machine.program)));
+    cpu.machine.staging = Some(std::cell::RefCell::new(if dynamic_threads {
+        State::dynamic_threads(cpu.machine.program)
+    } else {
+        State::new(cpu.machine.program)
+    }));
     for symbol in [
         crate::model::HAVE_EXCEPTION,
         crate::model::CURRENT_EXCEPTION,
@@ -151,7 +196,7 @@ pub fn instruction(mut cpu: X86<'_>, address: u64) -> Result<Option<Entry>, Fail
             _ => None,
         })
         .collect();
-    if fetches.is_empty() {
+    if fetches.is_empty() && !dynamic_threads {
         return Ok(None);
     }
     let state = cpu.machine.staging.take().unwrap().into_inner();

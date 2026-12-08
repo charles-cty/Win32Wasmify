@@ -1005,6 +1005,27 @@ fn generate(
         compiler.locals.clear();
         for (symbol, literal) in &entry.inputs {
             let ty = &compiler.globals[symbol];
+            if let (Type::FixedVector(_, element), Value::Vector(values)) = (ty, literal) {
+                for (index, value) in values.iter().enumerate() {
+                    if !crate::abstract_domain::fully_known(value) {
+                        continue;
+                    }
+                    body.push(S::If {
+                        condition: E::BoolNot(Box::new(rt(
+                            "equal",
+                            vec![
+                                E::Index(
+                                    Box::new(compiler.variable(*symbol)),
+                                    Box::new(natural(index)),
+                                ),
+                                compiler.literal(element, value)?,
+                            ],
+                        ))),
+                        body: vec![S::Return(E::Bool(false))],
+                    });
+                }
+                continue;
+            }
             body.push(S::If {
                 condition: E::BoolNot(Box::new(rt(
                     "equal",

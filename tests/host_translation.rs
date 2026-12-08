@@ -7,6 +7,92 @@ use win32wasmify::{
 };
 
 #[test]
+fn one_specialization_reads_each_threads_segment_base() {
+    use win32wasmify::value::Bits;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let model =
+        Program::parse(&fs::read_to_string(root.join("build/model/x86.ir")).unwrap()).unwrap();
+    for guest64 in [false, true] {
+        let code = if guest64 {
+            vec![0x65, 0x48, 0x8b, 0x04, 0x25, 0x30, 0, 0, 0]
+        } else {
+            vec![0x64, 0xa1, 0x18, 0, 0, 0]
+        };
+        let prepare = |base: u64| {
+            let mut cpu = if guest64 {
+                X86::user64(&model)
+            } else {
+                X86::user32(&model)
+            }
+            .unwrap();
+            cpu.configure("rip", 0x10000u64.into()).unwrap();
+            let Value::Vector(bases) = cpu
+                .machine
+                .globals
+                .get_mut(&model.find("seg_hidden_bases").unwrap())
+                .unwrap()
+            else {
+                panic!()
+            };
+            bases[if guest64 { 5 } else { 4 }] = Value::Bits(Bits::new(64, base.into()));
+            let Value::Vector(msrs) = cpu
+                .machine
+                .globals
+                .get_mut(&model.find("msrs").unwrap())
+                .unwrap()
+            else {
+                panic!()
+            };
+            if guest64 {
+                msrs[2] = Value::Bits(Bits::new(64, base.into()));
+            }
+            cpu.machine
+                .memory
+                .map(0x10000, code.clone(), Permissions::READ_EXECUTE)
+                .unwrap();
+            let mut data = vec![0u8; 64];
+            let offset = if guest64 { 0x30 } else { 0x18 };
+            data[offset..offset + 8].copy_from_slice(&(base ^ 0x8137).to_le_bytes());
+            cpu.machine
+                .memory
+                .map(base, data, Permissions::READ_WRITE)
+                .unwrap();
+            cpu
+        };
+        let entry = stage::instruction(prepare(0x20000), 0x10000)
+            .unwrap()
+            .unwrap();
+        let translation = translate::instruction(&model, &entry, false).unwrap();
+        for base in [0x20000, 0x37000, 0x81000] {
+            let mut reference = prepare(base);
+            let mut actual = Machine::new(&translation.program).unwrap();
+            actual.globals = reference.machine.globals.clone();
+            actual.memory = reference.machine.memory.clone();
+            actual.globals.extend(entry.writes.clone());
+            actual
+                .call_checked(&translation.program.decoded_name(translation.entry), vec![])
+                .unwrap();
+            reference.step().unwrap();
+            assert_eq!(
+                reference.machine.globals[&model.find("rax").unwrap()]
+                    .bits()
+                    .unwrap()
+                    .value,
+                (base ^ 0x8137).into()
+            );
+            for register in model.registers.keys() {
+                assert_eq!(
+                    actual.globals[register],
+                    reference.machine.globals[register],
+                    "guest64={guest64} base={base:x} register={}",
+                    model.decoded_name(*register)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn specialized_effects_agree_with_model_for_flags_memory_and_branches() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let model =
@@ -117,8 +203,6 @@ fn instruction_specialization_preserves_dynamic_registers_without_a_decoder() {
             .memory
             .map(0x10000, code.clone(), Permissions::READ_EXECUTE)
             .unwrap();
-        machine.globals.extend(entry.configuration.clone());
-        machine.globals.extend(entry.inputs.clone());
         machine.globals.insert(
             model.find("rax").unwrap(),
             Value::Bits(win32wasmify::value::Bits::new(64, 0xfffffff0u64.into())),

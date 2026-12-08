@@ -165,6 +165,7 @@ impl Compiler<'_> {
         if let Some(value) = self
             .value(expression, facts)
             .and_then(|value| value.coerce(expected, self.source).ok())
+            .filter(abstract_domain::fully_known)
         {
             return E::Constant(expected.clone(), value);
         }
@@ -245,7 +246,9 @@ impl Compiler<'_> {
             return None;
         }
         self.reference.limits.instructions = 100_000;
-        abstract_domain::call(&mut self.reference, target, args, ty).ok()
+        abstract_domain::call(&mut self.reference, target, args, ty)
+            .ok()
+            .filter(abstract_domain::fully_known)
     }
 
     fn fetch(&mut self, target: Symbol, args: &[Option<Value>], ty: &Type) -> Option<Value> {

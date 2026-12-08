@@ -12,6 +12,16 @@ use std::collections::BTreeMap;
 
 pub(crate) type Facts = BTreeMap<Symbol, Value>;
 
+pub(crate) fn fully_known(value: &Value) -> bool {
+    match value {
+        Value::Uninitialized(_) | Value::Reference(_) => false,
+        Value::Vector(values) | Value::List(values) => values.iter().all(fully_known),
+        Value::Struct { fields, .. } => fields.values().all(fully_known),
+        Value::Union { payload, .. } => fully_known(payload),
+        _ => true,
+    }
+}
+
 pub(crate) fn constant_effects(effect: &Effects) -> bool {
     effect.reads_state.is_empty()
         && effect.writes_state.is_empty()

@@ -421,6 +421,26 @@ impl<'a> Machine<'a> {
                     .iter()
                     .map(|argument| self.expression(frame, argument))
                     .collect::<Result<Vec<_>, _>>()?;
+                if self
+                    .staging
+                    .as_ref()
+                    .is_some_and(|state| state.borrow().thread_state_dynamic)
+                {
+                    let name = self.program.decoded_name(*function);
+                    let thread_segment = name == "segment_base_and_bounds"
+                        && arguments.get(1).is_some_and(|value| {
+                            value.integer().is_ok_and(|index| index >= &4.into())
+                        });
+                    let thread_msr = name == "read_msr"
+                        && arguments.first().is_some_and(|value| {
+                            value
+                                .integer()
+                                .is_ok_and(|index| index == &1.into() || index == &2.into())
+                        });
+                    if thread_segment || thread_msr {
+                        return Err(FailureKind::Suspended);
+                    }
+                }
                 if self.program.functions.contains_key(function) {
                     let next = self.frame(*function, arguments, Some(destination.clone()))?;
                     if frames.len() >= self.limits.frames {
