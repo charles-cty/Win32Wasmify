@@ -91,6 +91,17 @@ pub const Bridge = struct {
     pub fn hook(self: *Bridge) X86.ImportHook {
         return .{ .context = self, .before = before, .after = after };
     }
+    fn entryAt(self: *const Bridge, address: u64) ?Binding {
+        var low: usize = 0;
+        var high = self.entries.len;
+        while (low < high) {
+            const index = low + (high - low) / 2;
+            const entry = self.entries[index];
+            if (entry.address == address) return entry;
+            if (entry.address < address) low = index + 1 else high = index;
+        }
+        return null;
+    }
     fn before(context: *anyopaque, machine: *vm.Context, address: u64) v.Error!X86.Action {
         const self: *Bridge = @ptrCast(@alignCast(context));
         if (self.loader) |manager| {
@@ -103,8 +114,8 @@ pub const Bridge = struct {
             if (pending == address) return .proceed;
             self.pending_return = null;
         }
-        for (self.entries) |entry| {
-            if (entry.address != address or !machine.memory.matches(address, entry.code)) continue;
+        if (self.entryAt(address)) |entry| {
+            if (!machine.memory.matches(address, entry.code)) return .proceed;
             var arena = std.heap.ArenaAllocator.init(self.allocator);
             defer arena.deinit();
             const arguments = try abi.arguments(arena.allocator(), machine, self.guest64, entry.parameters);

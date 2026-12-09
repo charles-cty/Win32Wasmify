@@ -23,6 +23,7 @@ pub fn sdk(
         bytes: vec![],
         entries: vec![],
         modules: vec![],
+        static_apis: apis.iter().copied().collect(),
     };
     for library in &crate::api::catalog().libraries {
         if supplied.contains(library) {

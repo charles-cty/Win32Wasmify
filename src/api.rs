@@ -1,5 +1,5 @@
 //! Win32 signatures and loader-owned import entries. CPU returns execute in Sail.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -212,6 +212,7 @@ pub struct Bound {
     pub bytes: Vec<u8>,
     pub entries: Vec<Binding>,
     pub modules: Vec<crate::lookup::Module>,
+    pub static_apis: BTreeSet<Api>,
 }
 
 pub fn bind(image: &mut LoadedImage, base: u64) -> Result<Bound, PeError> {
@@ -277,7 +278,8 @@ pub fn bind_registry(
                 | "LoadLibraryW"
         )
     });
-    let bound = if lookup {
+    let static_apis = apis.iter().copied().collect();
+    let mut bound = if lookup {
         let apis: Vec<_> = Api::all()
             .into_iter()
             .filter(|api| sdk || api.portable())
@@ -294,6 +296,7 @@ pub fn bind_registry(
     } else {
         table(architecture, &apis, base)?
     };
+    bound.static_apis = static_apis;
     for (_, _, target) in &patches {
         if let Target::Address(address) = target {
             if architecture == Architecture::X86 && *address > u64::from(u32::MAX) {
@@ -363,5 +366,6 @@ pub(crate) fn table(
         bytes,
         entries: bindings,
         modules: vec![],
+        static_apis: entries.iter().copied().collect(),
     })
 }

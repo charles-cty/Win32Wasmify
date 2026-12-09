@@ -270,6 +270,11 @@ pub fn imports(
 ) -> Result<BTreeMap<u64, Entry>, Failure> {
     let mut entries = BTreeMap::new();
     for binding in &bound.entries {
+        // Publish the complete SDK registry, but compile only static imports
+        // and local services ahead of time. Other entries use host translation.
+        if !binding.api.portable() && !bound.static_apis.contains(&binding.api) {
+            continue;
+        }
         let mut cpu = if guest64 {
             X86::user64(program)
         } else {
