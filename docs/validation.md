@@ -7,7 +7,7 @@ outside the application.
 
 ## Compiler checks
 
-The Cargo suite contains 46 integration cases. Project Clippy passes with
+The Cargo suite contains 48 integration cases. Project Clippy passes with
 warnings denied. Rust formatting, Zig formatting and Git whitespace checks
 pass. The pinned Isla dependency retains its upstream style warnings.
 
@@ -52,6 +52,10 @@ without waiting for the compilation deadline. Runtime modules retain
 validation and relocation.
 
 ## Windows WANI execution
+
+The [automatic SDK integration record](validation-pe-sdk.md) describes catalog
+ordinary API discovery, opaque PE32 handles, DLL identities and the
+new direct-adapter and translated-PE checks.
 
 The native no-AOT-entry fixture requires the Windows translator, Zig, Wasm
 LLD, Binaryen, broker AOT compilation and worker code-module registration.

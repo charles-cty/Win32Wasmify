@@ -163,6 +163,13 @@ upstream sources as explicit, reviewable patches or upstream commits.
 Build the WANI wasm64 SDK before Cargo. The translator embeds the SDK's PE
 catalog at build time. `WANI_SDK` selects a directory that contains
 `pe-exports.json`; the WSL default is `$HOME/.local/share/wani/sdk64`.
+The SDK build requires uv, Python, Clang, LLVM nm, Wasm LLD, Zig, Git, cc and
+widl. Its discovery step checks link closure and publishes the catalog.
+Wait for the SDK build to finish before building the translator. Windows
+discovery uses the LLVM tools in the WASI SDK.
+Translated applications and the native translation service use upstream Wasm
+LLD. The WASI SDK linker has different stack-placement defaults. Select the
+upstream executable with `-Dwasm-ld` when it is not first on PATH.
 
 ```sh
 bash ../WANI/scripts/build-sdk.sh 64

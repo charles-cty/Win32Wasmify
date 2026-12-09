@@ -7,11 +7,17 @@ module registration.
 
 ## API source and call path
 
-The WANI source file `sdk/pe/exports.inc` is the export source. Each declaration
-contains a name, result kind, parameter kinds, service class and typed C call.
-The SDK build compiles `sdk/pe/catalog.c` to produce `pe-exports.json` and
-compiles `guest/pe.c` into `wani-win32.a`. C macros consume the declarations;
-the build generates catalog data.
+The SDK publishes ordinary APIs from the intersection of its defined symbols,
+public C declarations and Wine DLL export specifications. `sdk/pe/discover.py`
+reads the specifications from the pinned Wine Git commit and checks each
+function's link dependencies. A new ordinary implementation enters the catalog
+when the SDK is rebuilt. No separate API allowlist is required.
+
+Zig translates `sdk/pe/api.h` and instantiates typed calls in
+`sdk/pe/bridge.zig`. Discovery emits JSON and TSV metadata; it emits no source
+code. `sdk/pe/exports.inc` contains execution-engine services and explicit
+adapters. `sdk/pe/policy.json` records execution-state and PE32 layout limits.
+Both paths are linked into `wani-win32.a`.
 
 Build the SDK before the translator:
 
@@ -24,12 +30,20 @@ On Windows, set `WANI_SDK` to a Windows-local SDK directory before Cargo.
 The build embeds that directory's catalog. Both guest architectures use the
 wasm64 SDK for `wani-native64` output.
 
-The catalog currently has 45 entries: 36 SDK calls and nine application services.
-The application services manage LastError, process exit and the guest module
-registry. Their names and signatures also come from the SDK catalog. Supplied
-DLL export ordinals follow the DLL's PE export directory. Builtin SDK ordinal
-values are indices in its synthetic export table; they are not Windows system
-DLL ordinals.
+The checked wasm64 SDK publishes 1,111 targets across kernel32, kernelbase,
+ntdll, msvcrt, ucrtbase and bcryptprimitives. Ten targets are local services for
+LastError, process exit and the guest module registry. Counts depend on the SDK
+revision and linkable implementations; validation coverage is recorded separately.
+
+The catalog records each DLL name, public alias, ordinal, guest
+architecture, calling convention and parameter representation. Explicit Wine
+ordinals are retained. Unnumbered names receive synthetic per-DLL ordinals;
+those values do not establish Windows system DLL ordinals. Architecture-specific
+aliases can select different implementations at the two PE widths.
+Synthetic PE images grow with their code and export data. Name and ordinal
+lookup use the same bindings as static imports. Static imports and local
+services receive AOT entries; other targets use host translation. Import entry
+lookup uses a binary search over guest addresses.
 
 An ordinary API call follows this path:
 
@@ -43,9 +57,35 @@ PE call -> guest thunk -> Win32Wasmify argument decoding
 The SDK handles pointer widths, pseudohandles, PE32 `SECURITY_ATTRIBUTES` and
 `OVERLAPPED` layouts, and 64-bit output values. `src/api.rs` contains import
 binding and thunk construction. `runtime/imports.zig` contains application
-services and the common SDK entry. Ordinary per-API C forwarders are removed.
-The SDK catalog is a supported subset. Adding an API with new nested layouts
-or callbacks requires a reviewed SDK adapter.
+services and the common SDK entry. Ordinary APIs use compiler-checked calls.
+PE32 adaptation includes shared-layout records, SECURITY_ATTRIBUTES, OVERLAPPED,
+pointer-sized output slots and the supported handle arrays. Opaque handles use
+stable process-lifetime tokens. The same codec applies to scalar arguments,
+returned handles, handle slots and synchronous callback arguments. Pseudohandles
+retain their signed meaning. Pointer handles such as HMODULE, HLOCAL and HGLOBAL
+retain address semantics. Const input slots
+are not copied back. Cdecl thunks leave x86 stack cleanup to the caller.
+Pointer-sized integer results retain guest width; 64-bit integer results use
+EDX:EAX in PE32.
+
+The catalog records unavailable signatures and missing link dependencies.
+Static binding reports those reasons. Non-null structures with unresolved PE32
+layouts stop at the ABI boundary; nullable arguments can use the ordinary path
+when no conversion is needed. Floating-point machine arguments, arbitrary
+variadic calls, callback signatures and execution-state services require their
+own ABI support. Adding a declaration alone does not add that support.
+Pointer-to-pointer parameters also check the pointee's layout. Returned pointers
+to SDK structures with a different PE32 layout require an adapter; copying the
+outer pointer slot does not convert that structure.
+The SDK ABI identity includes bindings, type layouts and adapter sources.
+The catalog and callback contexts have one current layout. They contain no
+format version or negotiation. Required declarations and bindings must exist.
+Invalid inputs fail at their contract boundary.
+
+`VirtualQuery` converts the PE32 28-byte result explicitly and checks the output
+capacity before writing. `VirtualAllocEx` uses the PE32 address constraint after
+process-access checks. `RtlExitUserProcess` uses the same execution service as
+`ExitProcess`, so translated process teardown remains active.
 
 ## Address space and executable bytes
 
@@ -66,7 +106,7 @@ Windows allocation address requirement and rejects ranges above or across
 
 ## Synchronous callbacks
 
-`wani-pe.h` defines context version 1. It contains the guest pointer width,
+The `wani-pe.h` context contains the guest pointer width,
 execution context, callback entry and callback status. Callback arguments are
 64-bit slots with explicit widths: 0 means guest pointer width, 4 means a
 32-bit scalar, and 8 means a 64-bit scalar.
@@ -149,6 +189,9 @@ The `.mjs` tools host standard Wasm integration tests and its compiler protocol.
 Windows package execution uses WANI and its native translator directly.
 
 ## Validation
+
+The [automatic integration record](validation-pe-sdk.md) contains the catalog
+scope, reproduction commands and resolved environment issues.
 
 `tests/pe/sdk-execution.c` allocates x86 code through the SDK, changes RW to RX,
 executes it, changes 13 to 23, executes it again, restores 13 and releases it.

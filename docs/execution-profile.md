@@ -40,7 +40,7 @@ arbitrary precision unless specialization proves a finite range.
 | Contract | Memory behavior | Validation environment |
 | --- | --- | --- |
 | `standard32` | Standard wasm32 linear memory with software guest mappings | Node.js and standard Wasm validation |
-| `wani-native64` | WANI native addresses, explicit guest access checks and volatile accesses | Windows WANI v5 and its Wasmtime fork |
+| `wani-native64` | WANI native addresses, explicit guest access checks and volatile accesses | Windows WANI v6 and its Wasmtime fork |
 
 Guest ISA width is independent of output memory width. PE32 native allocations
 and returned guest pointers must fit 32 bits. Its structures keep their 32-bit
@@ -74,7 +74,9 @@ and unsupported model operations report a compiler capability failure. They do n
 The loader supports section mapping, relocations, named and ordinal imports,
 supplied DLL dependencies, export forwarders, primary-thread state and static
 TLS. Runtime library services use the same canonical machine state and host compiler.
-Supported imports come from the WANI SDK's `pe-exports.json` catalog.
+Ordinary imports come from the WANI SDK's generated `pe-exports.json`
+catalog. DLL membership, public aliases and guest architecture constrain each
+binding. Cdecl and stdcall integer calls use their machine stack conventions.
 `src/api.rs` reads that catalog and builds guest import thunks. Ordinary calls
 use `wani_pe_invoke`; WANI's Wasm SDK owns the typed Wine calls and structure
 conversions. Loader services retain the application's module registry.
@@ -82,7 +84,7 @@ An unresolved import reports a translation error.
 
 Delay-import completion, arbitrary system DLLs, general asynchronous API
 callbacks, application-created secondary threads and guest exception delivery need
-separate profile extensions. Synchronous SDK callbacks use a versioned execution
+separate profile extensions. Synchronous SDK callbacks use an execution
 context. `CopyFileExW` progress callbacks support nine integer arguments, nested
 SDK calls and recursive guest callbacks for PE32 and PE32+. Each API needs an
 SDK adapter for its callback signature and nested structures.

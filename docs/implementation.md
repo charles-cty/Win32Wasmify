@@ -95,9 +95,18 @@ logical execute permission without executable host pages for x86 bytes.
 imports and build guest thunks. `runtime/imports.zig` handles loader services,
 guest ABI arguments, LastError storage and synchronous callback reentry.
 Ordinary APIs pass through one `wani_pe_invoke` interface. WANI's
-`sdk/pe/exports.inc` owns the typed export declarations; its `guest/pe.c` owns
-Wine invocation and PE32 structure conversions. The translator-owned C API
-forwarders have been removed.
+`sdk/pe/discover.py` combines public declarations, Wine module exports and
+linkable SDK symbols. `sdk/pe/bridge.zig` instantiates ordinary calls from
+compiler-translated types. Explicit adapters remain in `guest/pe.c` and
+`sdk/pe/exports.inc`; execution and layout restrictions are metadata.
+The translator consumes the catalog, including DLL aliases, ordinals,
+guest architectures and cdecl/stdcall conventions. Synthetic images grow with
+the export data. Static imports and local services receive AOT entries; other
+published targets use the host compiler. The import hook searches addresses
+with a binary search.
+The catalog and PE callback contexts use their required current layout directly.
+SDK module lookup has one generated native export table. Explicit PE adapters
+must resolve a public declaration and DLL binding during SDK construction.
 
 `runtime/callback.zig` constructs Win64 register, shadow-space and stack
 arguments, or x86 stdcall stack arguments. Callback entry suspends the current

@@ -51,7 +51,9 @@ width alone does not establish equivalent behavior.
 
 Build the WANI SDK before building the Rust translator. `WANI_SDK` selects its
 directory; the WSL default is `$HOME/.local/share/wani/sdk64`. The SDK supplies
-the PE export catalog and typed API adapters. The translator supplies PE loading,
+the PE export catalog and typed API adapters. Ordinary exports are
+discovered from declarations, Wine DLL definitions and linkable SDK symbols.
+The translator supplies PE loading,
 guest calling conventions and Sail instruction specialization.
 
 A Windows application package includes the application Wasm, native translator,
