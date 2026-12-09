@@ -1,0 +1,14 @@
+LIBRARY kernel32.dll
+EXPORTS
+    CreateDirectoryW
+    RemoveDirectoryW
+    GetFileAttributesW
+    GetLastError
+    SetEnvironmentVariableW
+    GetEnvironmentVariableW
+    GetCurrentDirectoryW
+    GetFullPathNameW
+    FindFirstFileW
+    FindClose
+    GetModuleHandleW
+    GetProcAddress

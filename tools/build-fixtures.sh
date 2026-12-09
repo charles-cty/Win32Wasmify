@@ -11,6 +11,16 @@ for architecture in x86 x86_64; do
         -fno-builtin -O2 -nostdlib tests/pe/image.c -Wl,-e,entry \
         -Wl,--subsystem,console -o "build/fixtures/image$width.exe"
     if [[ $architecture == x86 ]]; then machine=i386; else machine=i386:x86-64; fi
+    for library in kernel32 msvcrt ntdll; do
+        zig dlltool -k -m "$machine" -d "tests/pe/auto-$library.def" -l "build/fixtures/auto-$library$width.lib"
+    done
+    zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector \
+        -fno-builtin -mno-sse -mno-sse2 -O1 -nostdlib -shared tests/pe/auto-crt.c tests/pe/auto-msvcrt.def \
+        -Wl,-e,dll_entry -Wl,--image-base,0x60000000 -o "build/fixtures/auto-crt$width.dll"
+    zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector \
+        -fno-builtin -mno-sse -mno-sse2 -O1 -nostdlib tests/pe/auto-api.c \
+        "build/fixtures/auto-kernel32$width.lib" "build/fixtures/auto-msvcrt$width.lib" "build/fixtures/auto-ntdll$width.lib" \
+        -Wl,-e,entry -o "build/fixtures/auto-api$width.exe"
     zig dlltool -m "$machine" -d tests/pe/services.def -l "build/fixtures/services$width.lib"
     zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector \
         -fno-builtin -O2 -nostdlib tests/pe/imports.c "build/fixtures/services$width.lib" \
