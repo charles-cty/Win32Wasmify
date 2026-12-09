@@ -23,6 +23,33 @@ pub enum ResultKind {
     U64,
     Handle,
     Pointer,
+    Size,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Convention {
+    Stdcall,
+    Cdecl,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ExportName {
+    pub library: String,
+    pub name: String,
+    pub ordinal: u16,
+    pub architectures: Vec<u8>,
+}
+
+impl ExportName {
+    pub fn supports(&self, architecture: Architecture) -> bool {
+        self.architectures
+            .contains(&if architecture == Architecture::X86 {
+                32
+            } else {
+                64
+            })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -32,14 +59,44 @@ pub struct Export {
     pub result: ResultKind,
     pub behavior: String,
     pub parameters: Vec<Parameter>,
+    pub bindings: Vec<ExportName>,
+    pub convention: Convention,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct Catalog {
-    pub version: u32,
     pub abi: String,
     pub libraries: Vec<String>,
     pub exports: Vec<Export>,
+    pub unavailable: Vec<Unavailable>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Unavailable {
+    pub bindings: Vec<UnavailableName>,
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UnavailableName {
+    pub library: String,
+    pub name: String,
+}
+
+pub fn missing(library: &str, symbol: &ImportSymbol) -> PeError {
+    if let ImportSymbol::Name(name) = symbol {
+        for item in &catalog().unavailable {
+            if item.bindings.iter().any(|binding| {
+                binding.library.eq_ignore_ascii_case(library) && binding.name == *name
+            }) {
+                return PeError::Unsupported(format!("{library}!{name}: {}", item.reason));
+            }
+        }
+    }
+    PeError::UnresolvedImport {
+        library: library.into(),
+        symbol: symbol.clone(),
+    }
 }
 
 pub fn catalog() -> &'static Catalog {
@@ -48,7 +105,6 @@ pub fn catalog() -> &'static Catalog {
         let result: Catalog =
             serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/pe-exports.json")))
                 .expect("WANI SDK export catalog must be valid JSON");
-        assert_eq!(result.version, 1, "Unsupported WANI SDK export catalog");
         for (index, export) in result.exports.iter().enumerate() {
             assert_eq!(
                 export.id as usize, index,
@@ -72,7 +128,7 @@ impl Serialize for Api {
             match self.name() {
                 "GetLastError" => "get_last_error",
                 "SetLastError" => "set_last_error",
-                "ExitProcess" => "exit_process",
+                "ExitProcess" | "RtlExitUserProcess" => "exit_process",
                 "GetModuleHandleA" => "get_module_handle_a",
                 "GetModuleHandleW" => "get_module_handle_w",
                 "GetProcAddress" => "get_proc_address",
@@ -89,31 +145,29 @@ impl Serialize for Api {
 }
 
 impl Api {
-    pub fn find(library: &str, symbol: &ImportSymbol) -> Option<Self> {
-        if !catalog()
-            .libraries
-            .iter()
-            .any(|name| library.eq_ignore_ascii_case(name))
-        {
-            return None;
-        }
-        match symbol {
-            ImportSymbol::Name(name) => catalog()
-                .exports
+    pub fn find(architecture: Architecture, library: &str, symbol: &ImportSymbol) -> Option<Self> {
+        catalog().exports.iter().find_map(|item| {
+            item.bindings
                 .iter()
-                .find(|item| &item.name == name)
-                .map(|item| Self(item.id)),
-            // SDK ordinals are published in the synthetic PE export table.
-            ImportSymbol::Ordinal(ordinal) => ordinal
-                .checked_sub(1)
-                .map(u32::from)
-                .filter(|id| (*id as usize) < catalog().exports.len())
-                .map(Self),
-        }
+                .any(|binding| {
+                    binding.supports(architecture)
+                        && binding.library.eq_ignore_ascii_case(library)
+                        && match symbol {
+                            ImportSymbol::Name(name) => binding.name == *name,
+                            ImportSymbol::Ordinal(ordinal) => binding.ordinal == *ordinal,
+                        }
+                })
+                .then_some(Self(item.id))
+        })
     }
 
     pub fn named(name: &str) -> Self {
-        Self::find("kernel32.dll", &ImportSymbol::Name(name.into())).expect("SDK export is absent")
+        Self::find(
+            Architecture::X64,
+            "kernel32.dll",
+            &ImportSymbol::Name(name.into()),
+        )
+        .expect("SDK export is absent")
     }
 
     pub fn all() -> Vec<Self> {
@@ -134,6 +188,12 @@ impl Api {
     }
     pub fn id(self) -> u32 {
         self.0
+    }
+    pub fn bindings(self) -> &'static [ExportName] {
+        &catalog().exports[self.0 as usize].bindings
+    }
+    pub fn convention(self) -> Convention {
+        catalog().exports[self.0 as usize].convention
     }
 }
 
@@ -159,12 +219,8 @@ pub fn bind(image: &mut LoadedImage, base: u64) -> Result<Bound, PeError> {
     let mut selected = BTreeMap::new();
     let mut patches = Vec::new();
     for import in &image.imports {
-        let api = Api::find(&import.library, &import.symbol).ok_or_else(|| {
-            PeError::UnresolvedImport {
-                library: import.library.clone(),
-                symbol: import.symbol.clone(),
-            }
-        })?;
+        let api = Api::find(image.architecture, &import.library, &import.symbol)
+            .ok_or_else(|| missing(&import.library, &import.symbol))?;
         let index = *selected.entry(api).or_insert_with(|| {
             let index = entries.len();
             entries.push(api);
@@ -226,7 +282,8 @@ pub fn bind_registry(
             .into_iter()
             .filter(|api| sdk || api.portable())
             .collect();
-        let bound = crate::lookup::sdk(architecture, base, &apis)?;
+        let supplied = modules.images.keys().cloned().collect();
+        let bound = crate::lookup::sdk(architecture, base, &apis, &supplied)?;
         selected = bound
             .entries
             .iter()
@@ -281,7 +338,7 @@ pub(crate) fn table(
     let mut bindings = Vec::new();
     for (index, api) in entries.iter().copied().enumerate() {
         let parameters = api.parameters();
-        let code = if architecture == Architecture::X64 {
+        let code = if architecture == Architecture::X64 || api.convention() == Convention::Cdecl {
             vec![0xc3]
         } else {
             let pop: u16 = parameters

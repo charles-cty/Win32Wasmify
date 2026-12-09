@@ -21,7 +21,6 @@ pub const Api = enum {
 };
 pub const Binding = struct { address: u64, api: Api, sdk_id: u32, parameters: []const abi.Parameter, result: abi.Result, code: []const u8 };
 const SdkContext = extern struct {
-    version: u32 = 1,
     address_bits: u32,
     context: *anyopaque,
     callback: *const fn (*anyopaque, u64, [*]const u64, [*]const u8, u32, *u64) callconv(.c) u32,

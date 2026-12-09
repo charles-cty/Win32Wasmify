@@ -9,6 +9,64 @@ fn root() -> PathBuf {
 }
 
 #[test]
+fn ordinary_sdk_imports_preserve_cdecl_and_dll_identity() {
+    use win32wasmify::api::Convention;
+    for name in ["GetCurrentProcess", "GetCurrentProcessId", "GetProcessHeap"] {
+        let symbol = ImportSymbol::Name(name.into());
+        for architecture in [
+            win32wasmify::pe::Architecture::X86,
+            win32wasmify::pe::Architecture::X64,
+        ] {
+            assert_eq!(
+                Api::find(architecture, "kernelbase.dll", &symbol),
+                Api::find(architecture, "kernel32.dll", &symbol)
+            );
+            assert!(Api::find(architecture, "kernel32.dll", &symbol).is_some());
+        }
+    }
+    for width in [32, 64] {
+        let image = Image::parse(
+            fs::read(root().join(format!("build/fixtures/auto-api{width}.exe"))).unwrap(),
+        )
+        .unwrap();
+        let mut loaded = image.load(image.preferred_base).unwrap();
+        let bound = api::bind(&mut loaded, 0x70000000).unwrap();
+        let length = Api::find(
+            image.architecture,
+            "msvcrt.dll",
+            &ImportSymbol::Name("strlen".into()),
+        )
+        .unwrap();
+        assert_eq!(length.convention(), Convention::Cdecl);
+        let entry = bound
+            .entries
+            .iter()
+            .find(|entry| entry.api == length)
+            .unwrap();
+        assert_eq!(entry.code, [0xc3]);
+        assert!(
+            Api::find(
+                image.architecture,
+                "kernel32.dll",
+                &ImportSymbol::Name("strlen".into())
+            )
+            .is_none()
+        );
+        assert!(
+            Api::find(
+                image.architecture,
+                "ntdll.dll",
+                &ImportSymbol::Name("RtlNtStatusToDosError".into())
+            )
+            .is_some()
+        );
+    }
+    let error = api::missing("kernel32.dll", &ImportSymbol::Name("CreateThread".into()));
+    assert!(matches!(error, PeError::Unsupported(_)));
+    assert!(error.to_string().contains("kernel32.dll!CreateThread"));
+}
+
+#[test]
 fn pe_import_binding_is_atomic_and_uses_machine_return_instructions() {
     for width in [32, 64] {
         let image = Image::parse(
@@ -19,7 +77,7 @@ fn pe_import_binding_is_atomic_and_uses_machine_return_instructions() {
         let bound = api::bind(&mut loaded, 0x70000000).unwrap();
         assert_eq!(bound.entries.len(), 12);
         for import in &loaded.imports {
-            let selected = Api::find(&import.library, &import.symbol).unwrap();
+            let selected = Api::find(image.architecture, &import.library, &import.symbol).unwrap();
             let entry = bound
                 .entries
                 .iter()
@@ -63,8 +121,19 @@ fn pe_import_binding_is_atomic_and_uses_machine_return_instructions() {
         }
     }
     assert_eq!(
-        Api::find("KeRnElBaSe.DlL", &ImportSymbol::Name("GetLastError".into())),
+        Api::find(
+            win32wasmify::pe::Architecture::X64,
+            "KeRnElBaSe.DlL",
+            &ImportSymbol::Name("GetLastError".into())
+        ),
         Some(Api::named("GetLastError"))
     );
-    assert_eq!(Api::find("kernel32.dll", &ImportSymbol::Ordinal(0)), None);
+    assert_eq!(
+        Api::find(
+            win32wasmify::pe::Architecture::X86,
+            "kernel32.dll",
+            &ImportSymbol::Ordinal(0)
+        ),
+        None
+    );
 }

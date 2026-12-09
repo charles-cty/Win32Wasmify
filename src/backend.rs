@@ -328,11 +328,25 @@ pub fn emit_process(
             .ok_or("import placement overflow")?
             & !0xffff;
     }
-    let bound = crate::api::bind_registry(
+    let mut bound = crate::api::bind_registry(
         &mut process.modules,
         thunk_base,
         profile == Profile::WaniNative64,
     )?;
+    if process.modules.images.values().any(|image| {
+        bound.base < image.base + image.bytes.len() as u64
+            && image.base < bound.base + bound.bytes.len() as u64
+    }) {
+        thunk_base = image_end
+            .checked_add(0xffff)
+            .ok_or("import placement overflow")?
+            & !0xffff;
+        bound = crate::api::bind_registry(
+            &mut process.modules,
+            thunk_base,
+            profile == Profile::WaniNative64,
+        )?;
+    }
     let mut lookup = vec![crate::lookup::Module {
         name: inputs.executable_name.into(),
         base,
@@ -345,16 +359,6 @@ pub fn emit_process(
         bytes: process.modules.images[name].bytes.len(),
         sdk: false,
     }));
-    if bound
-        .modules
-        .iter()
-        .any(|module| process.modules.images.contains_key(&module.name))
-    {
-        return Err(PeError::Unsupported(
-            "SDK lookup with a supplied kernel32 or kernelbase image".into(),
-        )
-        .into());
-    }
     lookup.extend(bound.modules.clone());
     let uses_sdk = bound.entries.iter().any(|entry| !entry.api.portable());
     let (mut images, module_entries) = process.into_images();

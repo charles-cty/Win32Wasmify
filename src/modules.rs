@@ -103,7 +103,13 @@ impl Modules {
             )));
         }
         if !self.images.contains_key(&library) {
-            if let Some(api) = crate::api::Api::find(&library, symbol) {
+            let architecture = self
+                .images
+                .values()
+                .next()
+                .expect("module registry is nonempty")
+                .architecture;
+            if let Some(api) = crate::api::Api::find(architecture, &library, symbol) {
                 if sdk || api.portable() {
                     return Ok(Target::Api(api));
                 }
@@ -115,9 +121,15 @@ impl Modules {
         }
         let export = image
             .and_then(|image| image.export(symbol))
-            .ok_or_else(|| PeError::UnresolvedImport {
-                library: library.clone(),
-                symbol: symbol.clone(),
+            .ok_or_else(|| {
+                if image.is_none() {
+                    crate::api::missing(&library, symbol)
+                } else {
+                    PeError::UnresolvedImport {
+                        library: library.clone(),
+                        symbol: symbol.clone(),
+                    }
+                }
             })?;
         match &export.target {
             ExportTarget::Address(address) => Ok(Target::Address(*address)),

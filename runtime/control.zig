@@ -8,7 +8,6 @@ const startup = @import("startup.zig");
 const flow = @import("flow.zig");
 const allocator = @import("allocation.zig").allocator;
 const Executor = extern struct {
-    version: u32 = 1,
     address_bits: u32,
     context: *anyopaque,
     enter: *const fn (*anyopaque, *?*anyopaque) callconv(.c) u32,

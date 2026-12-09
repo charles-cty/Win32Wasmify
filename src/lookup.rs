@@ -1,7 +1,7 @@
-//! Guest PE identities for module lookup and the supported SDK export catalog.
+//! Synthetic PE module identities built from the SDK's public export metadata.
 use serde::Serialize;
 
-use crate::api::{Api, Bound};
+use crate::api::{Api, Bound, ExportName};
 use crate::pe::{Architecture, PeError};
 
 #[derive(Clone, Debug, Serialize)]
@@ -12,39 +12,55 @@ pub struct Module {
     pub sdk: bool,
 }
 
-pub fn sdk(architecture: Architecture, base: u64, apis: &[Api]) -> Result<Bound, PeError> {
-    let end = base
-        .checked_add(0x6000)
-        .ok_or_else(|| PeError::Malformed("SDK module extent overflow".into()))?;
-    if architecture == Architecture::X86 && end > 1u64 << 32 {
-        return Err(PeError::Unsupported("PE32 SDK modules above 4 GiB".into()));
+pub fn sdk(
+    architecture: Architecture,
+    base: u64,
+    apis: &[Api],
+    supplied: &std::collections::BTreeSet<String>,
+) -> Result<Bound, PeError> {
+    let mut bound = Bound {
+        base,
+        bytes: vec![],
+        entries: vec![],
+        modules: vec![],
+    };
+    for library in &crate::api::catalog().libraries {
+        if supplied.contains(library) {
+            continue;
+        }
+        let exports: Vec<_> = apis
+            .iter()
+            .flat_map(|api| {
+                api.bindings()
+                    .iter()
+                    .filter(|binding| binding.library == *library && binding.supports(architecture))
+                    .map(|binding| (*api, binding))
+            })
+            .collect();
+        if exports.is_empty() {
+            continue;
+        }
+        let module_base = base
+            .checked_add(bound.bytes.len() as u64)
+            .ok_or_else(|| PeError::Limit("SDK module address overflow".into()))?;
+        let selected: Vec<_> = exports.iter().map(|(api, _)| *api).collect();
+        let entries = crate::api::table(architecture, &selected, module_base + 0x1000)?;
+        let image = image(architecture, module_base, library, &exports, &entries.bytes)?;
+        let end = module_base
+            .checked_add(image.len() as u64)
+            .ok_or_else(|| PeError::Limit("SDK image extent overflow".into()))?;
+        if architecture == Architecture::X86 && end > 1u64 << 32 {
+            return Err(PeError::Unsupported("PE32 SDK modules above 4 GiB".into()));
+        }
+        bound.modules.push(Module {
+            name: library.clone(),
+            base: module_base,
+            bytes: image.len(),
+            sdk: true,
+        });
+        bound.bytes.extend(image);
+        bound.entries.extend(entries.entries);
     }
-    let mut bound = crate::api::table(architecture, apis, base + 0x1000)?;
-    let mut bytes = image(architecture, base, "kernel32.dll", apis, false);
-    bytes[0x1000..0x1000 + bound.bytes.len()].copy_from_slice(&bound.bytes);
-    bytes.extend(image(
-        architecture,
-        base + 0x3000,
-        "kernelbase.dll",
-        apis,
-        true,
-    ));
-    bound.base = base;
-    bound.bytes = bytes;
-    bound.modules = vec![
-        Module {
-            name: "kernel32.dll".into(),
-            base,
-            bytes: 0x3000,
-            sdk: true,
-        },
-        Module {
-            name: "kernelbase.dll".into(),
-            base: base + 0x3000,
-            bytes: 0x3000,
-            sdk: true,
-        },
-    ];
     Ok(bound)
 }
 
@@ -65,13 +81,22 @@ fn image(
     architecture: Architecture,
     base: u64,
     name: &str,
-    apis: &[Api],
-    forward: bool,
-) -> Vec<u8> {
-    let mut bytes = vec![0; 0x2000];
-    word(&mut bytes, 0, 0x5a4d);
+    exports: &[(Api, &ExportName)],
+    code: &[u8],
+) -> Result<Vec<u8>, PeError> {
+    let data = 0x1000 + code.len();
+    let first = exports.iter().map(|(_, e)| e.ordinal).min().unwrap();
+    let last = exports.iter().map(|(_, e)| e.ordinal).max().unwrap();
+    let functions = usize::from(last - first) + 1;
+    let count = exports.len();
+    let eat = data + 40;
+    let names = eat + functions * 4;
+    let ordinals = names + count * 4;
+    let mut bytes = vec![0; ordinals + count * 2];
+    bytes[0x1000..data].copy_from_slice(code);
+    bytes[0..2].copy_from_slice(b"MZ");
     dword(&mut bytes, 0x3c, 0x80);
-    dword(&mut bytes, 0x80, 0x4550);
+    bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
     word(
         &mut bytes,
         0x84,
@@ -110,58 +135,60 @@ fn image(
     };
     dword(&mut bytes, optional + 32, 0x1000);
     dword(&mut bytes, optional + 36, 0x200);
-    dword(&mut bytes, optional + 56, 0x3000);
-    dword(&mut bytes, optional + 60, 0x200);
+    dword(&mut bytes, optional + 60, 0x1000);
     word(&mut bytes, optional + 68, 3);
-    let sections = optional + size as usize;
-    for (index, (name, rva, flags)) in [
-        (b".text".as_slice(), 0x1000, 0x60000020),
-        (b".edata".as_slice(), 0x2000, 0x40000040),
+    let module_name = text(&mut bytes, name);
+    dword(&mut bytes, data + 12, module_name);
+    dword(&mut bytes, data + 16, u32::from(first));
+    dword(&mut bytes, data + 20, functions as u32);
+    dword(&mut bytes, data + 24, count as u32);
+    dword(&mut bytes, data + 28, eat as u32);
+    dword(&mut bytes, data + 32, names as u32);
+    dword(&mut bytes, data + 36, ordinals as u32);
+    let mut sorted: Vec<_> = exports.iter().enumerate().collect();
+    sorted.sort_by_key(|(_, (_, binding))| &binding.name);
+    for (name_index, (function_index, (_, binding))) in sorted.into_iter().enumerate() {
+        let offset = usize::from(binding.ordinal - first);
+        if bytes[eat + offset * 4..eat + offset * 4 + 4] != [0; 4] {
+            return Err(PeError::Malformed(format!(
+                "duplicate SDK ordinal {} in {name}",
+                binding.ordinal
+            )));
+        }
+        let name = text(&mut bytes, &binding.name);
+        dword(&mut bytes, names + name_index * 4, name);
+        word(&mut bytes, ordinals + name_index * 2, offset as u16);
+        dword(
+            &mut bytes,
+            eat + offset * 4,
+            0x1000 + function_index as u32 * 16,
+        );
+    }
+    dword(&mut bytes, directories, data as u32);
+    let export_bytes = bytes.len() - data;
+    dword(&mut bytes, directories + 4, export_bytes as u32);
+    let length = bytes
+        .len()
+        .checked_add(0xfff)
+        .map(|length| length & !0xfff)
+        .ok_or_else(|| PeError::Limit("SDK export image overflow".into()))?;
+    bytes.resize(length, 0);
+    dword(&mut bytes, optional + 56, length as u32);
+    let sections = optional + usize::from(size);
+    for (index, (name, rva, length, flags)) in [
+        (b".text".as_slice(), 0x1000, code.len(), 0x60000020),
+        (b".edata".as_slice(), data, length - data, 0x40000040),
     ]
     .iter()
     .enumerate()
     {
         let offset = sections + index * 40;
         bytes[offset..offset + name.len()].copy_from_slice(name);
-        dword(&mut bytes, offset + 8, 0x1000);
-        dword(&mut bytes, offset + 12, *rva);
-        dword(&mut bytes, offset + 16, 0x1000);
-        dword(&mut bytes, offset + 20, *rva);
+        dword(&mut bytes, offset + 8, *length as u32);
+        dword(&mut bytes, offset + 12, *rva as u32);
+        dword(&mut bytes, offset + 16, *length as u32);
+        dword(&mut bytes, offset + 20, *rva as u32);
         dword(&mut bytes, offset + 36, *flags);
     }
-    let count = apis.len();
-    bytes.resize(0x2000 + 40 + count * 10, 0);
-    let module_name = text(&mut bytes, name);
-    dword(&mut bytes, 0x2000 + 12, module_name);
-    dword(&mut bytes, 0x2000 + 16, 1);
-    dword(&mut bytes, 0x2000 + 20, count as u32);
-    dword(&mut bytes, 0x2000 + 24, count as u32);
-    dword(&mut bytes, 0x2000 + 28, 0x2028);
-    dword(&mut bytes, 0x2000 + 32, 0x2028 + count as u32 * 4);
-    dword(&mut bytes, 0x2000 + 36, 0x2028 + count as u32 * 8);
-    let mut names: Vec<_> = apis.iter().enumerate().collect();
-    names.sort_by_key(|(_, api)| api.name());
-    for (name_index, (function_index, api)) in names.into_iter().enumerate() {
-        let name = text(&mut bytes, api.name());
-        dword(&mut bytes, 0x2028 + count * 4 + name_index * 4, name);
-        word(
-            &mut bytes,
-            0x2028 + count * 8 + name_index * 2,
-            function_index as u16,
-        );
-        let target = if forward {
-            let mut name = String::from("kernel32.");
-            name.push_str(api.name());
-            text(&mut bytes, &name)
-        } else {
-            0x1000 + function_index as u32 * 16
-        };
-        dword(&mut bytes, 0x2028 + function_index * 4, target);
-    }
-    dword(&mut bytes, directories, 0x2000);
-    let export_bytes = bytes.len() as u32 - 0x2000;
-    dword(&mut bytes, directories + 4, export_bytes);
-    assert!(bytes.len() <= 0x3000);
-    bytes.resize(0x3000, 0);
-    bytes
+    Ok(bytes)
 }

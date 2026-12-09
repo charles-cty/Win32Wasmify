@@ -29,6 +29,49 @@ fn libraries(width: u32) -> Vec<Library> {
 }
 
 #[test]
+fn supplied_system_dll_exports_take_precedence_over_the_sdk_catalog() {
+    for width in [32, 64] {
+        let main = fixture("auto-api", width, "exe");
+        let supplied = [Library {
+            name: "msvcrt.dll".into(),
+            image: fixture("auto-crt", width, "dll"),
+            base: None,
+        }];
+        let base = main.preferred_base.max(0x40000000);
+        let mut process = Process::load(&main, base, &supplied, true).unwrap();
+        let target = process
+            .modules
+            .resolve("msvcrt.dll", &ImportSymbol::Name("strlen".into()))
+            .unwrap();
+        let bound = api::bind_registry(&mut process.modules, 0x30000000, true).unwrap();
+        assert!(
+            !bound
+                .modules
+                .iter()
+                .any(|module| module.name == "msvcrt.dll")
+        );
+        assert!(
+            bound
+                .modules
+                .iter()
+                .any(|module| module.name == "kernel32.dll")
+        );
+        let image = &process.modules.images[MAIN];
+        let import = image
+            .imports
+            .iter()
+            .find(|import| import.library.eq_ignore_ascii_case("msvcrt.dll"))
+            .unwrap();
+        let start = import.iat_rva as usize;
+        let width = image.architecture.pointer_size();
+        assert_eq!(
+            &image.bytes[start..start + width],
+            &target.to_le_bytes()[..width]
+        );
+    }
+}
+
+#[test]
 fn shared_dependencies_relocate_bind_and_receive_distinct_tls_slots() {
     for width in [32, 64] {
         let main = fixture("lifecycle", width, "exe");
