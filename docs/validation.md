@@ -101,6 +101,29 @@ The parent also supplies an inherited output file and closes its own handle
 before resume. Both PE widths must write the asymmetric inherited-output bytes
 through `GetStdHandle` and `WriteFile` in the translated child.
 
+## Guest exception and delayed-import checks
+
+Generic PE32 and PE32+ fixtures return 13 twice in both standard Wasm and
+WANI native-address execution. The checks cover vectored search and removal,
+fault continuation, capture/restore, longjmp, C cleanup scopes, handler4 cookie
+callbacks, unwind instruction boundaries, C++ rethrow, inherited references,
+catch copies and destructor counts. Delay checks cover named/ordinal imports,
+first-use initialization, relocated dependencies, both failure hooks and
+repeated failed-slot calls. Native Windows runs supply independent results for
+the same generic fixtures.
+
+The host suite has 55 passing tests. The unwind-runtime integration includes
+saved-register recovery before frame establishment, chained records, error-code
+machine frames and malformed metadata. Both C and IR model exports include
+the same aligned SIMD patch. Project Clippy, formatting and whitespace checks
+pass. WANI's SDK and CRT checks pass at both Wasm widths.
+
+Native delay runs use matching Zig 0.16.0 application and service compilers.
+An initial mixed-version run was rejected by the code-module ABI check.
+The runtime and compiler source fingerprints remain enforced. See the
+[exception contract](guest-exceptions.md) for unsupported dispositions and
+processor-context state.
+
 ## Reproduction
 
 Build the SDK, model and PE fixtures as described in
