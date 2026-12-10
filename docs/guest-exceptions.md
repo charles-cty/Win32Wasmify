@@ -78,6 +78,21 @@ lock. A fixed callback budget bounds recursive registration during cleanup.
 The SDK and engine each use one process CRT state across CRT library aliases.
 Separate lifetimes for multiple CRT instances need a separate execution contract.
 
+`_initialize_onexit_table`, `_register_onexit_function` and
+`_execute_onexit_table` operate on guest-width CRT tables. Table storage belongs
+to the process guest memory and contains guest callback addresses. Tables can
+be copied by value before transferring ownership; initialization preserves an
+existing nonempty allocation. Execution consumes callbacks in reverse order,
+including registrations and allocation growth during a callback. It resets and
+releases the table when complete. Null table arguments return -1.
+
+A callback can execute a different table. Executing the same active table
+returns a capability failure; native recursive execution can invalidate its
+outer traversal. A transfer out of a callback retains the unconsumed entries
+and releases the execution lock. Table fields and empty sentinels are opaque;
+they are not native UCRT's process-cookie encoded pointers. Application code
+must use the table services for registration and execution.
+
 ## Delay resolution
 
 PE mapping validates delay descriptors, named and ordinal thunks, optional bound
@@ -117,3 +132,8 @@ order and exit status. PE32+ also checks buffered output; the SDK rejects PE32
 FILE pointers when the SDK pointer width is 64 bits. Its application names are
 `crt-return`, `crt-exit`, `crt-quick`, `crt-immediate` and `crt-duplicate`, each
 followed by `32.wasm` or `64.wasm`.
+The generic `crt-table32` and `crt-table64` fixtures also check empty tables,
+null callbacks, preserved initialization, independent tables, 70 registrations,
+copying a table before execution and callback registration during execution.
+`cargo test --test crt_table_runtime` checks structured randomized LIFO sequences
+at growth boundaries, guest allocation cleanup and interrupted callback state.

@@ -75,7 +75,7 @@ fn execute(config: Image, bytes: []const u8, thunks: []const u8, thread: []const
     }
     var exceptions: @import("exceptions.zig").Process = .{};
     defer exceptions.deinit(allocator);
-    var crt: @import("crt.zig").Process = .{};
+    var crt: @import("crt.zig").Process = .{ .memory = &cpu.machine.memory };
     defer crt.deinit(allocator);
     var bridge: imports.Bridge = .{ .allocator = allocator, .guest64 = config.guest64, .entries = config.imports, .registry = .{ .modules = config.lookup }, .last_error_address = config.thread.last_error, .thread_base = config.thread.base };
     bridge.exceptions = &exceptions;

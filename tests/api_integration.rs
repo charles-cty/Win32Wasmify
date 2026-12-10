@@ -65,6 +65,10 @@ fn crt_exit_imports_select_guest_cleanup_or_immediate_termination() {
             .unwrap()
         };
         assert_eq!(find("_Exit"), find("_exit"));
+        assert_eq!(
+            find("_o__initialize_onexit_table"),
+            find("_initialize_onexit_table")
+        );
         assert_ne!(find("exit"), find("_exit"));
         for (name, service) in [
             ("exit", "crt_exit"),
@@ -74,6 +78,9 @@ fn crt_exit_imports_select_guest_cleanup_or_immediate_termination() {
             ("quick_exit", "crt_quick_exit"),
             ("_crt_atexit", "crt_atexit"),
             ("_crt_at_quick_exit", "crt_at_quick_exit"),
+            ("_initialize_onexit_table", "crt_table_initialize"),
+            ("_register_onexit_function", "crt_table_register"),
+            ("_execute_onexit_table", "crt_table_execute"),
             (
                 "_register_thread_local_exe_atexit_callback",
                 "register_tls_atexit",

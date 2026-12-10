@@ -1,0 +1,6 @@
+LIBRARY ucrtbase.dll
+EXPORTS
+_initialize_onexit_table
+_register_onexit_function
+_execute_onexit_table
+_o__initialize_onexit_table
