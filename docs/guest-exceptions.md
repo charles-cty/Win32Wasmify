@@ -111,6 +111,14 @@ checks zero-length reads. Other implicit checks follow the pinned Wine paths.
 Missing handlers and a returning `_invalid_parameter_noinfo_noreturn` handler
 terminate with `0xc0000409` and bypass stream cleanup.
 
+`_purecall` snapshots the process-wide purecall handler and invokes it through
+the guest cdecl convention after releasing the registration lock. No handler,
+or a handler that returns, terminates with `0xc0000409` without stream cleanup.
+Explicit process exit or a nonlocal transfer from the handler keeps its control
+result. Getters and setters share registration across guest control executors;
+the setter returns the previous handler address. CRT library aliases use the
+same process registration.
+
 ## Delay resolution
 
 PE mapping validates delay descriptors, named and ordinal thunks, optional bound
@@ -160,3 +168,7 @@ handler registration, precedence and clearing. `tools/test-crt-invalid-wani.ps1`
 runs `crt-invalid32.wasm` and `crt-invalid64.wasm` twice in four modes. These
 check nested implicit SDK failures, errno, untouched output bytes, missing
 handlers and the noreturn entry point against native Windows exit codes.
+`tools/test-crt-purecall-wani.ps1` checks registration, no handler, a returning
+handler with an output marker and a handler that exits explicitly. It runs
+`crt-purecall32.wasm` and `crt-purecall64.wasm` twice in each mode. The standard
+`crt-purecall-direct` fixtures check registration at both PE widths.

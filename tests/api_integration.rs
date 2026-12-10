@@ -65,6 +65,7 @@ fn crt_exit_imports_select_guest_cleanup_or_immediate_termination() {
             .unwrap()
         };
         assert_eq!(find("_Exit"), find("_exit"));
+        assert_eq!(find("_o__purecall"), find("_purecall"));
         assert_eq!(
             find("_o__initialize_onexit_table"),
             find("_initialize_onexit_table")
@@ -82,6 +83,9 @@ fn crt_exit_imports_select_guest_cleanup_or_immediate_termination() {
             ("_register_onexit_function", "crt_table_register"),
             ("_execute_onexit_table", "crt_table_execute"),
             ("_invalid_parameter_noinfo", "invalid_parameter_noinfo"),
+            ("_purecall", "purecall"),
+            ("_get_purecall_handler", "purecall_handler_get"),
+            ("_set_purecall_handler", "purecall_handler_set"),
             (
                 "_invalid_parameter_noinfo_noreturn",
                 "invalid_parameter_noreturn",

@@ -1,0 +1,5 @@
+LIBRARY ucrtbase.dll
+EXPORTS
+_purecall
+_set_purecall_handler
+_get_purecall_handler

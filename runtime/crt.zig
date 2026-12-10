@@ -25,6 +25,7 @@ pub const Process = struct {
     executing_tables: std.ArrayList(u64) = .empty,
     tls_callback: u64 = 0,
     invalid_handler: u64 = 0,
+    purecall_handler: u64 = 0,
     normal: std.ArrayList(u64) = .empty,
     quick: std.ArrayList(u64) = .empty,
 
@@ -63,6 +64,22 @@ pub fn invalidParameter(bridge: anytype, arguments: []const u64, noreturn_: bool
 
 fn width(bridge: anytype) u64 {
     return if (bridge.guest64) 8 else 4;
+}
+
+pub fn purecallHandler(bridge: anytype, address: ?u64) v.Error!u64 {
+    try bridge.lockLoader();
+    defer bridge.unlockLoader();
+    const process = bridge.crt orelse return error.InvalidModel;
+    const previous = process.purecall_handler;
+    if (address) |value| process.purecall_handler = value;
+    return previous;
+}
+
+pub fn purecall(bridge: anytype) v.Error!u64 {
+    const handler = try purecallHandler(bridge, null);
+    if (handler != 0)
+        _ = try bridge.runCallbackConvention(handler, &.{}, &.{}, false, null);
+    return failFast(bridge);
 }
 
 fn emptyTable(bridge: anytype) Table {

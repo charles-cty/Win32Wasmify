@@ -1,0 +1,6 @@
+LIBRARY kernel32.dll
+EXPORTS
+GetEnvironmentVariableW@12
+ExitProcess@4
+GetStdHandle@4
+WriteFile@20

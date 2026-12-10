@@ -19,10 +19,10 @@ const Bridge = struct {
     }
     pub fn runCallbackConvention(self: *Bridge, address: u64, args: []const u64, widths: []const u8, callee_cleanup: bool, frame: ?u64) v.Error!u64 {
         std.debug.assert(!callee_cleanup and frame == null and self.locks == 0);
-        std.debug.assert(std.mem.eql(u8, widths, &.{ 0, 0, 0, 4, 0 }));
+        std.debug.assert(std.mem.eql(u8, widths, if (args.len == 0) &.{} else &.{ 0, 0, 0, 4, 0 }));
         self.calls += 1;
         self.address = address;
-        @memcpy(&self.arguments, args);
+        if (args.len != 0) @memcpy(&self.arguments, args);
         if (self.transfer) return error.ContextTransfer;
         return 0;
     }
@@ -56,4 +56,23 @@ test "invalid parameter handlers share process state and isolate thread override
     try std.testing.expectEqual(@as(?u32, 0xc0000409), second.exit_code);
     try std.testing.expectEqual(@as(usize, 0), first.locks);
     try std.testing.expectEqual(@as(usize, 0), second.locks);
+}
+
+test "purecall uses the shared handler and preserves callback transfers" {
+    var process: crt.Process = .{};
+    var first: Bridge = .{ .crt = &process };
+    var second: Bridge = .{ .crt = &process };
+    try std.testing.expectEqual(@as(u64, 0), try crt.purecallHandler(&first, 0x1234));
+    try std.testing.expectEqual(@as(u64, 0x1234), try crt.purecallHandler(&second, null));
+    second.transfer = true;
+    try std.testing.expectError(error.ContextTransfer, crt.purecall(&second));
+    try std.testing.expectEqual(@as(?u32, null), second.exit_code);
+    try std.testing.expectEqual(@as(u64, 0x1234), second.address);
+    second.transfer = false;
+    try std.testing.expectError(error.ProcessExit, crt.purecall(&second));
+    try std.testing.expectEqual(@as(?u32, 0xc0000409), second.exit_code);
+    try std.testing.expectEqual(@as(u64, 0x1234), try crt.purecallHandler(&first, 0));
+    try std.testing.expectError(error.ProcessExit, crt.purecall(&first));
+    try std.testing.expectEqual(@as(u32, 0), first.calls);
+    try std.testing.expectEqual(@as(?u32, 0xc0000409), first.exit_code);
 }
