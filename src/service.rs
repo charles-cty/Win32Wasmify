@@ -491,6 +491,7 @@ impl Compiler {
             include_bytes!("../runtime/library.zig").as_slice(),
             include_bytes!("../runtime/callback.zig").as_slice(),
             include_bytes!("../runtime/lookup.zig").as_slice(),
+            include_bytes!("../runtime/signals.zig").as_slice(),
             include_bytes!("api.rs").as_slice(),
             include_bytes!("loader.rs").as_slice(),
             include_bytes!("pe.rs").as_slice(),

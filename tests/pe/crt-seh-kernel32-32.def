@@ -1,0 +1,8 @@
+LIBRARY kernel32.dll
+EXPORTS
+GetEnvironmentVariableW@12
+GetCurrentThreadId@0
+GetStdHandle@4
+WriteFile@20
+GetLastError@0
+SetLastError@4

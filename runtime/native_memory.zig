@@ -65,15 +65,27 @@ pub const Memory = struct {
     }
 
     pub fn mapping(self: *const Memory, address: u64) ?Mapping {
-        _ = self;
         var region: Region = undefined;
-        if (vm_query(address, &region) != 0 or region.state != 0x1000 or region.allocation_base < 0x10010000 or region.protect & 0x100 != 0) return null;
+        if (vm_query(address, &region) != 0 or region.state != 0x1000 or region.protect & 0x100 != 0) return null;
+        if (region.allocation_base < 0x10010000) {
+            const owned = self.ownedMapping(address) orelse return null;
+            const end = @min(region.base + region.bytes, owned.end);
+            region.base = @max(region.base, owned.start);
+            region.bytes = end - region.base;
+        }
         const flags = region.protect & 0xff;
         return .{ .start = region.base, .end = region.base + region.bytes, .permissions = .{
             .read = flags == 2 or flags == 4 or flags == 8 or flags == 0x20 or flags == 0x40 or flags == 0x80,
             .write = flags == 4 or flags == 8 or flags == 0x40 or flags == 0x80,
             .execute = flags == 0x10 or flags == 0x20 or flags == 0x40 or flags == 0x80,
         } };
+    }
+
+    fn ownedMapping(self: *const Memory, address: u64) ?Mapping {
+        for (self.mappings.items) |entry| {
+            if (entry.start <= address and address < entry.end) return entry;
+        }
+        return if (self.shared_owner) |owner| owner.ownedMapping(address) else null;
     }
 
     pub fn available(self: *const Memory, address: u64, bytes: usize) bool {
@@ -210,9 +222,11 @@ pub const Memory = struct {
         inline for (.{ u8, u16, u32, u64 }) |Scalar| {
             if (bytes.len == @sizeOf(Scalar) and address % @alignOf(Scalar) == 0) {
                 const current = try self.access(address, if (execute) .execute else .read, 0);
-                const source: *const volatile Scalar = @ptrFromInt(current);
-                std.mem.writeInt(Scalar, bytes[0..@sizeOf(Scalar)], source.*, .little);
-                return;
+                if (@sizeOf(Scalar) <= self.mapping(current).?.end - current) {
+                    const source: *const volatile Scalar = @ptrFromInt(current);
+                    std.mem.writeInt(Scalar, bytes[0..@sizeOf(Scalar)], source.*, .little);
+                    return;
+                }
             }
         }
         var completed: usize = 0;
@@ -241,9 +255,11 @@ pub const Memory = struct {
         inline for (.{ u8, u16, u32, u64 }) |Scalar| {
             if (bytes.len == @sizeOf(Scalar) and address % @alignOf(Scalar) == 0) {
                 const current = try self.access(address, .write, 0);
-                const target: *volatile Scalar = @ptrFromInt(current);
-                target.* = std.mem.readInt(Scalar, bytes[0..@sizeOf(Scalar)], .little);
-                return;
+                if (@sizeOf(Scalar) <= self.mapping(current).?.end - current) {
+                    const target: *volatile Scalar = @ptrFromInt(current);
+                    target.* = std.mem.readInt(Scalar, bytes[0..@sizeOf(Scalar)], .little);
+                    return;
+                }
             }
         }
         var completed: usize = 0;

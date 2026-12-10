@@ -26,6 +26,7 @@ pub const Process = struct {
     tls_callback: u64 = 0,
     invalid_handler: u64 = 0,
     purecall_handler: u64 = 0,
+    signals: [23]u64 = @splat(0),
     normal: std.ArrayList(u64) = .empty,
     quick: std.ArrayList(u64) = .empty,
 

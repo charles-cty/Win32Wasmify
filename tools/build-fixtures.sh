@@ -153,3 +153,4 @@ bash tools/build-crt-exit-fixtures.sh
 bash tools/build-crt-table-fixtures.sh
 bash tools/build-crt-invalid-fixtures.sh
 bash tools/build-crt-purecall-fixtures.sh
+bash tools/build-crt-seh-fixtures.sh

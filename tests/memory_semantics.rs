@@ -1,6 +1,42 @@
 use win32wasmify::memory::{Access, Memory, MemoryError, MemoryEvent, Permissions};
 
 #[test]
+fn native_low_addresses_require_executor_owned_mappings() {
+    use std::{fs, path::PathBuf, process::Command};
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let directory = root.join("build/integration/native-mappings");
+    fs::create_dir_all(&directory).unwrap();
+    for name in ["native_memory.zig", "support.zig", "number.zig"] {
+        fs::copy(root.join("runtime").join(name), directory.join(name)).unwrap();
+    }
+    fs::copy(
+        root.join("runtime/native_memory.zig"),
+        directory.join("memory.zig"),
+    )
+    .unwrap();
+    fs::copy(
+        root.join("tests/direct/unwind-memory.zig"),
+        directory.join("semantics.zig"),
+    )
+    .unwrap();
+    fs::copy(
+        root.join("tests/direct/native-mappings.zig"),
+        directory.join("main.zig"),
+    )
+    .unwrap();
+    let output = Command::new("zig")
+        .args(["test", "-fPIC", "main.zig"])
+        .current_dir(directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn aliases_share_bytes_and_invalidation_generation() {
     let mut memory = Memory::default();
     memory

@@ -119,6 +119,30 @@ result. Getters and setters share registration across guest control executors;
 the setter returns the previous handler address. CRT library aliases use the
 same process registration.
 
+`_seh_filter_exe` / `_XcptFilter` map access violations, illegal/privileged
+instructions and the seven CRT floating-point exception codes to signal
+callbacks. The supplied code selects the signal even when the record contains
+a different code. `_seh_filter_dll` / `__CppXcptFilter` continue search. SIG_DFL
+continues search and SIG_IGN continues execution without consuming registration.
+An installed callback is reset before invocation. FPE callbacks receive the
+mapped subtype as a second integer argument.
+`__fpecode` exposes that subtype during FPE callbacks and restores the previous
+thread value afterward, including explicit raises and nested callbacks.
+
+SIGSEGV, SIGILL and SIGFPE handlers belong to each guest thread. The remaining
+CRT signal handlers belong to the process. `__pxcptinfoptrs` returns a stable,
+guest-width pointer slot in thread memory. Filters bind their supplied exception
+pointers during the callback; explicit fault-signal raises bind null. Nested
+calls and transfers restore the previous slot. `raise` resets installed
+callbacks and exits with code 3 for default disposition. Invalid registration
+sets EINVAL and returns SIG_ERR; an invalid raise also invokes the registered
+invalid-parameter handler.
+
+SDK console signals use the existing control executor to enter a fresh guest
+thread and call the process signal registration with cdecl. These threads share
+ordinary signal state and start with default exception-signal registrations.
+Signal state is shared across CRT aliases under the existing single-CRT model.
+
 ## Delay resolution
 
 PE mapping validates delay descriptors, named and ordinal thunks, optional bound
@@ -172,3 +196,11 @@ handlers and the noreturn entry point against native Windows exit codes.
 handler with an output marker and a handler that exits explicitly. It runs
 `crt-purecall32.wasm` and `crt-purecall64.wasm` twice in each mode. The standard
 `crt-purecall-direct` fixtures check registration at both PE widths.
+`tools/test-crt-seh-wani.ps1` checks nested filters, ignored and reset handlers,
+FPE subtypes, errno, invalid-parameter callbacks and default termination in
+`crt-seh32.wasm` / `crt-seh64.wasm`, twice in each mode. The standard
+`crt-seh-direct` fixtures cover synchronous filters and callbacks.
+`crt-signal-control` checks two asynchronous console signals, independent
+thread identity, shared signal registration and isolated exception-signal state.
+`tools/test-crt-signal-control-wani.ps1` runs its two native-address Wasm images
+twice through the Windows console launcher and compiler service.

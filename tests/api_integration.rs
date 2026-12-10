@@ -66,6 +66,8 @@ fn crt_exit_imports_select_guest_cleanup_or_immediate_termination() {
         };
         assert_eq!(find("_Exit"), find("_exit"));
         assert_eq!(find("_o__purecall"), find("_purecall"));
+        assert_eq!(find("_o__seh_filter_exe"), find("_seh_filter_exe"));
+        assert_eq!(find("_o__seh_filter_dll"), find("_seh_filter_dll"));
         assert_eq!(
             find("_o__initialize_onexit_table"),
             find("_initialize_onexit_table")
@@ -84,6 +86,12 @@ fn crt_exit_imports_select_guest_cleanup_or_immediate_termination() {
             ("_execute_onexit_table", "crt_table_execute"),
             ("_invalid_parameter_noinfo", "invalid_parameter_noinfo"),
             ("_purecall", "purecall"),
+            ("signal", "crt_signal"),
+            ("raise", "crt_raise"),
+            ("__pxcptinfoptrs", "crt_exception_pointers"),
+            ("__fpecode", "crt_fpecode"),
+            ("_seh_filter_exe", "crt_filter_exe"),
+            ("_seh_filter_dll", "crt_filter_dll"),
             ("_get_purecall_handler", "purecall_handler_get"),
             ("_set_purecall_handler", "purecall_handler_set"),
             (

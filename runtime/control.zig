@@ -13,6 +13,7 @@ const Executor = extern struct {
     enter: *const fn (*anyopaque, *?*anyopaque) callconv(.c) u32,
     invoke: *const fn (*anyopaque, u64, [*]const u64, [*]const u8, u32, *u64) callconv(.c) u32,
     leave: *const fn (*anyopaque) callconv(.c) void,
+    signal: *const fn (*anyopaque, u32, *u32) callconv(.c) u32,
 };
 extern fn wani_pe_register_control_executor(*const Executor) u32;
 extern fn wani_pe_shutdown_controls() void;
@@ -33,7 +34,7 @@ pub const Process = struct {
     pub fn initialize(self: *Process, config: @import("launcher.zig").Image, template: []const u8, cpu: *X86, bridge: *imports.Bridge, modules: []const startup.Module) v.Error!void {
         self.* = .{ .config = config, .template = template, .checkpoint = try cpu.machine.checkpoint(), .bridge = bridge, .cpu = cpu, .modules = modules };
         errdefer self.checkpoint.deinit();
-        const executor: Executor = .{ .address_bits = if (config.guest64) 64 else 32, .context = self, .enter = enter, .invoke = invoke, .leave = leave };
+        const executor: Executor = .{ .address_bits = if (config.guest64) 64 else 32, .context = self, .enter = enter, .invoke = invoke, .leave = leave, .signal = signal };
         if (wani_pe_register_control_executor(&executor) != 0) return error.Capability;
     }
 
@@ -139,4 +140,14 @@ fn leave(context: *anyopaque) callconv(.c) void {
     thread.cpu.deinit();
     allocator.destroy(thread);
     if (LdrUnlockLoaderLock(0, cookie) != 0) @trap();
+}
+
+fn signal(context: *anyopaque, number: u32, handled: *u32) callconv(.c) u32 {
+    const thread: *Thread = @ptrCast(@alignCast(context));
+    const result = @import("signals.zig").raise(&thread.bridge, &thread.cpu.machine, number, true) catch |failure| {
+        if (failure == error.ProcessExit) ExitProcess(thread.bridge.exit_code orelse 1);
+        return v.modelStatus(failure);
+    };
+    handled.* = @intCast(result);
+    return 0;
 }
