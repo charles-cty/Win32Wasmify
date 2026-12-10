@@ -7,8 +7,8 @@ const Bridge = struct {
     crt: ?*crt.Process,
     guest64: bool,
     thread_base: u64,
-    exception_signals: [3]u64 = @splat(0),
-    invalid_handler: u64 = 0x3333,
+    thread_state: crt.Thread = .{ .invalid_handler = 0x3333 },
+    crt_domain: u32 = 1,
     locks: usize = 0,
     calls: usize = 0,
     arguments: [5]u64 = @splat(0),
@@ -17,6 +17,9 @@ const Bridge = struct {
     machine: *vm.Context,
     exit_code: ?u32 = null,
     transfer: bool = false,
+    pub fn crtThread(self: *Bridge) *crt.Thread {
+        return &self.thread_state;
+    }
     pub fn lockLoader(self: *Bridge) v.Error!void {
         self.locks += 1;
     }

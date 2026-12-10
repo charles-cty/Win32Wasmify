@@ -88,6 +88,16 @@ pub const Memory = struct {
         return if (self.shared_owner) |owner| owner.ownedMapping(address) else null;
     }
 
+    pub fn borrow(self: *Memory, address: u64, bytes: usize) Error!void {
+        if (bytes == 0) return error.InvalidModel;
+        const end = std.math.add(u64, address, bytes) catch return error.InvalidModel;
+        if (self.ownedMapping(address)) |entry| {
+            if (end <= entry.end) return;
+            return error.InvalidModel;
+        }
+        try self.mappings.append(self.allocator, .{ .start = address, .end = end, .permissions = .read_write });
+    }
+
     pub fn available(self: *const Memory, address: u64, bytes: usize) bool {
         _ = self;
         const end = std.math.add(u64, address, bytes) catch return false;

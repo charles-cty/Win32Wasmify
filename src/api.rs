@@ -61,6 +61,7 @@ pub struct Export {
     pub parameters: Vec<Parameter>,
     pub bindings: Vec<ExportName>,
     pub convention: Convention,
+    pub crt_domain: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -268,6 +269,9 @@ impl Api {
     pub fn id(self) -> u32 {
         self.0
     }
+    pub fn crt_domain(self) -> u32 {
+        catalog().exports[self.0 as usize].crt_domain
+    }
     pub fn bindings(self) -> &'static [ExportName] {
         &catalog().exports[self.0 as usize].bindings
     }
@@ -281,6 +285,7 @@ pub struct Binding {
     pub address: u64,
     pub api: Api,
     pub sdk_id: u32,
+    pub crt_domain: u32,
     pub parameters: &'static [Parameter],
     pub result: ResultKind,
     pub code: Vec<u8>,
@@ -437,6 +442,7 @@ pub(crate) fn table(
             address: base + (index * 16) as u64,
             api,
             sdk_id: api.id(),
+            crt_domain: api.crt_domain(),
             parameters,
             result: api.result(),
             code,

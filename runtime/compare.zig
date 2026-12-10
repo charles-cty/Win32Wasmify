@@ -25,9 +25,9 @@ const Array = struct {
 
     fn compare(self: Array, bridge: anytype, left: u64, right: u64) v.Error!i32 {
         const result = if (self.context) |context|
-            try bridge.runCallbackConvention(self.callback, &.{ context, left, right }, &.{ 0, 0, 0 }, false, null)
+            try bridge.runApplicationCallback(self.callback, &.{ context, left, right }, &.{ 0, 0, 0 })
         else
-            try bridge.runCallbackConvention(self.callback, &.{ left, right }, &.{ 0, 0 }, false, null);
+            try bridge.runApplicationCallback(self.callback, &.{ left, right }, &.{ 0, 0 });
         return @bitCast(@as(u32, @truncate(result)));
     }
 

@@ -40,6 +40,24 @@ architecture, calling convention and parameter representation. Explicit Wine
 ordinals are retained. Unnumbered names receive synthetic per-DLL ordinals;
 those values do not establish Windows system DLL ordinals. Architecture-specific
 aliases can select different implementations at the two PE widths.
+CRT entries also record their state domain: application UCRT, system UCRT
+(`_o_` exports), or MSVCRT. The domain is part of the bound API identity and
+SDK ABI. Public and private names can share an implementation while selecting
+different state. A public UCRT call made inside a system-domain callback keeps
+the system domain. Private calls select the system domain for their extent.
+Return and nonlocal callback transfer restore the suspended selection.
+Scope unwind crosses synthetic callback returns through their saved caller
+contexts, then continues through guest unwind metadata.
+
+Errno, thread locale data, allocation mode, invalid-parameter handlers and
+signal registrations use domain-selected state. Application type and exit
+queues remain shared, as observed on Windows. Array comparison and onexit
+callbacks reset to the application domain before executing guest code.
+Invalid-parameter callbacks preserve the active domain. Fresh control machines
+start in the application domain and use process-owned registrations.
+The native memory adapter borrows the SDK thread-data extent before returning
+its field pointers. The SDK owns allocation and release; guest accesses still
+check the declared extent and current VM protection.
 Synthetic PE images grow with their code and export data. Name and ordinal
 lookup use the same bindings as static imports. Static imports and local
 services receive AOT entries; other targets use host translation. Import entry
@@ -213,6 +231,10 @@ callback verifies all nine arguments, reads and writes LastError, and calls a
 second `CopyFileExW` with the same callback. Both destination files must match.
 
 `tools/test-sdk-wani.ps1` runs each PE width twice through Windows WANI.
+`tools/build-crt-domain-fixtures.sh` builds the public/private CRT domain test.
+Emit both widths with the native profile and run `tools/test-crt-domain-wani.ps1`.
+It checks normal calls and nonlocal transfers from invalid-parameter and
+comparison callbacks, twice for each width and mode.
 `tests/pe/control.c` checks real x86 console handlers during a pure computation
 loop, repeat delivery, handler order, separate thread identity/TEB and LastError.
 Build both PE widths with `tools/build-fixtures.sh`, emit each with the native

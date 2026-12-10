@@ -148,6 +148,15 @@ pub fn unwindFrames(bridge: anytype, machine: *vm.Context, target: u64, ip: u64,
         }
     } else {
         for (0..65536) |_| {
+            // A synthetic callback return has no guest unwind record. Resume
+            // the suspended API caller before walking its language scopes.
+            for (0..bridge.callback_depth) |index| {
+                if (context.pc() == bridge.callback_continuations[index]) {
+                    context = bridge.callback_origins[index];
+                    context.setReg(0, value);
+                    break;
+                }
+            }
             const pc = context.pc();
             const stack = context.stack();
             const function = try uw.find(machine, bridge.currentRegistry(), pc);

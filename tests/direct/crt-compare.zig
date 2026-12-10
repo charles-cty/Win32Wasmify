@@ -7,7 +7,8 @@ const v = vm.rt;
 const Bridge = struct {
     guest64: bool,
     crt: ?*crt.Process,
-    invalid_handler: u64 = 0,
+    crt_domain: u32 = 1,
+    thread_state: crt.Thread = .{},
     exit_code: ?u32 = null,
     machine: *vm.Context,
     calls: usize = 0,
@@ -17,6 +18,12 @@ const Bridge = struct {
     descending: bool = false,
     transfer: bool = false,
     nested: bool = false,
+    pub fn crtThread(self: *Bridge) *crt.Thread {
+        return &self.thread_state;
+    }
+    pub fn runApplicationCallback(self: *Bridge, address: u64, arguments: []const u64, widths: []const u8) v.Error!u64 {
+        return self.runCallbackConvention(address, arguments, widths, false, null);
+    }
 
     pub fn lockLoader(_: *Bridge) v.Error!void {}
     pub fn unlockLoader(_: *Bridge) void {}
@@ -110,7 +117,8 @@ test "comparison transfers stop writes and invalid parameters retain CRT behavio
         var machine: vm.Context = .{ .memory = .{ .allocator = std.testing.allocator } };
         defer machine.memory.deinit();
         try machine.memory.map(0x10000, &.{ 3, 1, 2 }, .read_write);
-        var process: crt.Process = .{ .invalid_handler = 9 };
+        var process: crt.Process = .{};
+        process.states[1].invalid_handler = 9;
         defer process.deinit(std.testing.allocator);
         var bridge: Bridge = .{ .guest64 = guest64, .crt = &process, .machine = &machine, .transfer = true };
         try std.testing.expectError(error.ContextTransfer, compare.sort(&bridge, &machine, &.{ 0x10000, 3, 1, 7 }, false));
@@ -143,7 +151,7 @@ test "comparison transfers stop writes and invalid parameters retain CRT behavio
         bridge.secure = false;
         try std.testing.expectError(error.Capability, compare.sort(&bridge, &machine, &.{ 0x10000, std.math.maxInt(u64), 2, 7 }, false));
         try std.testing.expectError(error.MemoryFault, compare.sort(&bridge, &machine, &.{ 0x10000, 2, 2, 7 }, false));
-        process.invalid_handler = 0;
+        process.states[1].invalid_handler = 0;
         try std.testing.expectError(error.ProcessExit, compare.sort(&bridge, &machine, &.{ 0, 1, 1, 7 }, false));
         try std.testing.expectEqual(@as(?u32, 0xc0000409), bridge.exit_code);
     }

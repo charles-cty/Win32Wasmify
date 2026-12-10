@@ -62,3 +62,18 @@ test "native low-address mappings require executor ownership" {
     try std.testing.expectEqual(@as(usize, 3), thread.fault.?.completed);
     try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3, 0x5a }, scalar_bytes[0..4]);
 }
+
+test "borrowed SDK storage exposes only its declared extent without owning release" {
+    var memory: mem.Memory = .{ .allocator = std.testing.allocator };
+    defer memory.mappings.deinit(std.testing.allocator);
+    try memory.borrow(0x8010000, 0x213);
+    try memory.borrow(0x8010000, 0x213);
+    try std.testing.expectEqual(@as(usize, 0), memory.allocations.items.len);
+    try std.testing.expectEqual(@as(usize, 1), memory.mappings.items.len);
+    try std.testing.expect(memory.mapping(0x800ffff) == null);
+    try std.testing.expect(memory.mapping(0x8010212) != null);
+    try std.testing.expect(memory.mapping(0x8010213) == null);
+    try memory.checkRange(0x801020f, 4, .read);
+    try std.testing.expectError(error.MemoryFault, memory.checkRange(0x8010210, 4, .read));
+    try std.testing.expectError(error.InvalidModel, memory.borrow(0x8010000, 0x214));
+}

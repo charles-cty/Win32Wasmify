@@ -11,6 +11,9 @@ const Bridge = struct {
     table: u64 = 0x10000,
     trace: std.ArrayList(u64) = .empty,
     locks: usize = 0,
+    pub fn runApplicationCallback(self: *Bridge, address: u64, args: []const u64, widths: []const u8) v.Error!u64 {
+        return self.runCallbackConvention(address, args, widths, false, null);
+    }
 
     pub fn lockLoader(self: *Bridge) v.Error!void {
         self.locks += 1;

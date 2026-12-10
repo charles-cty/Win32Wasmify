@@ -4,13 +4,17 @@ const v = @import("semantics.zig").rt;
 
 const Bridge = struct {
     crt: ?*crt.Process,
-    invalid_handler: u64 = 0,
+    crt_domain: u32 = 1,
+    thread_state: crt.Thread = .{},
     exit_code: ?u32 = null,
     calls: u32 = 0,
     address: u64 = 0,
     arguments: [5]u64 = @splat(0),
     locks: usize = 0,
     transfer: bool = false,
+    pub fn crtThread(self: *Bridge) *crt.Thread {
+        return &self.thread_state;
+    }
     pub fn lockLoader(self: *Bridge) v.Error!void {
         self.locks += 1;
     }
@@ -27,6 +31,22 @@ const Bridge = struct {
         return 0;
     }
 };
+
+test "CRT process handlers isolate domains and remain shared between threads" {
+    var process: crt.Process = .{};
+    var first: Bridge = .{ .crt = &process };
+    var second: Bridge = .{ .crt = &process };
+    for (1..4) |domain| {
+        first.crt_domain = @intCast(domain);
+        try std.testing.expectEqual(@as(u64, 0), try crt.invalidHandler(&first, 0x1000 + domain, false));
+        try std.testing.expectEqual(@as(u64, 0), try crt.purecallHandler(&first, 0x2000 + domain));
+    }
+    for (1..4) |domain| {
+        second.crt_domain = @intCast(domain);
+        try std.testing.expectEqual(@as(u64, 0x1000 + domain), try crt.invalidHandler(&second, null, false));
+        try std.testing.expectEqual(@as(u64, 0x2000 + domain), try crt.purecallHandler(&second, null));
+    }
+}
 
 test "invalid parameter handlers share process state and isolate thread overrides" {
     var process: crt.Process = .{};

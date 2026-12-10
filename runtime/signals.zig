@@ -23,9 +23,9 @@ fn exceptionIndex(number: u32) ?usize {
 }
 
 fn slot(bridge: anytype, number: u32) v.Error!*u64 {
-    if (exceptionIndex(number)) |index| return &bridge.exception_signals[index];
+    if (exceptionIndex(number)) |index| return &bridge.crtThread().exception_signals[index];
     const process = bridge.crt orelse return error.InvalidModel;
-    return &process.signals[number];
+    return &process.states[bridge.crt_domain].signals[number];
 }
 
 fn invalid(bridge: anytype) v.Error!void {
@@ -57,7 +57,7 @@ fn take(bridge: anytype, number: u32) v.Error!u64 {
 }
 
 pub fn pointers(bridge: anytype) u64 {
-    return bridge.thread_base + 0x1810;
+    return bridge.thread_base + 0x1810 + @as(u64, bridge.crt_domain - 1) * 0x20;
 }
 
 fn callback(bridge: anytype, machine: *vm.Context, handler: u64, number: u32, subtype: u32, address: u64) v.Error!void {
@@ -66,9 +66,10 @@ fn callback(bridge: anytype, machine: *vm.Context, handler: u64, number: u32, su
     try ex.putPointer(machine, bridge.guest64, current, address);
     defer ex.putPointer(machine, bridge.guest64, current, previous) catch @panic("Cannot restore CRT exception pointers");
     if (number == 8) {
-        const previous_code = try @import("unwind.zig").read(u32, machine, bridge.thread_base + 0x1818);
-        try @import("unwind.zig").write(u32, machine, bridge.thread_base + 0x1818, subtype);
-        defer @import("unwind.zig").write(u32, machine, bridge.thread_base + 0x1818, previous_code) catch @panic("Cannot restore CRT floating-point code");
+        const code_address = pointers(bridge) + 8;
+        const previous_code = try @import("unwind.zig").read(u32, machine, code_address);
+        try @import("unwind.zig").write(u32, machine, code_address, subtype);
+        defer @import("unwind.zig").write(u32, machine, code_address, previous_code) catch @panic("Cannot restore CRT floating-point code");
         _ = try bridge.runCallbackConvention(handler, &.{ number, subtype }, &.{ 4, 4 }, false, null);
     } else {
         _ = try bridge.runCallbackConvention(handler, &.{number}, &.{4}, false, null);

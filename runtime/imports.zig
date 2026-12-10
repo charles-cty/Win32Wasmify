@@ -85,15 +85,19 @@ pub const Api = enum {
     crt_quick_exit,
     sdk,
 };
-pub const Binding = struct { address: u64, api: Api, sdk_id: u32, parameters: []const abi.Parameter, result: abi.Result, code: []const u8 };
+pub const Binding = struct { address: u64, api: Api, sdk_id: u32, crt_domain: u32, parameters: []const abi.Parameter, result: abi.Result, code: []const u8 };
 const SdkContext = extern struct {
     address_bits: u32,
     context: *anyopaque,
     callback: *const fn (*anyopaque, u64, [*]const u64, [*]const u8, u32, *u64) callconv(.c) u32,
     callback_status: u32 = 0,
     invalid_parameter: ?*const fn (*anyopaque, [*]const u64) callconv(.c) u32 = null,
+    crt_domain: u32,
 };
 extern fn wani_pe_select_context(?*SdkContext) ?*SdkContext;
+extern fn wani_crt_select_domain(u32) u32;
+extern fn wani_crt_thread_data_get() ?*anyopaque;
+extern fn wani_crt_thread_data_bytes() usize;
 extern fn wani_initialize_guest() u32;
 extern fn wani_swap_last_error_storage(usize) usize;
 extern fn wani_pe_abi() u64;
@@ -119,10 +123,12 @@ pub const Bridge = struct {
     previous_loader_base: u64 = 0,
     exceptions: ?*exceptions.Process = null,
     crt: ?*@import("crt.zig").Process = null,
-    invalid_handler: u64 = 0,
-    exception_signals: [3]u64 = @splat(0),
+    crt_domain: u32 = 1,
+    crt_threads: [4]@import("crt.zig").Thread = @splat(.{}),
     callback_depth: usize = 0,
     callback_stacks: [64]u64 = @splat(0),
+    callback_origins: [64]@import("context.zig").Context = undefined,
+    callback_continuations: [64]u64 = undefined,
     transfer_depth: ?usize = null,
     exception_depth: usize = 0,
     dispatch_origin: ?*const Context = null,
@@ -133,6 +139,10 @@ pub const Bridge = struct {
     last_exception_code: u32 = 0,
     last_exception_address: u64 = 0,
     last_exception_parameter: u64 = 0,
+
+    pub fn crtThread(self: *Bridge) *@import("crt.zig").Thread {
+        return &self.crt_threads[self.crt_domain];
+    }
 
     pub fn lockLoader(self: *Bridge) v.Error!void {
         if (comptime profile.uses_sdk) {
@@ -230,6 +240,14 @@ pub const Bridge = struct {
             const previous_machine = self.active_machine;
             self.active_machine = machine;
             defer self.active_machine = previous_machine;
+            const previous_domain = self.crt_domain;
+            if (entry.crt_domain == 2 or entry.crt_domain == 3 or
+                (entry.crt_domain == 1 and self.crt_domain == 3)) self.crt_domain = entry.crt_domain;
+            defer self.crt_domain = previous_domain;
+            const previous_sdk_domain = if (comptime profile.uses_sdk) wani_crt_select_domain(self.crt_domain) else 0;
+            defer if (comptime profile.uses_sdk) {
+                _ = wani_crt_select_domain(previous_sdk_domain);
+            };
             const value = self.invoke(machine, entry, arguments) catch |failure| {
                 if (failure == error.ContextTransfer and self.transfer_depth == self.callback_depth) {
                     self.transfer_depth = null;
@@ -445,7 +463,7 @@ pub const Bridge = struct {
             .crt_signal => return @import("signals.zig").register(self, @truncate(args[0]), args[1]),
             .crt_raise => return @import("signals.zig").raise(self, machine, @truncate(args[0]), false),
             .crt_exception_pointers => return @import("signals.zig").pointers(self),
-            .crt_fpecode => return self.thread_base + 0x1818,
+            .crt_fpecode => return @import("signals.zig").pointers(self) + 8,
             .crt_filter_exe, .crt_filter_dll => return @import("signals.zig").filter(self, machine, @truncate(args[0]), args[1], api == .crt_filter_dll),
             .purecall_handler_get => return @import("crt.zig").purecallHandler(self, null),
             .purecall_handler_set => return @import("crt.zig").purecallHandler(self, args[0]),
@@ -587,11 +605,15 @@ pub const Bridge = struct {
         const previous = self.active_machine;
         self.active_machine = machine;
         defer self.active_machine = previous;
-        var context: SdkContext = .{ .address_bits = if (self.guest64) 64 else 32, .context = self, .callback = sdkCallback, .invalid_parameter = sdkInvalidParameter };
+        var context: SdkContext = .{ .address_bits = if (self.guest64) 64 else 32, .context = self, .callback = sdkCallback, .invalid_parameter = sdkInvalidParameter, .crt_domain = self.crt_domain };
         const previous_context = wani_pe_select_context(&context);
         defer _ = wani_pe_select_context(previous_context);
         var result: u64 = 0;
         const status = wani_pe_invoke(&context, id, args.ptr, @intCast(args.len), &result);
+        if (comptime @import("memory.zig").native64) {
+            if (wani_crt_thread_data_get()) |data|
+                try machine.memory.borrow(@intFromPtr(data), wani_crt_thread_data_bytes());
+        }
         if (context.callback_status != 0) return v.statusError(context.callback_status);
         if (status != 0) return v.statusError(status);
         return result;
@@ -616,14 +638,27 @@ pub const Bridge = struct {
         return self.runCallbackConvention(address, arguments, widths, true, null);
     }
 
+    pub fn runApplicationCallback(self: *Bridge, address: u64, arguments: []const u64, widths: []const u8) v.Error!u64 {
+        const previous_domain = self.crt_domain;
+        self.crt_domain = 1;
+        defer self.crt_domain = previous_domain;
+        const previous_sdk = if (comptime profile.uses_sdk) wani_crt_select_domain(1) else 0;
+        defer if (comptime profile.uses_sdk) {
+            _ = wani_crt_select_domain(previous_sdk);
+        };
+        return self.runCallbackConvention(address, arguments, widths, false, null);
+    }
+
     pub fn runCallbackConvention(self: *Bridge, address: u64, arguments: []const u64, widths: []const u8, callee_cleanup: bool, frame_pointer: ?u64) v.Error!u64 {
         const execution = self.execution orelse return error.InvalidModel;
         const machine = self.active_machine orelse return error.InvalidModel;
         if (self.callback_depth == self.callback_stacks.len) return error.Limit;
         self.callback_stacks[self.callback_depth] = try abi.register(machine, "rsp");
+        self.callback_origins[self.callback_depth] = try exceptions.captureCaller(machine, self.guest64, 0);
+        const continuation = execution.stop + 0x200;
+        self.callback_continuations[self.callback_depth] = continuation;
         self.callback_depth += 1;
         defer self.callback_depth -= 1;
-        const continuation = execution.stop + 0x200;
         var frame = try @import("callback.zig").Frame.beginConvention(machine, self.guest64, continuation, address, arguments, widths, callee_cleanup);
         defer frame.deinit();
         if (frame_pointer) |value| try machine.setScalarRegister("rbp", value);

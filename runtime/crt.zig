@@ -9,6 +9,16 @@ const mem = @import("memory.zig");
 const Table = struct { first: u64, last: u64, end: u64 };
 const Allocation = struct { address: u64, bytes: usize };
 
+pub const Thread = struct {
+    invalid_handler: u64 = 0,
+    exception_signals: [3]u64 = @splat(0),
+};
+pub const State = struct {
+    invalid_handler: u64 = 0,
+    purecall_handler: u64 = 0,
+    signals: [23]u64 = @splat(0),
+};
+
 extern fn _cexit() void;
 extern fn ExitProcess(u32) noreturn;
 extern fn wani_crt_dll_main(?*anyopaque, u32, ?*anyopaque) c_int;
@@ -24,9 +34,7 @@ pub const Process = struct {
     allocations: std.ArrayList(Allocation) = .empty,
     executing_tables: std.ArrayList(u64) = .empty,
     tls_callback: u64 = 0,
-    invalid_handler: u64 = 0,
-    purecall_handler: u64 = 0,
-    signals: [23]u64 = @splat(0),
+    states: [4]State = @splat(.{}),
     normal: std.ArrayList(u64) = .empty,
     quick: std.ArrayList(u64) = .empty,
 
@@ -42,7 +50,7 @@ pub fn invalidHandler(bridge: anytype, address: ?u64, thread: bool) v.Error!u64 
     try bridge.lockLoader();
     defer bridge.unlockLoader();
     const process = bridge.crt orelse return error.InvalidModel;
-    const slot = if (thread) &bridge.invalid_handler else &process.invalid_handler;
+    const slot = if (thread) &bridge.crtThread().invalid_handler else &process.states[bridge.crt_domain].invalid_handler;
     const previous = slot.*;
     if (address) |value| slot.* = value;
     return previous;
@@ -71,8 +79,9 @@ pub fn purecallHandler(bridge: anytype, address: ?u64) v.Error!u64 {
     try bridge.lockLoader();
     defer bridge.unlockLoader();
     const process = bridge.crt orelse return error.InvalidModel;
-    const previous = process.purecall_handler;
-    if (address) |value| process.purecall_handler = value;
+    const state = &process.states[bridge.crt_domain];
+    const previous = state.purecall_handler;
+    if (address) |value| state.purecall_handler = value;
     return previous;
 }
 
@@ -219,7 +228,7 @@ pub fn executeTable(bridge: anytype, machine: *vm.Context, address: u64) v.Error
         const callback = try exceptions.pointer(machine, bridge.guest64, table.last);
         try exceptions.putPointer(machine, bridge.guest64, table.last, 0);
         try writeTable(bridge, machine, address, table);
-        if (callback != 0) _ = try bridge.runCallbackConvention(callback, &.{}, &.{}, false, null);
+        if (callback != 0) _ = try bridge.runApplicationCallback(callback, &.{}, &.{});
         // Re-read after callbacks: registration, recursion and nonlocal transfers
         // can change the table or replace its allocation.
     }
@@ -267,7 +276,7 @@ pub fn cleanup(bridge: anytype, quick: bool) v.Error!u64 {
             }
             return 0;
         };
-        _ = try bridge.runCallbackConvention(address, &.{}, &.{}, false, null);
+        _ = try bridge.runApplicationCallback(address, &.{}, &.{});
     }
     return error.Limit;
 }

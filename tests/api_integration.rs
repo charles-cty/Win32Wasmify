@@ -28,7 +28,10 @@ fn crt_aliases_retain_handle_adapters_and_guest_initialization_services() {
             "_dup",
             "_setmode",
         ] {
-            assert_eq!(find(name), find(&format!("_o_{name}")));
+            assert_ne!(find(name), find(&format!("_o_{name}")));
+            assert_eq!(find(name).name(), find(&format!("_o_{name}")).name());
+            assert_eq!(find(name).crt_domain(), 1);
+            assert_eq!(find(&format!("_o_{name}")).crt_domain(), 2);
         }
         assert!(matches!(
             find("_open_osfhandle").parameters(),
@@ -65,10 +68,19 @@ fn crt_exit_imports_select_guest_cleanup_or_immediate_termination() {
             .unwrap()
         };
         assert_eq!(find("_Exit"), find("_exit"));
-        assert_eq!(find("_o__purecall"), find("_purecall"));
-        assert_eq!(find("_o__seh_filter_exe"), find("_seh_filter_exe"));
-        assert_eq!(find("_o__seh_filter_dll"), find("_seh_filter_dll"));
+        assert_ne!(find("_o__purecall"), find("_purecall"));
+        assert_eq!(find("_o__purecall").name(), find("_purecall").name());
+        assert_ne!(find("_o__seh_filter_exe"), find("_seh_filter_exe"));
         assert_eq!(
+            find("_o__seh_filter_exe").name(),
+            find("_seh_filter_exe").name()
+        );
+        assert_ne!(find("_o__seh_filter_dll"), find("_seh_filter_dll"));
+        assert_eq!(
+            find("_o__seh_filter_dll").name(),
+            find("_seh_filter_dll").name()
+        );
+        assert_ne!(
             find("_o__initialize_onexit_table"),
             find("_initialize_onexit_table")
         );
@@ -134,7 +146,7 @@ fn crt_exit_imports_select_guest_cleanup_or_immediate_termination() {
         )
         .unwrap();
         assert_eq!(serde_json::to_value(invalid).unwrap(), "invalid_parameter");
-        assert_eq!(
+        assert_ne!(
             find("_o__invalid_parameter_noinfo"),
             find("_invalid_parameter_noinfo")
         );
@@ -208,15 +220,15 @@ fn crt_modes_keep_forwarding_targets_and_sdk_ownership() {
             Api::find(architecture, library, &ImportSymbol::Name(name.into())).unwrap()
         };
         let app_type = find("ucrtbase.dll", "_set_app_type");
-        assert_eq!(app_type, find("ucrtbase.dll", "_o__set_app_type"));
-        assert_eq!(app_type, find("msvcrt.dll", "__set_app_type"));
+        assert_ne!(app_type, find("ucrtbase.dll", "_o__set_app_type"));
+        assert_ne!(app_type, find("msvcrt.dll", "__set_app_type"));
         for name in ["_set_app_type", "_set_new_mode", "_query_new_mode"] {
             let api = find("ucrtbase.dll", name);
             assert_eq!(api.convention(), Convention::Cdecl);
             assert!(!api.portable());
             assert_eq!(serde_json::to_value(api).unwrap(), "sdk");
         }
-        assert_eq!(
+        assert_ne!(
             find("ucrtbase.dll", "_set_new_mode"),
             find("ucrtbase.dll", "_o__set_new_mode")
         );
@@ -238,8 +250,13 @@ fn crt_comparison_aliases_select_guest_cdecl_services() {
                 Api::find(architecture, library, &ImportSymbol::Name(name.into())).unwrap()
             };
             let api = find("ucrtbase.dll", name);
-            assert_eq!(api, find("ucrtbase.dll", &format!("_o_{name}")));
-            assert_eq!(api, find("msvcrt.dll", name));
+            assert_ne!(api, find("ucrtbase.dll", &format!("_o_{name}")));
+            assert_eq!(
+                api.name(),
+                find("ucrtbase.dll", &format!("_o_{name}")).name()
+            );
+            assert_ne!(api, find("msvcrt.dll", name));
+            assert_eq!(api.name(), find("msvcrt.dll", name).name());
             assert_eq!(api.convention(), Convention::Cdecl);
             assert!(api.portable());
             assert_eq!(serde_json::to_value(api).unwrap(), service);

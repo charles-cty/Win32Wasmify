@@ -1,0 +1,17 @@
+LIBRARY ucrtbase.dll
+EXPORTS
+_errno
+_o__errno
+_set_errno
+_get_errno
+_o__set_errno
+_set_new_mode
+_o__set_new_mode
+_query_new_mode
+_set_invalid_parameter_handler
+_o__set_invalid_parameter_handler
+_get_invalid_parameter_handler
+_o__get_invalid_parameter_handler
+_o_qsort
+_configthreadlocale
+_o__configthreadlocale
