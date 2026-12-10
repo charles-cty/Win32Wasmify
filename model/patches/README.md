@@ -15,3 +15,9 @@ permission for `Read_plain`. Instruction decoding, address translation, byte
 order, access order, and architectural state remain model operations. The C
 reference uses the same patched model; its default memory runtime does not
 enforce virtual mapping permissions.
+
+`sse-aligned-move.patch` supplies legacy MOVDQA load and store dispatch through
+the model's 128-bit move operations. Memory operands require 16-byte linear
+alignment, including the selected segment base. Register moves retain the
+upper vector bits. The user execution profiles enable CR4.OSFXSR and
+CR4.OSXMMEXCPT for SSE state management.

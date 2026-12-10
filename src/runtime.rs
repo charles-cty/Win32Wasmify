@@ -56,6 +56,7 @@ impl<'a> X86<'a> {
         );
         runtime.configure("app_view", 1.into())?;
         runtime.configure("rflags", 2.into())?;
+        runtime.configure("cr4", 0x600u32.into())?;
         Ok(runtime)
     }
 
@@ -67,6 +68,7 @@ impl<'a> X86<'a> {
         runtime.configure("set64bit", 1.into())?;
         runtime.configure("app_view", 1.into())?;
         runtime.configure("rflags", 2.into())?;
+        runtime.configure("cr4", 0x600u32.into())?;
         Ok(runtime)
     }
 

@@ -34,6 +34,38 @@ fn zouter(zvalue) {
 "#;
 
 #[test]
+fn list_storage_starts_at_nil_while_scalar_reads_require_initialization() {
+    let program = Program::parse(
+        r#"
+val zcons = "cons" : (%i, %list(%i)) -> %list(%i)
+val zliteral : (%unit) -> %list(%i)
+fn zliteral(zignored) {
+    zitems : %list(%i);
+    zitems = zcons(37, zitems);
+    zitems = zcons(13, zitems);
+    return = zitems;
+    end;
+}
+val zbad : (%unit) -> %i
+fn zbad(zignored) {
+    zunset : %i;
+    return = zunset;
+    end;
+}
+"#,
+    )
+    .unwrap();
+    let mut machine = Machine::new(&program).unwrap();
+    assert_eq!(
+        machine.call_checked("literal", vec![Value::Unit]).unwrap(),
+        Value::List(vec![Value::Integer(13.into()), Value::Integer(37.into())])
+    );
+    assert!(
+        matches!(machine.call_checked("bad", vec![Value::Unit]).unwrap_err().kind, win32wasmify::execute::FailureKind::InvalidModel(message) if message.contains("read before initialization"))
+    );
+}
+
+#[test]
 fn jib_constructor_test_uses_mismatch_polarity() {
     let program = Program::parse(MODEL).unwrap();
     let mut machine = Machine::new(&program).unwrap();

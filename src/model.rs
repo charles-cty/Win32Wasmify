@@ -498,7 +498,19 @@ impl Adapter<'_> {
             .map(|instruction| {
                 let (kind, origin) = match instruction {
                     Instr::Decl(id, ty, loc) => {
-                        (InstructionKind::Declare(self.id(id), self.ty(&ty)), loc)
+                        let ty = self.ty(&ty);
+                        // Jib list storage is created as nil by the C backend.
+                        // Literal construction then conses onto that same variable.
+                        let kind = if matches!(ty, Type::List(_)) {
+                            InstructionKind::Initialize(
+                                self.id(id),
+                                ty.clone(),
+                                Expression::Constant(ty.clone(), crate::value::Value::List(vec![])),
+                            )
+                        } else {
+                            InstructionKind::Declare(self.id(id), ty)
+                        };
+                        (kind, loc)
                     }
                     Instr::Init(id, ty, value, loc) => (
                         InstructionKind::Initialize(
