@@ -42,6 +42,23 @@ failure. In particular, explicit `ExceptionNestedException` and
 software exceptions and C++ rethrows use the ordinary callback transfer path.
 These limits also apply when an exception originates in a callback.
 
+## CRT initialization and descriptor adapters
+
+`_initterm` and `_initterm_e` read guest-width function-pointer tables and call
+each non-null entry with the guest cdecl convention. Each entry is read after
+the previous callback returns, so a constructor can change a later entry or
+run a nested table. `_initterm_e` returns the first nonzero 32-bit callback
+result. Empty and reversed ranges call no functions. An exception or nonlocal
+jump from an initializer uses the same callback transfer path as other guest
+upcalls.
+
+The SDK discovers ordinary CRT aliases from the pinned export specifications
+and public headers. `_open_osfhandle` and `_get_osfhandle` use explicit handle
+adapters: the former consumes a decoded PE handle, and the latter returns an
+encoded handle. Closing the CRT descriptor closes the associated handle;
+duplicating a descriptor retains independent ownership. Declaration visibility
+does not enable direct native calls through guest callback pointers.
+
 ## Delay resolution
 
 PE mapping validates delay descriptors, named and ordinal thunks, optional bound
@@ -72,3 +89,6 @@ Its input directory contains `delay32.wasm`, `delay64.wasm`, `exception32.wasm`,
 `exception64.wasm`, `cpp-exception32.wasm` and `cpp-exception64.wasm`, built with
 `wani-native64`. Use Windows-local paths for the runtime, compiler service,
 model, applications and test working directory.
+The optional `-Names @('exception','crt-alias')` selection also checks CRT
+initialization upcalls and the `crt-alias32.wasm` / `crt-alias64.wasm` fixtures.
+The alias fixture output must contain the bytes `41 80 13`.

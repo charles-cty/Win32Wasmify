@@ -50,6 +50,8 @@ pub const Api = enum {
     cxx_frame_handler,
     current_exception,
     current_exception_context,
+    initterm,
+    initterm_e,
     sdk,
 };
 pub const Binding = struct { address: u64, api: Api, sdk_id: u32, parameters: []const abi.Parameter, result: abi.Result, code: []const u8 };
@@ -395,6 +397,7 @@ pub const Bridge = struct {
                 try @import("seh.zig").localUnwind(self, machine, args[1], @truncate(args[2]), args[0]);
                 return 0;
             },
+            .initterm, .initterm_e => return @import("crt.zig").initialize(self, machine, args[0], args[1], api == .initterm_e),
             .cxx_throw => return @import("cpp.zig").raise(self, machine, args[0], args[1]),
             .cxx_frame_handler => return @import("cpp.zig").handler(self, machine, args),
             .current_exception, .current_exception_context => {

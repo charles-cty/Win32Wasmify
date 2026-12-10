@@ -11,6 +11,12 @@ for architecture in x86 x86_64; do
         -fno-builtin -O2 -nostdlib tests/pe/image.c -Wl,-e,entry \
         -Wl,--subsystem,console -o "build/fixtures/image$width.exe"
     if [[ $architecture == x86 ]]; then machine=i386; else machine=i386:x86-64; fi
+    zig dlltool -m "$machine" -d tests/pe/crt-alias.def -l "build/fixtures/crt-alias$width.lib"
+    zig dlltool -k -m "$machine" -d "tests/pe/crt-alias-kernel32-$width.def" -l "build/fixtures/crt-alias-kernel32$width.lib"
+    zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector \
+        -fno-builtin -mno-sse -mno-sse2 -O1 -nostdlib tests/pe/crt-alias.c \
+        "build/fixtures/crt-alias$width.lib" "build/fixtures/crt-alias-kernel32$width.lib" \
+        -Wl,-e,entry -o "build/fixtures/crt-alias$width.exe"
     for library in kernel32 msvcrt ntdll; do
         zig dlltool -k -m "$machine" -d "tests/pe/auto-$library.def" -l "build/fixtures/auto-$library$width.lib"
     done

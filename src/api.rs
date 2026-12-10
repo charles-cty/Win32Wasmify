@@ -169,6 +169,8 @@ impl Serialize for Api {
                 "RtlUnwind" => "unwind",
                 "RtlUnwindEx" => "unwind_ex",
                 "__C_specific_handler" => "c_specific_handler",
+                "_initterm" => "initterm",
+                "_initterm_e" => "initterm_e",
                 "_setjmp" | "_setjmpex" => "setjmp",
                 "_setjmp3" => "setjmp3",
                 "longjmp" => "longjmp",

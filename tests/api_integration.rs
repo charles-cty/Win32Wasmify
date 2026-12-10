@@ -9,6 +9,49 @@ fn root() -> PathBuf {
 }
 
 #[test]
+fn crt_aliases_retain_handle_adapters_and_guest_initialization_services() {
+    use win32wasmify::api::{Convention, Parameter, ResultKind};
+    use win32wasmify::pe::Architecture;
+    for architecture in [Architecture::X86, Architecture::X64] {
+        let find = |name: &str| {
+            Api::find(
+                architecture,
+                "ucrtbase.dll",
+                &ImportSymbol::Name(name.into()),
+            )
+            .unwrap()
+        };
+        for name in [
+            "_open_osfhandle",
+            "_get_osfhandle",
+            "_close",
+            "_dup",
+            "_setmode",
+        ] {
+            assert_eq!(find(name), find(&format!("_o_{name}")));
+        }
+        assert!(matches!(
+            find("_open_osfhandle").parameters(),
+            [Parameter::Handle, Parameter::U32]
+        ));
+        assert!(matches!(
+            find("_get_osfhandle").result(),
+            ResultKind::Handle
+        ));
+        assert!(matches!(find("_time32").result(), ResultKind::U32));
+        for (name, service) in [("_initterm", "initterm"), ("_initterm_e", "initterm_e")] {
+            let api = find(name);
+            assert_eq!(api.convention(), Convention::Cdecl);
+            assert!(api.portable());
+            assert_eq!(
+                serde_json::to_string(&api).unwrap(),
+                format!("\"{service}\"")
+            );
+        }
+    }
+}
+
+#[test]
 fn ordinary_sdk_imports_preserve_cdecl_and_dll_identity() {
     use win32wasmify::api::Convention;
     for name in ["GetCurrentProcess", "GetCurrentProcessId", "GetProcessHeap"] {

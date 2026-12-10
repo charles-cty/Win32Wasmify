@@ -1,0 +1,5 @@
+LIBRARY kernel32.dll
+EXPORTS
+CreateFileW@28
+GetLastError@0
+GetFileType@4

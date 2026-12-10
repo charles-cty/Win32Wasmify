@@ -1,6 +1,8 @@
 LIBRARY msvcrt.dll
 EXPORTS
 _setjmp
+_initterm
+_initterm_e
 longjmp
 _except_handler3
 _except_handler4_common

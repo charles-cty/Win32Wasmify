@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory)][string]$WorkDirectory,
     [string]$ZigDirectory,
     [string]$LinkerDirectory,
-    [string]$OptimizerDirectory
+    [string]$OptimizerDirectory,
+    [string[]]$Names = @('delay','exception','cpp-exception')
 )
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
@@ -24,10 +25,11 @@ New-Item -ItemType Directory -Force $WorkDirectory | Out-Null
 Set-Location -LiteralPath $WorkDirectory
 [Environment]::CurrentDirectory = $WorkDirectory
 foreach ($width in @(32,64)) {
-    foreach ($name in @('delay','exception','cpp-exception')) {
+    foreach ($name in $Names) {
         $application = Join-Path $ApplicationsDirectory "$name$width.wasm"
         $work = Join-Path $WorkDirectory "$name$width"
         New-Item -ItemType Directory -Force (Join-Path $work 'app') | Out-Null
+        New-Item -ItemType Directory -Force (Join-Path $work 'output') | Out-Null
         $arguments = @('run', $application, '--mount', 'C:\', $work, '--cwd', 'C:\',
             '--memory-mib', '256', '--gas', '50000000000', '--timeout-ms', '300000', '--cache', 'off',
             '--translator', $Translator, '--translation-model', $Model,
@@ -38,6 +40,10 @@ foreach ($width in @(32,64)) {
             $code = $LASTEXITCODE
             $PSNativeCommandUseErrorActionPreference = $true
             if ($code -ne 13) { throw "$name$width iteration $iteration returned $code; expected 13." }
+            if ($name -eq 'crt-alias') {
+                $bytes = [Convert]::ToHexString([IO.File]::ReadAllBytes((Join-Path $work 'output\crt-alias.bin')))
+                if ($bytes -cne '418013') { throw "CRT alias output differs: $bytes" }
+            }
             "GUEST`t$name`t$width`t$iteration`t$code"
         }
     }

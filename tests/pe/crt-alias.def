@@ -1,0 +1,12 @@
+LIBRARY ucrtbase.dll
+EXPORTS
+_time32
+_o__open_osfhandle
+_o__get_osfhandle
+_o__close
+_o__dup
+_o__setmode
+_o__write
+_o__read
+_o__lseek
+_o__tell

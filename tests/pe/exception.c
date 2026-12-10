@@ -26,11 +26,49 @@ __declspec(dllimport) void __stdcall RtlCaptureContext(void*);
 __declspec(dllimport) int __stdcall NtContinue(void*, uint);
 __declspec(dllimport) __attribute__((returns_twice)) int _setjmp(void*, void*);
 __declspec(dllimport) __attribute__((noreturn)) void longjmp(void*, int);
+typedef void (__cdecl *Initializer)(void);
+typedef int (__cdecl *CheckedInitializer)(void);
+__declspec(dllimport) void __cdecl _initterm(Initializer*, Initializer*);
+__declspec(dllimport) int __cdecl _initterm_e(CheckedInitializer*, CheckedInitializer*);
 
 static volatile uint sequence, continued, mode, stage, finally_count;
 static void* removable;
 static __declspec(align(16)) unsigned char saved[1232];
 static __declspec(align(16)) unsigned char jump[256];
+static volatile uint initialized;
+static Initializer mutable_initializers[3];
+static void init_second(void) { initialized = initialized * 10 + 2; }
+static void init_third(void) { initialized = initialized * 10 + 3; }
+static void init_first(void)
+{
+    initialized = initialized * 10 + 1;
+    mutable_initializers[1] = init_third;
+    Initializer nested[] = {0, init_second};
+    _initterm(nested, nested + 2);
+}
+static int init_ok(void) { initialized = initialized * 10 + 4; return 0; }
+static int init_failure(void) { initialized = initialized * 10 + 5; return -37; }
+static int init_after_failure(void) { initialized = 99; return 0; }
+static void init_jump(void)
+{
+    RaiseException(0xe1230043, 0, 0, 0);
+    stage = 99;
+}
+static void init_after_jump(void) { stage = 99; }
+static int initialization_tables(void)
+{
+    mutable_initializers[0] = init_first;
+    mutable_initializers[1] = init_after_jump;
+    mutable_initializers[2] = 0;
+    _initterm(0, 0);
+    _initterm(mutable_initializers + 3, mutable_initializers);
+    _initterm(mutable_initializers, mutable_initializers + 3);
+    if (initialized != 123) return 71;
+    CheckedInitializer checked[] = {0, init_ok, 0, init_failure, init_after_failure};
+    if (_initterm_e(checked, checked + 5) != -37 || initialized != 12345) return 72;
+    if (_initterm_e(checked, checked) != 0 || initialized != 12345) return 73;
+    return 13;
+}
 
 #if !defined(_WIN64)
 __declspec(dllimport) uint __cdecl _except_handler4_common(uint*, void*, Record*, void*, void*, void*);
@@ -127,6 +165,8 @@ __declspec(noinline) static int scopes(void)
 
 int entry(void)
 {
+    const int initialization_result = initialization_tables();
+    if (initialization_result != 13) return initialization_result;
     void* observer = AddVectoredExceptionHandler(0, observe);
     void* catcher = AddVectoredExceptionHandler(0, resume);
     removable = AddVectoredExceptionHandler(1, observe);
@@ -150,9 +190,11 @@ int entry(void)
     if (stage != 1) return 24;
     mode = 3;
     if (_setjmp(jump, 0) == 0) {
-        RaiseException(0xe1230043, 0, 0, 0);
+        Initializer escaping[] = {init_jump, init_after_jump};
+        _initterm(escaping, escaping + 2);
         return 25;
     }
+    if (stage != 1) return 74;
     mode = 0;
 #if defined(_WIN64)
     const int unwind_result = unwind_boundaries();

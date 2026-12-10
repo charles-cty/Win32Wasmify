@@ -102,6 +102,7 @@ fn emit_units(
         ("exceptions.zig", include_str!("../runtime/exceptions.zig")),
         ("seh.zig", include_str!("../runtime/seh.zig")),
         ("cpp.zig", include_str!("../runtime/cpp.zig")),
+        ("crt.zig", include_str!("../runtime/crt.zig")),
         ("loader.zig", include_str!("../runtime/loader.zig")),
         ("flow.zig", include_str!("../runtime/flow.zig")),
         (
