@@ -56,6 +56,13 @@ pub const Api = enum {
     crt_table_initialize,
     crt_table_register,
     crt_table_execute,
+    invalid_parameter,
+    invalid_parameter_noinfo,
+    invalid_parameter_noreturn,
+    invalid_handler_get,
+    invalid_handler_set,
+    invalid_thread_handler_get,
+    invalid_thread_handler_set,
     crt_atexit,
     crt_onexit,
     crt_at_quick_exit,
@@ -71,7 +78,9 @@ const SdkContext = extern struct {
     context: *anyopaque,
     callback: *const fn (*anyopaque, u64, [*]const u64, [*]const u8, u32, *u64) callconv(.c) u32,
     callback_status: u32 = 0,
+    invalid_parameter: ?*const fn (*anyopaque, [*]const u64) callconv(.c) u32 = null,
 };
+extern fn wani_pe_select_context(?*SdkContext) ?*SdkContext;
 extern fn wani_initialize_guest() u32;
 extern fn wani_swap_last_error_storage(usize) usize;
 extern fn wani_pe_abi() u64;
@@ -97,6 +106,7 @@ pub const Bridge = struct {
     previous_loader_base: u64 = 0,
     exceptions: ?*exceptions.Process = null,
     crt: ?*@import("crt.zig").Process = null,
+    invalid_handler: u64 = 0,
     callback_depth: usize = 0,
     callback_stacks: [64]u64 = @splat(0),
     transfer_depth: ?usize = null,
@@ -414,6 +424,10 @@ pub const Bridge = struct {
             .crt_table_initialize => return @import("crt.zig").initializeTable(self, machine, args[0]),
             .crt_table_register => return @import("crt.zig").registerTable(self, machine, args[0], args[1]),
             .crt_table_execute => return @import("crt.zig").executeTable(self, machine, args[0]),
+            .invalid_parameter => return @import("crt.zig").invalidParameter(self, args, false),
+            .invalid_parameter_noinfo, .invalid_parameter_noreturn => return @import("crt.zig").invalidParameter(self, &.{ 0, 0, 0, 0, 0 }, api == .invalid_parameter_noreturn),
+            .invalid_handler_get, .invalid_thread_handler_get => return @import("crt.zig").invalidHandler(self, null, api == .invalid_thread_handler_get),
+            .invalid_handler_set, .invalid_thread_handler_set => return @import("crt.zig").invalidHandler(self, args[0], api == .invalid_thread_handler_set),
             .crt_atexit, .crt_onexit, .crt_at_quick_exit => return @import("crt.zig").registerExit(self, args[0], api == .crt_at_quick_exit, api == .crt_onexit),
             .crt_cexit => return @import("crt.zig").cleanup(self, false),
             .crt_c_exit => return 0,
@@ -549,9 +563,12 @@ pub const Bridge = struct {
         const previous = self.active_machine;
         self.active_machine = machine;
         defer self.active_machine = previous;
-        var context: SdkContext = .{ .address_bits = if (self.guest64) 64 else 32, .context = self, .callback = sdkCallback };
+        var context: SdkContext = .{ .address_bits = if (self.guest64) 64 else 32, .context = self, .callback = sdkCallback, .invalid_parameter = sdkInvalidParameter };
+        const previous_context = wani_pe_select_context(&context);
+        defer _ = wani_pe_select_context(previous_context);
         var result: u64 = 0;
         const status = wani_pe_invoke(&context, id, args.ptr, @intCast(args.len), &result);
+        if (context.callback_status != 0) return v.statusError(context.callback_status);
         if (status != 0) return v.statusError(status);
         return result;
     }
@@ -559,6 +576,15 @@ pub const Bridge = struct {
     fn sdkCallback(user_context: *anyopaque, address: u64, arguments: [*]const u64, widths: [*]const u8, count: u32, result: *u64) callconv(.c) u32 {
         const self: *Bridge = @ptrCast(@alignCast(user_context));
         result.* = self.runCallback(address, arguments[0..count], widths[0..count]) catch |failure| return v.modelStatus(failure);
+        return 0;
+    }
+
+    fn sdkInvalidParameter(user_context: *anyopaque, arguments: [*]const u64) callconv(.c) u32 {
+        const self: *Bridge = @ptrCast(@alignCast(user_context));
+        // Release SDK parameter checks supply no diagnostic strings. A future
+        // SDK build with such strings needs guest-width string storage.
+        if (arguments[0] != 0 or arguments[1] != 0 or arguments[2] != 0) return v.modelStatus(error.Capability);
+        _ = @import("crt.zig").invalidParameter(self, arguments[0..5], false) catch |failure| return v.modelStatus(failure);
         return 0;
     }
 

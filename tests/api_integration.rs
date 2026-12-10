@@ -81,6 +81,21 @@ fn crt_exit_imports_select_guest_cleanup_or_immediate_termination() {
             ("_initialize_onexit_table", "crt_table_initialize"),
             ("_register_onexit_function", "crt_table_register"),
             ("_execute_onexit_table", "crt_table_execute"),
+            ("_invalid_parameter_noinfo", "invalid_parameter_noinfo"),
+            (
+                "_invalid_parameter_noinfo_noreturn",
+                "invalid_parameter_noreturn",
+            ),
+            ("_get_invalid_parameter_handler", "invalid_handler_get"),
+            ("_set_invalid_parameter_handler", "invalid_handler_set"),
+            (
+                "_get_thread_local_invalid_parameter_handler",
+                "invalid_thread_handler_get",
+            ),
+            (
+                "_set_thread_local_invalid_parameter_handler",
+                "invalid_thread_handler_set",
+            ),
             (
                 "_register_thread_local_exe_atexit_callback",
                 "register_tls_atexit",
@@ -100,6 +115,17 @@ fn crt_exit_imports_select_guest_cleanup_or_immediate_termination() {
         assert!(onexit.portable());
         assert_eq!(onexit.convention(), Convention::Cdecl);
         assert_eq!(serde_json::to_value(onexit).unwrap(), "crt_onexit");
+        let invalid = Api::find(
+            architecture,
+            "msvcrt.dll",
+            &ImportSymbol::Name("_invalid_parameter".into()),
+        )
+        .unwrap();
+        assert_eq!(serde_json::to_value(invalid).unwrap(), "invalid_parameter");
+        assert_eq!(
+            find("_o__invalid_parameter_noinfo"),
+            find("_invalid_parameter_noinfo")
+        );
     }
 }
 

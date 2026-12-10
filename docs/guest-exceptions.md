@@ -93,6 +93,24 @@ and releases the execution lock. Table fields and empty sentinels are opaque;
 they are not native UCRT's process-cookie encoded pointers. Application code
 must use the table services for registration and execution.
 
+Invalid-parameter handlers use process-wide registration with an optional
+per-thread override. Getters read the selected registration; setters return its
+previous handler address. Clearing the thread override restores process-handler
+selection. Guest handlers receive five arguments through the guest cdecl
+convention and run after the
+registration lock is released. They can call the SDK again or transfer control
+through the existing exception path.
+
+The SDK selects a borrowed thread context around each PE call. Wine's implicit
+CRT checks use this context to reach the registered guest handler, including
+nested SDK calls. Release checks supply null diagnostic strings. A check with
+SDK-owned diagnostic strings returns a capability failure until string copying
+is available. Direct `_invalid_parameter` calls pass guest string pointers.
+The invalid-descriptor `_read` adapter sets EBADF before the callback and also
+checks zero-length reads. Other implicit checks follow the pinned Wine paths.
+Missing handlers and a returning `_invalid_parameter_noinfo_noreturn` handler
+terminate with `0xc0000409` and bypass stream cleanup.
+
 ## Delay resolution
 
 PE mapping validates delay descriptors, named and ordinal thunks, optional bound
@@ -137,3 +155,8 @@ null callbacks, preserved initialization, independent tables, 70 registrations,
 copying a table before execution and callback registration during execution.
 `cargo test --test crt_table_runtime` checks structured randomized LIFO sequences
 at growth boundaries, guest allocation cleanup and interrupted callback state.
+The `crt-invalid-direct32` and `crt-invalid-direct64` standard fixtures check
+handler registration, precedence and clearing. `tools/test-crt-invalid-wani.ps1`
+runs `crt-invalid32.wasm` and `crt-invalid64.wasm` twice in four modes. These
+check nested implicit SDK failures, errno, untouched output bytes, missing
+handlers and the noreturn entry point against native Windows exit codes.

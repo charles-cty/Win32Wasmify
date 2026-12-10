@@ -1,0 +1,10 @@
+LIBRARY ucrtbase.dll
+EXPORTS
+_invalid_parameter_noinfo
+_invalid_parameter_noinfo_noreturn
+_set_invalid_parameter_handler
+_get_invalid_parameter_handler
+_set_thread_local_invalid_parameter_handler
+_get_thread_local_invalid_parameter_handler
+_read
+_get_errno

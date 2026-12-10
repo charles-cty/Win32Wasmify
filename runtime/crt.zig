@@ -24,6 +24,7 @@ pub const Process = struct {
     allocations: std.ArrayList(Allocation) = .empty,
     executing_tables: std.ArrayList(u64) = .empty,
     tls_callback: u64 = 0,
+    invalid_handler: u64 = 0,
     normal: std.ArrayList(u64) = .empty,
     quick: std.ArrayList(u64) = .empty,
 
@@ -34,6 +35,31 @@ pub const Process = struct {
         self.quick.deinit(allocator);
     }
 };
+
+pub fn invalidHandler(bridge: anytype, address: ?u64, thread: bool) v.Error!u64 {
+    try bridge.lockLoader();
+    defer bridge.unlockLoader();
+    const process = bridge.crt orelse return error.InvalidModel;
+    const slot = if (thread) &bridge.invalid_handler else &process.invalid_handler;
+    const previous = slot.*;
+    if (address) |value| slot.* = value;
+    return previous;
+}
+
+pub fn failFast(bridge: anytype) v.Error!u64 {
+    bridge.exit_code = 0xc0000409;
+    if (comptime profile.uses_sdk) ExitProcess(0xc0000409);
+    return error.ProcessExit;
+}
+
+pub fn invalidParameter(bridge: anytype, arguments: []const u64, noreturn_: bool) v.Error!u64 {
+    const local = try invalidHandler(bridge, null, true);
+    const handler = if (local != 0) local else try invalidHandler(bridge, null, false);
+    if (handler == 0) return failFast(bridge);
+    _ = try bridge.runCallbackConvention(handler, arguments, &.{ 0, 0, 0, 4, 0 }, false, null);
+    if (noreturn_) return failFast(bridge);
+    return 0;
+}
 
 fn width(bridge: anytype) u64 {
     return if (bridge.guest64) 8 else 4;

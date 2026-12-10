@@ -151,3 +151,4 @@ bash tools/build-exception-fixtures.sh
 bash tools/build-cpp-fixtures.sh
 bash tools/build-crt-exit-fixtures.sh
 bash tools/build-crt-table-fixtures.sh
+bash tools/build-crt-invalid-fixtures.sh
