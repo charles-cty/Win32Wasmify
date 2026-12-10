@@ -52,6 +52,51 @@ fn crt_aliases_retain_handle_adapters_and_guest_initialization_services() {
 }
 
 #[test]
+fn crt_exit_imports_select_guest_cleanup_or_immediate_termination() {
+    use win32wasmify::api::Convention;
+    use win32wasmify::pe::Architecture;
+    for architecture in [Architecture::X86, Architecture::X64] {
+        let find = |name: &str| {
+            Api::find(
+                architecture,
+                "ucrtbase.dll",
+                &ImportSymbol::Name(name.into()),
+            )
+            .unwrap()
+        };
+        assert_eq!(find("_Exit"), find("_exit"));
+        assert_ne!(find("exit"), find("_exit"));
+        for (name, service) in [
+            ("exit", "crt_exit"),
+            ("_exit", "exit_process"),
+            ("_cexit", "crt_cexit"),
+            ("_c_exit", "crt_c_exit"),
+            ("quick_exit", "crt_quick_exit"),
+            ("_crt_atexit", "crt_atexit"),
+            ("_crt_at_quick_exit", "crt_at_quick_exit"),
+            (
+                "_register_thread_local_exe_atexit_callback",
+                "register_tls_atexit",
+            ),
+        ] {
+            let api = find(name);
+            assert!(api.portable());
+            assert_eq!(api.convention(), Convention::Cdecl);
+            assert_eq!(serde_json::to_value(api).unwrap(), service);
+        }
+        let onexit = Api::find(
+            architecture,
+            "msvcrt.dll",
+            &ImportSymbol::Name("_onexit".into()),
+        )
+        .unwrap();
+        assert!(onexit.portable());
+        assert_eq!(onexit.convention(), Convention::Cdecl);
+        assert_eq!(serde_json::to_value(onexit).unwrap(), "crt_onexit");
+    }
+}
+
+#[test]
 fn ordinary_sdk_imports_preserve_cdecl_and_dll_identity() {
     use win32wasmify::api::Convention;
     for name in ["GetCurrentProcess", "GetCurrentProcessId", "GetProcessHeap"] {

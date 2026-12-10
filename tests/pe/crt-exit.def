@@ -1,0 +1,13 @@
+LIBRARY ucrtbase.dll
+EXPORTS
+_register_thread_local_exe_atexit_callback
+_crt_atexit
+_crt_at_quick_exit
+_cexit
+_c_exit
+exit
+_exit
+quick_exit
+__acrt_iob_func
+setvbuf
+fputs

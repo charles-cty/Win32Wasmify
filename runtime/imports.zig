@@ -52,6 +52,14 @@ pub const Api = enum {
     current_exception_context,
     initterm,
     initterm_e,
+    register_tls_atexit,
+    crt_atexit,
+    crt_onexit,
+    crt_at_quick_exit,
+    crt_cexit,
+    crt_c_exit,
+    crt_exit,
+    crt_quick_exit,
     sdk,
 };
 pub const Binding = struct { address: u64, api: Api, sdk_id: u32, parameters: []const abi.Parameter, result: abi.Result, code: []const u8 };
@@ -85,6 +93,7 @@ pub const Bridge = struct {
     loader_cookie: usize = 0,
     previous_loader_base: u64 = 0,
     exceptions: ?*exceptions.Process = null,
+    crt: ?*@import("crt.zig").Process = null,
     callback_depth: usize = 0,
     callback_stacks: [64]u64 = @splat(0),
     transfer_depth: ?usize = null,
@@ -398,6 +407,15 @@ pub const Bridge = struct {
                 return 0;
             },
             .initterm, .initterm_e => return @import("crt.zig").initialize(self, machine, args[0], args[1], api == .initterm_e),
+            .register_tls_atexit => return @import("crt.zig").registerTls(self, args[0]),
+            .crt_atexit, .crt_onexit, .crt_at_quick_exit => return @import("crt.zig").registerExit(self, args[0], api == .crt_at_quick_exit, api == .crt_onexit),
+            .crt_cexit => return @import("crt.zig").cleanup(self, false),
+            .crt_c_exit => return 0,
+            .crt_exit, .crt_quick_exit => {
+                _ = try @import("crt.zig").cleanup(self, api == .crt_quick_exit);
+                self.exit_code = @truncate(args[0]);
+                return error.ProcessExit;
+            },
             .cxx_throw => return @import("cpp.zig").raise(self, machine, args[0], args[1]),
             .cxx_frame_handler => return @import("cpp.zig").handler(self, machine, args),
             .current_exception, .current_exception_context => {

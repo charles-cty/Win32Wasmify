@@ -59,6 +59,25 @@ encoded handle. Closing the CRT descriptor closes the associated handle;
 duplicating a descriptor retains independent ownership. Declaration visibility
 does not enable direct native calls through guest callback pointers.
 
+CRT cleanup owns process-wide normal and quick-exit callback queues. The guest
+engine executes callbacks in reverse registration order. A callback registered
+during cleanup is included in that cleanup pass. The TLS exit callback runs
+before the normal queue on each `_cexit` call; `_c_exit` returns without running
+callbacks. `exit` runs normal cleanup before terminating, `quick_exit` runs the
+quick queue, and `_exit` / `_Exit` terminate immediately. SDK cleanup retains
+ownership of its own Wasm callbacks and stream state. Returning `_cexit` and
+`_c_exit` calls leave streams buffered. SDK process detach flushes streams after
+normal, quick and immediate exit, as dynamic UCRT does.
+
+`_register_thread_local_exe_atexit_callback` accepts an initial null registration.
+Once a non-null callback is registered, registering again terminates the guest
+with the UCRT fail-fast code `0xc0000409` and bypasses SDK process cleanup.
+Registration and cleanup share process state across control executors and use
+the existing reentrant loader
+lock. A fixed callback budget bounds recursive registration during cleanup.
+The SDK and engine each use one process CRT state across CRT library aliases.
+Separate lifetimes for multiple CRT instances need a separate execution contract.
+
 ## Delay resolution
 
 PE mapping validates delay descriptors, named and ordinal thunks, optional bound
@@ -92,3 +111,9 @@ model, applications and test working directory.
 The optional `-Names @('exception','crt-alias')` selection also checks CRT
 initialization upcalls and the `crt-alias32.wasm` / `crt-alias64.wasm` fixtures.
 The alias fixture output must contain the bytes `41 80 13`.
+`tools/test-crt-exit-wani.ps1` checks returning cleanup, normal/quick/immediate
+exit and duplicate TLS registration at both PE widths, including exact output
+order and exit status. PE32+ also checks buffered output; the SDK rejects PE32
+FILE pointers when the SDK pointer width is 64 bits. Its application names are
+`crt-return`, `crt-exit`, `crt-quick`, `crt-immediate` and `crt-duplicate`, each
+followed by `32.wasm` or `64.wasm`.

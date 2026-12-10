@@ -75,8 +75,11 @@ fn execute(config: Image, bytes: []const u8, thunks: []const u8, thread: []const
     }
     var exceptions: @import("exceptions.zig").Process = .{};
     defer exceptions.deinit(allocator);
+    var crt: @import("crt.zig").Process = .{};
+    defer crt.deinit(allocator);
     var bridge: imports.Bridge = .{ .allocator = allocator, .guest64 = config.guest64, .entries = config.imports, .registry = .{ .modules = config.lookup }, .last_error_address = config.thread.last_error, .thread_base = config.thread.base };
     bridge.exceptions = &exceptions;
+    bridge.crt = &crt;
     bridge.registry.aliases = config.api_sets;
     defer {
         last_imports = bridge.calls;
@@ -128,5 +131,6 @@ fn execute(config: Image, bytes: []const u8, thunks: []const u8, thread: []const
         last_dll_calls = counts.dll_calls + manager.dll_calls;
     }
     const result = try startup.process(&context, config.guest64, modules, stack_top, &bridge.exit_code, &counts, if (profile.has_imports) &bridge else null);
+    @import("crt.zig").detach();
     return @bitCast(@as(u32, @truncate(result)));
 }

@@ -4,7 +4,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 output=${1:-build/integration/exceptions}
 cargo build --locked -p win32wasmify --release
 for width in 32 64; do
-    for name in delay exception cpp-exception; do
+    for name in delay exception cpp-exception crt-return; do
         destination="$output/$name$width"
         libraries=()
         if [[ $name == delay ]]; then

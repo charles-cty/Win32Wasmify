@@ -94,6 +94,7 @@ fn create(process: *Process) v.Error!*Thread {
     thread.execution = .{ .cpu = &thread.cpu, .stop = process.config.stop, .remaining = std.math.maxInt(u64) };
     thread.bridge.execution = &thread.execution;
     thread.bridge.exceptions = process.bridge.exceptions;
+    thread.bridge.crt = process.bridge.crt;
     thread.bridge.active_machine = &thread.cpu.machine;
     thread.bridge.last_error_address = base + 13 * width;
     thread.bridge.thread_base = base;
