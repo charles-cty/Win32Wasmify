@@ -224,6 +224,30 @@ fn crt_modes_keep_forwarding_targets_and_sdk_ownership() {
 }
 
 #[test]
+fn crt_comparison_aliases_select_guest_cdecl_services() {
+    use win32wasmify::api::Convention;
+    use win32wasmify::pe::Architecture;
+    for architecture in [Architecture::X86, Architecture::X64] {
+        for (name, service) in [
+            ("qsort", "crt_sort"),
+            ("qsort_s", "crt_sort_s"),
+            ("bsearch", "crt_search"),
+            ("bsearch_s", "crt_search_s"),
+        ] {
+            let find = |library: &str, name: &str| {
+                Api::find(architecture, library, &ImportSymbol::Name(name.into())).unwrap()
+            };
+            let api = find("ucrtbase.dll", name);
+            assert_eq!(api, find("ucrtbase.dll", &format!("_o_{name}")));
+            assert_eq!(api, find("msvcrt.dll", name));
+            assert_eq!(api.convention(), Convention::Cdecl);
+            assert!(api.portable());
+            assert_eq!(serde_json::to_value(api).unwrap(), service);
+        }
+    }
+}
+
+#[test]
 fn pe_import_binding_is_atomic_and_uses_machine_return_instructions() {
     for width in [32, 64] {
         let image = Image::parse(

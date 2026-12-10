@@ -122,6 +122,14 @@ restores the suspended registers on return. It preserves guest memory effects,
 shares the instruction budget and redirects LastError to the guest TEB. A guest
 callback can call the SDK and trigger another guest callback synchronously.
 
+CRT `qsort`, `qsort_s`, `bsearch` and `bsearch_s` use engine-owned array
+operations and cdecl guest comparisons. Secure comparisons receive their
+context pointer first. Sorting uses bounded in-place heapsort; equal elements
+have no stable order. Search can return any matching element. Both operations
+propagate callback exceptions and nonlocal transfers before further array
+work. The generic fixtures compare complete records, duplicate keys, nested
+comparisons and invalid-parameter results with native Windows.
+
 ## Asynchronous console upcalls
 
 The native profile registers a WANI control executor before application startup.

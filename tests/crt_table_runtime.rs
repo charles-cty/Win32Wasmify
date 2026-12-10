@@ -1,6 +1,47 @@
 use std::{fs, path::PathBuf, process::Command};
 
 #[test]
+fn crt_comparisons_preserve_records_and_propagate_callback_transfers() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let directory = root.join("build/integration/crt-compare-runtime");
+    fs::create_dir_all(&directory).unwrap();
+    for name in [
+        "compare.zig",
+        "crt.zig",
+        "context.zig",
+        "unwind.zig",
+        "lookup.zig",
+        "exceptions.zig",
+        "memory.zig",
+        "support.zig",
+        "number.zig",
+    ] {
+        fs::copy(root.join("runtime").join(name), directory.join(name)).unwrap();
+    }
+    for (source, destination) in [
+        ("unwind-memory.zig", "semantics.zig"),
+        ("crt-compare.zig", "main.zig"),
+        ("crt-table-profile.zig", "profile.zig"),
+    ] {
+        fs::copy(
+            root.join("tests/direct").join(source),
+            directory.join(destination),
+        )
+        .unwrap();
+    }
+    let output = Command::new("zig")
+        .args(["test", "main.zig"])
+        .current_dir(directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn crt_tables_check_growth_transfer_and_guest_widths() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let directory = root.join("build/integration/crt-table-runtime");

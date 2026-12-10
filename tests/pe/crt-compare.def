@@ -1,0 +1,11 @@
+LIBRARY ucrtbase.dll
+EXPORTS
+qsort
+qsort_s
+_o_qsort
+bsearch
+bsearch_s
+_o_bsearch
+_set_invalid_parameter_handler
+_set_errno
+_get_errno
