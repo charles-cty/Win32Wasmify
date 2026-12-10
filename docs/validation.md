@@ -111,6 +111,7 @@ cargo test --release --locked -p win32wasmify
 cargo clippy --release --locked -p win32wasmify --all-targets -- -D warnings
 bash tools/test-compiled.sh
 bash tools/test-loader-compiled.sh
+bash tools/test-exceptions-compiled.sh
 ```
 
 Windows tests use Windows-local sources, tools, working directories and outputs.

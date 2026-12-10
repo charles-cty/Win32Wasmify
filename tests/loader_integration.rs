@@ -303,3 +303,48 @@ fn export_forwarding_depth_has_an_exact_resource_boundary() {
         }
     }
 }
+
+#[test]
+fn api_set_contracts_use_schema_hosts_and_preserve_supplied_images() {
+    for width in [32, 64] {
+        let architecture = if width == 32 {
+            win32wasmify::pe::Architecture::X86
+        } else {
+            win32wasmify::pe::Architecture::X64
+        };
+        let symbol = ImportSymbol::Name("RaiseException".into());
+        let host = api::Api::find(architecture, "kernelbase.dll", &symbol).unwrap();
+        for name in [
+            "api-ms-win-core-errorhandling-l1-1-0.dll",
+            "API-MS-WIN-CORE-ERRORHANDLING-L1-1-3",
+            "api-ms-win-core-errorhandling-l1-1-9.dll",
+        ] {
+            assert_eq!(api::Api::find(architecture, name, &symbol), Some(host));
+        }
+        assert!(
+            api::Api::find(
+                architecture,
+                "api-ms-win-core-errorhandling-l7-1-0.dll",
+                &symbol
+            )
+            .is_none()
+        );
+        let dll = fixture("exports", width, "dll");
+        let mut modules = Modules::default();
+        modules
+            .insert("kernelbase.dll", dll.load(dll.preferred_base).unwrap())
+            .unwrap();
+        let symbol = ImportSymbol::Name("named".into());
+        let expected = modules.resolve("kernelbase.dll", &symbol).unwrap();
+        let contract = "api-ms-win-core-errorhandling-l1-1-0.dll";
+        assert_eq!(modules.resolve(contract, &symbol).unwrap(), expected);
+        let second_base = dll.preferred_base + 0x100000;
+        modules
+            .insert(contract, dll.load(second_base).unwrap())
+            .unwrap();
+        assert_eq!(
+            modules.resolve(contract, &symbol).unwrap(),
+            expected + 0x100000
+        );
+    }
+}

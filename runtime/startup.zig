@@ -12,7 +12,7 @@ pub const Thread = struct { base: u64, last_error: u64 };
 pub const Module = @import("loader.zig").Initial;
 pub const Counts = struct { callbacks: u64 = 0, dll_calls: u64 = 0 };
 extern "wani_v6" fn process_id(*u32) u32;
-extern "wani_v6" fn thread_id() u32;
+extern "wani_v6" fn thread_id(*u32) u32;
 
 pub fn initialize(cpu: *X86, guest64: bool, thread: Thread, bytes: []const u8) v.Error!void {
     try cpu.machine.memory.map(thread.base, bytes, .read_write);
@@ -21,7 +21,9 @@ pub fn initialize(cpu: *X86, guest64: bool, thread: Thread, bytes: []const u8) v
         if (process_id(&process_identity) != 0) return error.Capability;
         const width: u64 = if (guest64) 8 else 4;
         try pointer(cpu, guest64, thread.base + 8 * width, process_identity);
-        try pointer(cpu, guest64, thread.base + 9 * width, thread_id());
+        var thread_identity: u32 = 0;
+        if (thread_id(&thread_identity) != 0) return error.Capability;
+        try pointer(cpu, guest64, thread.base + 9 * width, thread_identity);
     }
     try cpu.threadBase(guest64, thread.base);
 }

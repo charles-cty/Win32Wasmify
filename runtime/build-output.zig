@@ -28,6 +28,7 @@ pub fn build(b: *std.Build) void {
         // LLD places data at 64 KiB and the stack after data. Zig's executable
         // linker forces stack-first, which enters WANI's inaccessible low page.
         const link = b.addSystemCommand(&.{ b.option([]const u8, "wasm-ld", "Wasm LLD executable") orelse "wasm-ld", "-m", "wasm64", "--no-entry", "--global-base=65536", "-z", b.fmt("stack-size={d}", .{stack_bytes}), "--shared-memory", "--import-memory=wani_v6,memory", "--export-memory", "--max-memory=268500992", "--export=wani_main", "--export=translation_failure", "--export=translation_imports", "--export=translation_tls_callbacks", "--export=translation_dll_calls", "--export=translation_loader_status", "--export=__stack_pointer" });
+        link.addArgs(&.{ "--export=translation_pc", "--export=translation_fault_address", "--export=translation_exception_code", "--export=translation_exception_address", "--export=translation_exception_parameter" });
         if (strip) link.addArg("--strip-all");
         link.addArgs(&.{ "--export-table", "--table-base=2", "--growable-table", "--export=w32w_application_abi", "--export=w32w_reserve", "--export=w32w_current_pc" });
         link.addFileArg(object.getEmittedBin());
@@ -43,6 +44,7 @@ pub fn build(b: *std.Build) void {
         const object = b.addObject(.{ .name = "translated", .root_module = module, .use_llvm = true });
         object.bundle_compiler_rt = true;
         const link = b.addSystemCommand(&.{ b.option([]const u8, "wasm-ld", "Wasm LLD executable") orelse "wasm-ld", "-m", "wasm32", "--no-entry", "--global-base=65536", "-z", b.fmt("stack-size={d}", .{stack_bytes}), "--export-memory", "--export-table", "--growable-table", "--export=__stack_pointer", "--export=wani_main", "--export=translation_failure", "--export=translation_imports", "--export=translation_tls_callbacks", "--export=translation_dll_calls", "--export=translation_loader_status", "--export=w32w_application_abi", "--export=w32w_reserve", "--export=w32w_current_pc" });
+        link.addArgs(&.{ "--export=translation_pc", "--export=translation_fault_address", "--export=translation_exception_code", "--export=translation_exception_address", "--export=translation_exception_parameter" });
         if (strip) link.addArg("--strip-all");
         link.addFileArg(object.getEmittedBin());
         link.addArg("-o");

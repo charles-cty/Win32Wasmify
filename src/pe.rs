@@ -380,6 +380,7 @@ impl Image {
             entry: base + u64::from(self.entry_rva),
             bytes,
             imports: vec![],
+            delay_imports: vec![],
             exports: BTreeMap::new(),
             tls: None,
             runtime_functions: vec![],
@@ -387,6 +388,7 @@ impl Image {
         };
         loaded.relocate(self, base.wrapping_sub(self.preferred_base))?;
         loaded.imports = loaded.read_imports(self.directory(1), limits)?;
+        loaded.delay_imports = loaded.read_delay_imports(self.directory(13), limits)?;
         loaded.exports = loaded.read_exports(self.directory(0), limits)?;
         loaded.tls = loaded.read_tls(self.directory(9), limits)?;
         loaded.runtime_functions = loaded.read_runtime_functions(self.directory(3), limits)?;
@@ -440,6 +442,16 @@ pub struct Import {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DelayImport {
+    pub descriptor_rva: u32,
+    pub module_handle_rva: u32,
+    pub bound_iat_rva: Option<u32>,
+    pub unload_iat_rva: Option<u32>,
+    pub timestamp: u32,
+    pub imports: Vec<Import>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ExportTarget {
     Address(u64),
     Forwarder(String),
@@ -476,6 +488,7 @@ pub struct LoadedImage {
     pub entry: u64,
     pub bytes: Vec<u8>,
     pub imports: Vec<Import>,
+    pub delay_imports: Vec<DelayImport>,
     pub exports: BTreeMap<u32, Export>,
     pub tls: Option<Tls>,
     pub runtime_functions: Vec<RuntimeFunction>,
@@ -691,6 +704,123 @@ impl LoadedImage {
             }
         }
         Err(malformed("import descriptors have no terminator"))
+    }
+
+    fn read_delay_imports(
+        &self,
+        directory: Directory,
+        limits: Limits,
+    ) -> Result<Vec<DelayImport>, PeError> {
+        if directory.size == 0 {
+            return Ok(vec![]);
+        }
+        let table = self.at(directory.rva, directory.size as usize)?;
+        let width = self.architecture.pointer_size();
+        let mut descriptors = Vec::new();
+        let mut total = 0;
+        for offset in (table.start..table.end).step_by(32) {
+            range(offset, 32, table.end)?;
+            if self.bytes[offset..offset + 32]
+                .iter()
+                .all(|byte| *byte == 0)
+            {
+                return Ok(descriptors);
+            }
+            let attributes = u32_at(&self.bytes, offset)?;
+            if attributes & !1 != 0 {
+                return Err(malformed("unknown delay import attributes"));
+            }
+            let rva = |value: u64| -> Result<u32, PeError> {
+                if value == 0 {
+                    return Err(malformed("missing delay import address"));
+                }
+                let value = if attributes == 1 {
+                    value
+                } else {
+                    value
+                        .checked_sub(self.base)
+                        .ok_or_else(|| malformed("delay import VA precedes image"))?
+                };
+                let value =
+                    u32::try_from(value).map_err(|_| malformed("delay import RVA overflow"))?;
+                self.at(value, 1)?;
+                Ok(value)
+            };
+            let field = |index: usize| rva(u64::from(u32_at(&self.bytes, offset + index * 4)?));
+            let library = self.string(field(1)?, limits)?;
+            let module_handle_rva = field(2)?;
+            self.at(module_handle_rva, width)?;
+            let iat = field(3)?;
+            let lookup = field(4)?;
+            if library.is_empty() || module_handle_rva == 0 || iat == 0 || lookup == 0 {
+                return Err(malformed("delay import descriptor has missing fields"));
+            }
+            let optional = |index: usize| -> Result<Option<u32>, PeError> {
+                let value = u32_at(&self.bytes, offset + index * 4)?;
+                if value == 0 {
+                    Ok(None)
+                } else {
+                    rva(u64::from(value)).map(Some)
+                }
+            };
+            let bound_iat_rva = optional(5)?;
+            let unload_iat_rva = optional(6)?;
+            let mut imports = Vec::new();
+            let ordinal_mask = 1u64 << (width * 8 - 1);
+            let mut terminated = false;
+            for index in 0..limits.table_entries {
+                let displacement = u32::try_from(index * width)
+                    .map_err(|_| malformed("delay import index overflow"))?;
+                let slot = |start: u32| -> Result<u32, PeError> {
+                    let slot = start
+                        .checked_add(displacement)
+                        .ok_or_else(|| malformed("delay import table overflow"))?;
+                    self.at(slot, width)?;
+                    Ok(slot)
+                };
+                let entry = self.pointer(slot(lookup)? as usize)?;
+                let iat_rva = slot(iat)?;
+                for start in [bound_iat_rva, unload_iat_rva].into_iter().flatten() {
+                    slot(start)?;
+                }
+                if entry == 0 {
+                    terminated = true;
+                    break;
+                }
+                let symbol = if entry & ordinal_mask != 0 {
+                    if entry & !(ordinal_mask | 0xffff) != 0 {
+                        return Err(malformed("delay ordinal has reserved bits"));
+                    }
+                    ImportSymbol::Ordinal(entry as u16)
+                } else {
+                    let name = rva(entry)?
+                        .checked_add(2)
+                        .ok_or_else(|| malformed("delay import name overflow"))?;
+                    ImportSymbol::Name(self.string(name, limits)?)
+                };
+                total += 1;
+                if total > limits.table_entries {
+                    return Err(PeError::Limit("too many delay imports".into()));
+                }
+                imports.push(Import {
+                    library: library.clone(),
+                    symbol,
+                    iat_rva,
+                });
+            }
+            if !terminated {
+                return Err(PeError::Limit("unterminated delay import lookup".into()));
+            }
+            descriptors.push(DelayImport {
+                descriptor_rva: offset as u32,
+                module_handle_rva,
+                bound_iat_rva,
+                unload_iat_rva,
+                timestamp: u32_at(&self.bytes, offset + 28)?,
+                imports,
+            });
+        }
+        Err(malformed("delay import descriptors have no terminator"))
     }
 
     fn read_exports(

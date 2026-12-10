@@ -16,6 +16,10 @@ pub const Frame = struct {
     }
 
     pub fn beginTyped(machine: *vm.Context, guest64: bool, continuation: u64, target: u64, arguments: []const u64, widths: []const u8) v.Error!Frame {
+        return beginConvention(machine, guest64, continuation, target, arguments, widths, true);
+    }
+
+    pub fn beginConvention(machine: *vm.Context, guest64: bool, continuation: u64, target: u64, arguments: []const u64, widths: []const u8, callee_cleanup: bool) v.Error!Frame {
         std.debug.assert(arguments.len == widths.len and arguments.len <= 16);
         var saved = try machine.checkpoint();
         errdefer saved.deinit();
@@ -47,7 +51,7 @@ pub const Frame = struct {
         }
         try abi.setRegister(allocator, machine, "rsp", stack);
         try abi.setRegister(allocator, machine, "rip", target);
-        return .{ .saved = saved, .continuation = continuation, .return_stack = stack + if (guest64) @as(u64, 8) else argument_bytes + 4 };
+        return .{ .saved = saved, .continuation = continuation, .return_stack = stack + if (guest64) @as(u64, 8) else if (callee_cleanup) argument_bytes + 4 else 4 };
     }
 
     pub fn complete(self: *Frame, machine: *vm.Context) v.Error!u64 {

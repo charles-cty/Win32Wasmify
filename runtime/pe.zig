@@ -228,6 +228,59 @@ pub const Image = struct {
         return .{ .directory = self.base + table.rva, .template = template, .template_address = start, .index = index, .alignment = if (encoded == 0) 16 else @as(u32, 1) << @as(u5, @intCast(encoded - 1)) };
     }
 
+    pub fn validateDelays(self: Image) Error!void {
+        const directory_ = self.directory(13);
+        if (directory_.bytes == 0) return;
+        const records = try slice(self.bytes, directory_.rva, directory_.bytes);
+        const width: u64 = if (self.guest64) 8 else 4;
+        var cursor: usize = 0;
+        var total: usize = 0;
+        while (cursor < records.len) : (cursor += 32) {
+            const descriptor = try slice(records, cursor, 32);
+            if (std.mem.allEqual(u8, descriptor, 0)) return;
+            const attributes = try get(u32, descriptor, 0);
+            if (attributes > 1) return error.InvalidImage;
+            const name = try self.string(try self.delayRva(try get(u32, descriptor, 4), attributes));
+            if (name.len == 0) return error.InvalidImage;
+            const module = try self.delayRva(try get(u32, descriptor, 8), attributes);
+            _ = try slice(self.bytes, module, width);
+            const iat = try self.delayRva(try get(u32, descriptor, 12), attributes);
+            const names = try self.delayRva(try get(u32, descriptor, 16), attributes);
+            var terminated = false;
+            for (0..self.limits.entries) |index| {
+                const displacement = index * width;
+                const value = try self.pointer(std.math.add(u64, names, displacement) catch return error.InvalidImage);
+                _ = try slice(self.bytes, std.math.add(u64, iat, displacement) catch return error.InvalidImage, width);
+                for ([_]usize{ 20, 24 }) |field| {
+                    const optional = try get(u32, descriptor, field);
+                    if (optional != 0) _ = try slice(self.bytes, std.math.add(u64, try self.delayRva(optional, attributes), displacement) catch return error.InvalidImage, width);
+                }
+                if (value == 0) {
+                    terminated = true;
+                    break;
+                }
+                if (total == self.limits.entries) return error.Limit;
+                total += 1;
+                const mask: u64 = if (self.guest64) @as(u64, 1) << 63 else @as(u64, 1) << 31;
+                if (value & mask != 0) {
+                    if (value & ~(mask | 0xffff) != 0) return error.InvalidImage;
+                } else {
+                    const rva = try self.delayRva(value, attributes);
+                    _ = try self.string(std.math.add(u64, rva, 2) catch return error.InvalidImage);
+                }
+            }
+            if (!terminated) return error.Limit;
+        }
+        return error.InvalidImage;
+    }
+
+    fn delayRva(self: Image, value: u64, attributes: u32) Error!u64 {
+        if (value == 0) return error.InvalidImage;
+        const rva = if (attributes == 1) value else std.math.sub(u64, value, self.base) catch return error.InvalidImage;
+        if (rva >= self.bytes.len) return error.InvalidImage;
+        return rva;
+    }
+
     pub fn install(self: Image, memory: *mem.Memory) Error!void {
         try memory.map(self.base, self.bytes, .read_write);
         errdefer memory.unmap(self.base, self.bytes.len) catch @panic("Cannot release a partially mapped PE image");

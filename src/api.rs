@@ -69,6 +69,18 @@ pub struct Catalog {
     pub libraries: Vec<String>,
     pub exports: Vec<Export>,
     pub unavailable: Vec<Unavailable>,
+    pub api_sets: BTreeMap<String, String>,
+}
+
+pub fn host_library(name: &str) -> String {
+    let normalized = crate::modules::library_name(name);
+    let stem = normalized.strip_suffix(".dll").unwrap_or(&normalized);
+    if let Some((prefix, _)) = stem.rsplit_once('-') {
+        if let Some(host) = catalog().api_sets.get(prefix) {
+            return host.clone();
+        }
+    }
+    normalized
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,11 +96,14 @@ pub struct UnavailableName {
 }
 
 pub fn missing(library: &str, symbol: &ImportSymbol) -> PeError {
+    let host = host_library(library);
     if let ImportSymbol::Name(name) = symbol {
         for item in &catalog().unavailable {
-            if item.bindings.iter().any(|binding| {
-                binding.library.eq_ignore_ascii_case(library) && binding.name == *name
-            }) {
+            if item
+                .bindings
+                .iter()
+                .any(|binding| binding.library.eq_ignore_ascii_case(&host) && binding.name == *name)
+            {
                 return PeError::Unsupported(format!("{library}!{name}: {}", item.reason));
             }
         }
@@ -135,6 +150,36 @@ impl Serialize for Api {
                 "LoadLibraryA" => "load_library_a",
                 "LoadLibraryW" => "load_library_w",
                 "FreeLibrary" => "free_library",
+                "ResolveDelayLoadedAPI" | "LdrResolveDelayLoadedAPI" => "resolve_delay_loaded_api",
+                "DelayLoadFailureHook" => "delay_load_failure_hook",
+                "RaiseException" => "raise_exception",
+                "RtlRaiseException" => "rtl_raise_exception",
+                "RtlRaiseStatus" => "rtl_raise_status",
+                "RtlCaptureContext" => "capture_context",
+                "RtlRestoreContext" => "restore_context",
+                "NtContinue" => "continue_context",
+                "AddVectoredExceptionHandler" => "add_vectored_exception_handler",
+                "RemoveVectoredExceptionHandler" => "remove_vectored_exception_handler",
+                "AddVectoredContinueHandler" => "add_vectored_continue_handler",
+                "RemoveVectoredContinueHandler" => "remove_vectored_continue_handler",
+                "SetUnhandledExceptionFilter" => "set_unhandled_exception_filter",
+                "UnhandledExceptionFilter" => "unhandled_exception_filter",
+                "RtlLookupFunctionEntry" => "lookup_function_entry",
+                "RtlVirtualUnwind" => "virtual_unwind",
+                "RtlUnwind" => "unwind",
+                "RtlUnwindEx" => "unwind_ex",
+                "__C_specific_handler" => "c_specific_handler",
+                "_setjmp" | "_setjmpex" => "setjmp",
+                "_setjmp3" => "setjmp3",
+                "longjmp" => "longjmp",
+                "_except_handler4_common" => "except_handler4",
+                "_except_handler3" => "except_handler3",
+                "_local_unwind2" => "local_unwind2",
+                "_local_unwind4" => "local_unwind4",
+                "_CxxThrowException" => "cxx_throw",
+                "__CxxFrameHandler3" => "cxx_frame_handler",
+                "__current_exception" => "current_exception",
+                "__current_exception_context" => "current_exception_context",
                 _ => panic!("Unknown SDK local-service contract"),
             }
         } else {
@@ -146,12 +191,13 @@ impl Serialize for Api {
 
 impl Api {
     pub fn find(architecture: Architecture, library: &str, symbol: &ImportSymbol) -> Option<Self> {
+        let library = host_library(library);
         catalog().exports.iter().find_map(|item| {
             item.bindings
                 .iter()
                 .any(|binding| {
                     binding.supports(architecture)
-                        && binding.library.eq_ignore_ascii_case(library)
+                        && binding.library.eq_ignore_ascii_case(&library)
                         && match symbol {
                             ImportSymbol::Name(name) => binding.name == *name,
                             ImportSymbol::Ordinal(ordinal) => binding.ordinal == *ordinal,
@@ -276,6 +322,8 @@ pub fn bind_registry(
                 | "GetModuleHandleW"
                 | "LoadLibraryA"
                 | "LoadLibraryW"
+                | "ResolveDelayLoadedAPI"
+                | "LdrResolveDelayLoadedAPI"
         )
     });
     let static_apis = apis.iter().copied().collect();

@@ -1,0 +1,8 @@
+LIBRARY ntdll.dll
+EXPORTS
+RtlCaptureContext
+NtContinue
+RtlUnwindEx
+RtlLookupFunctionEntry
+RtlVirtualUnwind
+__C_specific_handler

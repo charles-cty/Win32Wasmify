@@ -1,6 +1,6 @@
-# Execution profile 1
+# Execution profile 2
 
-This profile defines the first execution contract for [the design](design.md).
+This profile defines the execution contract for [the design](design.md).
 Git submodules identify its semantic sources:
 
 | Source | Revision |
@@ -9,7 +9,7 @@ Git submodules identify its semantic sources:
 | Sail compiler | `aa9caae7572aae1c6b2961e70415335bff894d24` |
 | Isla exporter | `e9b5d945394277656593a0d429466d7fa0a2b4b3` |
 
-Apply the reviewed platform access-kind patch to both model exports. The C
+Apply the reviewed platform access-kind and aligned SIMD move patches to both model exports. The C
 reference and Zig backend use the same source revision and patch. The model
 audit in [feasibility.md](feasibility.md) records instruction and CPU limits.
 
@@ -25,9 +25,9 @@ They do not allocate a matching chain of Wasm call frames.
 Ordinary memory must belong to a supported mapping and permit each requested
 access. Native control machines share naturally aligned scalar memory accesses
 with the primary machine. The profile excludes device memory, locked
-operations, x86 memory-order observations across threads, and guest exception
-delivery. Fault diagnostics terminate execution. A program that requires guest
-SEH is outside this profile. Floating-point and vector instruction completeness
+operations and x86 memory-order observations across threads. Supported guest
+faults enter the exception dispatcher. See [guest exceptions](guest-exceptions.md)
+for context, unwind and language-handler boundaries. Floating-point and vector instruction completeness
 is not established by the model's state types.
 
 The model resolves its supported undefined architectural values. Keep defined
@@ -82,8 +82,11 @@ use `wani_pe_invoke`; WANI's Wasm SDK owns the typed Wine calls and structure
 conversions. Loader services retain the application's module registry.
 An unresolved import reports a translation error.
 
-Delay-import completion, arbitrary system DLLs, general asynchronous API
-callbacks, application-created secondary threads and guest exception delivery need
+Delayed imports use the existing loader when their helper requests resolution.
+The SDK catalog supplies API-set host aliases from the pinned schema. An
+explicitly supplied image takes precedence over a contract alias.
+Arbitrary system DLLs, general asynchronous API
+callbacks and application-created secondary threads need
 separate profile extensions. Synchronous SDK callbacks use an execution
 context. `CopyFileExW` progress callbacks support nine integer arguments, nested
 SDK calls and recursive guest callbacks for PE32 and PE32+. Each API needs an

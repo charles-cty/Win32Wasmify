@@ -97,6 +97,11 @@ impl Modules {
             return Err(PeError::Limit("export forwarding exceeds 256 steps".into()));
         }
         let library = library_name(library);
+        let library = if self.images.contains_key(&library) {
+            library
+        } else {
+            crate::api::host_library(&library)
+        };
         if !seen.insert((library.clone(), symbol.clone())) {
             return Err(PeError::Malformed(format!(
                 "export forwarding cycle at {library}!{symbol:?}"

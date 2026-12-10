@@ -235,8 +235,9 @@ enforce the original instruction-fetch rules. PE code bytes do not need native
 host execute permission to run through this translator.
 
 Guest exceptions require both precise architectural state and a delivery path.
-Current WANI fault diagnostics do not provide guest SEH. A first profile can
-exclude exception delivery, but cannot claim to run programs that rely on it.
+The translator supplies the guest SEH path described by
+[execution profile 2](execution-profile.md) and its
+[exception contract](guest-exceptions.md).
 Similarly, initial single-thread support cannot establish correctness for data
 races, locked operations, or x86 memory ordering.
 
@@ -359,8 +360,8 @@ Its output determines the first executable profile. Do not spend the first
 implementation cycle on heuristic function recovery.
 
 Keep code mutation, guest exception delivery, floating-point completeness, and
-multithread memory semantics as explicit later milestones. Each needs its own
-model and runtime acceptance criteria.
+multithread memory semantics under explicit model and runtime acceptance
+criteria. The current execution profile records the implemented boundaries.
 
 The translator implementation language is independent of the generated Zig
 language and the guest build tools. Select it for PE handling, typed IR,

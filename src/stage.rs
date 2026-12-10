@@ -174,7 +174,8 @@ fn instruction_inner(
     match cpu.step() {
         Ok(()) => {}
         Err(Failure {
-            kind: FailureKind::Suspended | FailureKind::Limit(_),
+            kind:
+                FailureKind::Suspended | FailureKind::Limit(_) | FailureKind::ArchitecturalFault(_),
             ..
         }) => {}
         Err(_) => return Ok(None),

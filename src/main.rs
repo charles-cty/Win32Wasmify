@@ -234,6 +234,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     "image_size": image.image_size,
                     "sections": image.sections,
                     "imports": loaded.imports,
+                    "delay_imports": loaded.delay_imports,
                     "exports": loaded.exports,
                     "tls": loaded.tls,
                     "runtime_functions": loaded.runtime_functions,

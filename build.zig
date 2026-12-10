@@ -17,6 +17,10 @@ pub fn build(b: *std.Build) void {
     compiled_loader.setCwd(b.path("."));
     compiled_loader.step.dependOn(&fixtures.step);
     b.step("check-loader", "Execute compiled DLL lifecycle, dynamic loading and callbacks").dependOn(&compiled_loader.step);
+    const compiled_exceptions = b.addSystemCommand(&.{ "bash", "tools/test-exceptions-compiled.sh" });
+    compiled_exceptions.setCwd(b.path("."));
+    compiled_exceptions.step.dependOn(&fixtures.step);
+    b.step("check-exceptions", "Execute delayed imports, SEH and C++ exception fixtures").dependOn(&compiled_exceptions.step);
     const check = b.step("check-toolchain", "Compile and validate Zig/C modules at both Wasm widths");
     inline for (.{ .wasm32, .wasm64 }) |arch| {
         const target = b.resolveTargetQuery(.{
@@ -68,5 +72,6 @@ pub fn build(b: *std.Build) void {
         host_test.step.dependOn(&command.step);
         compiled.step.dependOn(&command.step);
         compiled_loader.step.dependOn(&command.step);
+        compiled_exceptions.step.dependOn(&command.step);
     }
 }

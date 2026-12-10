@@ -139,3 +139,7 @@ for architecture in x86 x86_64; do
         tests/pe/lifecycle-main.c "build/fixtures/branch$width.lib" "build/fixtures/leaf$width.lib" "build/fixtures/kernel32-$width.lib" \
         -Wl,-e,entry -o "build/fixtures/lifecycle-api$width.exe"
 done
+
+bash tools/build-delay-fixtures.sh
+bash tools/build-exception-fixtures.sh
+bash tools/build-cpp-fixtures.sh

@@ -1,0 +1,9 @@
+LIBRARY msvcrt.dll
+EXPORTS
+_setjmp
+longjmp
+_except_handler3
+_except_handler4_common
+_local_unwind2
+__CxxFrameHandler3
+_CxxThrowException

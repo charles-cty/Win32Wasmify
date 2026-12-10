@@ -3,6 +3,14 @@ const std = @import("std");
 const v = @import("support.zig");
 const Memory = @import("memory.zig").Memory;
 pub const Module = struct { name: []const u8, base: u64, bytes: usize, sdk: bool };
+pub const Alias = struct { contract: []const u8, host: []const u8 };
+
+pub fn apiSetTarget(aliases: []const Alias, name: []const u8) ?[]const u8 {
+    const end = std.mem.indexOfScalar(u8, name, '.') orelse name.len;
+    const separator = std.mem.lastIndexOfScalar(u8, name[0..end], '-') orelse return null;
+    for (aliases) |alias| if (std.ascii.eqlIgnoreCase(alias.contract, name[0..separator])) return alias.host;
+    return null;
+}
 pub const Symbol = union(enum) { name: []const u8, ordinal: u16 };
 pub const Failure = enum(u32) { procedure = 127, ordinal = 182 };
 pub const Result = union(enum) { found: u64, missing: Failure };
@@ -13,6 +21,7 @@ pub const Observer = struct {
 pub const Registry = struct {
     modules: []const Module = &.{},
     observer: ?Observer = null,
+    aliases: []const Alias = &.{},
 
     pub fn module(self: Registry, name: []const u8) v.Error!?Module {
         // Full-path identities and Windows code-page case folding require loader metadata.
@@ -26,6 +35,9 @@ pub const Registry = struct {
             if (extension and candidate.name.len == name.len + 4 and
                 std.ascii.eqlIgnoreCase(candidate.name[0..name.len], name) and
                 std.ascii.eqlIgnoreCase(candidate.name[name.len..], ".dll")) return candidate;
+        }
+        if (apiSetTarget(self.aliases, name)) |host| {
+            for (self.modules) |candidate| if (std.ascii.eqlIgnoreCase(candidate.name, host)) return candidate;
         }
         return null;
     }
@@ -148,7 +160,7 @@ fn compare(memory: *Memory, module: Module, offset: u32, expected: []const u8, r
     }
     unreachable;
 }
-fn string(memory: *Memory, allocator: v.Allocator, pointer: u64, limit: usize) v.Error![]const u8 {
+pub fn string(memory: *Memory, allocator: v.Allocator, pointer: u64, limit: usize) v.Error![]const u8 {
     var result: std.ArrayList(u8) = .empty;
     for (0..limit) |index| {
         var byte: [1]u8 = undefined;

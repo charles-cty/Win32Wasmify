@@ -13,6 +13,11 @@ pub var last_imports: u64 = 0;
 pub var last_callbacks: u64 = 0;
 pub var last_dll_calls: u64 = 0;
 pub var last_loader_status: u64 = 0;
+pub var last_pc: u64 = 0;
+pub var last_fault: u64 = 0;
+pub var last_exception_code: u64 = 0;
+pub var last_exception_address: u64 = 0;
+pub var last_exception_parameter: u64 = 0;
 const Protection = struct { start: u32, length: u32, read: bool, write: bool, execute: bool };
 const Module = struct { state: startup.Module, offset: usize, bytes: usize, protections: []const Protection };
 pub const Image = struct {
@@ -23,6 +28,7 @@ pub const Image = struct {
     stop: u64,
     modules: []const Module,
     lookup: []const @import("lookup.zig").Module,
+    api_sets: []const @import("lookup.zig").Alias,
     thunk_base: u64,
     imports: []const imports.Binding,
     thread: startup.Thread,
@@ -38,12 +44,17 @@ pub fn run(config: Image, bytes: []const u8, thunks: []const u8, thread: []const
     last_callbacks = 0;
     last_dll_calls = 0;
     last_loader_status = 0;
+    last_pc = 0;
+    last_fault = 0;
+    last_exception_code = 0;
+    last_exception_address = 0;
+    last_exception_parameter = 0;
     return execute(config, bytes, thunks, thread, files) catch |err| {
         if (err == error.DllInitFailed) {
             last_loader_status = 0xc0000142;
             return @bitCast(@as(u32, 0xc0000142));
         }
-        last_error = @intFromError(err);
+        last_error = @import("support.zig").modelStatus(err);
         return -1;
     };
 }
@@ -58,9 +69,20 @@ fn execute(config: Image, bytes: []const u8, thunks: []const u8, thread: []const
     }
     var cpu = try X86.init(allocator);
     defer cpu.deinit();
+    defer {
+        last_pc = cpu.pc() catch 0;
+        last_fault = if (cpu.machine.memory.fault) |fault| fault.address else 0;
+    }
+    var exceptions: @import("exceptions.zig").Process = .{};
+    defer exceptions.deinit(allocator);
     var bridge: imports.Bridge = .{ .allocator = allocator, .guest64 = config.guest64, .entries = config.imports, .registry = .{ .modules = config.lookup }, .last_error_address = config.thread.last_error, .thread_base = config.thread.base };
+    bridge.exceptions = &exceptions;
+    bridge.registry.aliases = config.api_sets;
     defer {
         last_imports = bridge.calls;
+        last_exception_code = bridge.last_exception_code;
+        last_exception_address = bridge.last_exception_address;
+        last_exception_parameter = bridge.last_exception_parameter;
     }
     for (config.modules) |module| {
         try cpu.machine.memory.map(module.state.base, bytes[module.offset..][0..module.bytes], .read_write);
@@ -96,6 +118,7 @@ fn execute(config: Image, bytes: []const u8, thunks: []const u8, thread: []const
     defer manager.deinit();
     manager.source = .{ .files = config.files, .bytes = files };
     bridge.loader = &manager;
+    manager.aliases = config.api_sets;
     var controls: @import("control.zig").Process = undefined;
     if (comptime profile.uses_sdk) try controls.initialize(config, thread, &cpu, &bridge, modules);
     defer if (comptime profile.uses_sdk) controls.deinitialize();

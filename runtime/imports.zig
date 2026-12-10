@@ -7,6 +7,9 @@ const X86 = @import("x86.zig").X86;
 const lookup = @import("lookup.zig");
 const profile = @import("profile.zig");
 const loader = @import("loader.zig");
+const exceptions = @import("exceptions.zig");
+const Context = @import("context.zig").Context;
+const unwind = @import("unwind.zig");
 pub const Api = enum {
     get_last_error,
     set_last_error,
@@ -17,6 +20,36 @@ pub const Api = enum {
     load_library_a,
     load_library_w,
     free_library,
+    resolve_delay_loaded_api,
+    delay_load_failure_hook,
+    raise_exception,
+    rtl_raise_exception,
+    rtl_raise_status,
+    capture_context,
+    restore_context,
+    continue_context,
+    add_vectored_exception_handler,
+    remove_vectored_exception_handler,
+    add_vectored_continue_handler,
+    remove_vectored_continue_handler,
+    set_unhandled_exception_filter,
+    unhandled_exception_filter,
+    lookup_function_entry,
+    virtual_unwind,
+    unwind,
+    unwind_ex,
+    c_specific_handler,
+    setjmp,
+    setjmp3,
+    longjmp,
+    except_handler4,
+    except_handler3,
+    local_unwind2,
+    local_unwind4,
+    cxx_throw,
+    cxx_frame_handler,
+    current_exception,
+    current_exception_context,
     sdk,
 };
 pub const Binding = struct { address: u64, api: Api, sdk_id: u32, parameters: []const abi.Parameter, result: abi.Result, code: []const u8 };
@@ -49,6 +82,19 @@ pub const Bridge = struct {
     loader_locks: u32 = 0,
     loader_cookie: usize = 0,
     previous_loader_base: u64 = 0,
+    exceptions: ?*exceptions.Process = null,
+    callback_depth: usize = 0,
+    callback_stacks: [64]u64 = @splat(0),
+    transfer_depth: ?usize = null,
+    exception_depth: usize = 0,
+    dispatch_origin: ?*const Context = null,
+    dispatch_owner: ?usize = null,
+    cpp_catches: [64]@import("cpp.zig").Catch = undefined,
+    cpp_depth: usize = 0,
+    cpp_target: ?@import("cpp.zig").Target = null,
+    last_exception_code: u32 = 0,
+    last_exception_address: u64 = 0,
+    last_exception_parameter: u64 = 0,
 
     pub fn lockLoader(self: *Bridge) v.Error!void {
         if (comptime profile.uses_sdk) {
@@ -89,7 +135,7 @@ pub const Bridge = struct {
         }
     }
     pub fn hook(self: *Bridge) X86.ImportHook {
-        return .{ .context = self, .before = before, .after = after };
+        return .{ .context = self, .before = before, .after = after, .failure = dispatchFailure };
     }
     fn entryAt(self: *const Bridge, address: u64) ?Binding {
         var low: usize = 0;
@@ -143,7 +189,17 @@ pub const Bridge = struct {
             const queries_loader = entry.api == .get_module_handle_a or entry.api == .get_module_handle_w or entry.api == .get_proc_address;
             if (queries_loader) try self.lockLoader();
             defer if (queries_loader) self.unlockLoader();
-            const value = try self.invoke(machine, entry, arguments);
+            const previous_machine = self.active_machine;
+            self.active_machine = machine;
+            defer self.active_machine = previous_machine;
+            const value = self.invoke(machine, entry, arguments) catch |failure| {
+                if (failure == error.ContextTransfer and self.transfer_depth == self.callback_depth) {
+                    self.transfer_depth = null;
+                    self.pending_return = null;
+                    return .redirect;
+                }
+                return failure;
+            };
             try abi.result(arena.allocator(), machine, self.guest64, entry.result, value);
             self.pending_return = address;
             self.calls = std.math.add(u64, self.calls, 1) catch return error.Limit;
@@ -184,7 +240,7 @@ pub const Bridge = struct {
         if (context.failure) |failure| return failure;
     }
 
-    fn currentRegistry(self: *const Bridge) lookup.Registry {
+    pub fn currentRegistry(self: *const Bridge) lookup.Registry {
         return if (self.loader) |manager| manager.registry() else self.registry;
     }
 
@@ -231,13 +287,236 @@ pub const Bridge = struct {
                 self.exit_code = @intCast(args[0]);
                 return error.ProcessExit;
             },
+            .resolve_delay_loaded_api => return self.resolveDelay(machine, args),
+            .delay_load_failure_hook => {
+                const original = try exceptions.captureCaller(machine, self.guest64, 8);
+                return exceptions.dispatch(self, machine, .{ .code = 0xc06d007e, .flags = 1, .address = original.pc(), .arguments = args }, original);
+            },
+            .raise_exception, .rtl_raise_status => {
+                const original = try exceptions.captureCaller(machine, self.guest64, if (api == .raise_exception) @as(u64, 16) else 4);
+                var information: [15]u64 = @splat(0);
+                const count: usize = if (api == .raise_exception) @min(args[2], 15) else 0;
+                if (api == .raise_exception) for (information[0..count], 0..) |*value, index| {
+                    value.* = try exceptions.pointer(machine, self.guest64, args[3] + index * if (self.guest64) @as(u64, 8) else 4);
+                };
+                return exceptions.dispatch(self, machine, .{ .code = @truncate(args[0]), .flags = if (api == .raise_exception) @as(u32, @truncate(args[1])) & 1 else 1, .address = original.pc(), .arguments = information[0..count] }, original);
+            },
+            .rtl_raise_exception => {
+                const original = try exceptions.captureCaller(machine, self.guest64, 4);
+                const width: u64 = if (self.guest64) 8 else 4;
+                const count = try unwind.read(u32, machine, args[0] + 8 + width * 2);
+                if (count > 15) return error.Capability;
+                var information: [15]u64 = @splat(0);
+                for (information[0..count], 0..) |*value, index| value.* = try exceptions.pointer(machine, self.guest64, args[0] + (if (self.guest64) @as(u64, 32) else 20) + index * width);
+                return exceptions.dispatch(self, machine, .{ .code = try unwind.read(u32, machine, args[0]), .flags = try unwind.read(u32, machine, args[0] + 4), .nested = try exceptions.pointer(machine, self.guest64, args[0] + 8), .address = original.pc(), .arguments = information[0..count] }, original);
+            },
+            .capture_context => {
+                var context = try exceptions.captureCaller(machine, self.guest64, 4);
+                if (!self.guest64) {
+                    const frame = try abi.register(machine, "rbp");
+                    context.setReg(5, try unwind.read(u32, machine, frame));
+                    context.setPc(try unwind.read(u32, machine, frame + 4));
+                    context.setStack(frame + 8);
+                }
+                try context.write(machine, args[0]);
+                return 0;
+            },
+            .continue_context => {
+                const context = try Context.read(machine, self.guest64, args[0]);
+                return exceptions.transfer(self, machine, &context, null);
+            },
+            .restore_context => return @import("seh.zig").restoreContext(self, machine, args[0], args[1]),
+            .add_vectored_exception_handler, .add_vectored_continue_handler => {
+                try self.lockLoader();
+                defer self.unlockLoader();
+                return (self.exceptions orelse return error.InvalidModel).add(self.allocator, args[0] != 0, args[1], api == .add_vectored_continue_handler);
+            },
+            .remove_vectored_exception_handler, .remove_vectored_continue_handler => {
+                try self.lockLoader();
+                defer self.unlockLoader();
+                return (self.exceptions orelse return error.InvalidModel).remove(args[0], api == .remove_vectored_continue_handler);
+            },
+            .set_unhandled_exception_filter => {
+                try self.lockLoader();
+                defer self.unlockLoader();
+                const process = self.exceptions orelse return error.InvalidModel;
+                const previous = process.filter;
+                process.filter = args[0];
+                return previous;
+            },
+            .unhandled_exception_filter => {
+                try self.lockLoader();
+                const filter = (self.exceptions orelse return error.InvalidModel).filter;
+                self.unlockLoader();
+                return if (filter == 0) 1 else self.runCallback(filter, &.{args[0]}, &.{0});
+            },
+            .lookup_function_entry => {
+                const function = (try unwind.find(machine, self.currentRegistry(), args[0])) orelse return 0;
+                try exceptions.putPointer(machine, self.guest64, args[1], function.image.base);
+                return function.address;
+            },
+            .virtual_unwind => {
+                if (!self.guest64) return error.Capability;
+                var context = try Context.readRaw(machine, true, args[4]);
+                var function: ?unwind.Function = null;
+                if (args[3] != 0) {
+                    for (self.currentRegistry().modules) |image| if (image.base == args[1]) {
+                        if (args[3] < image.base) return error.Capability;
+                        function = try unwind.functionAt(machine, image, args[3] - image.base);
+                        break;
+                    };
+                    if (function == null) return error.Capability;
+                }
+                const result = try unwind.virtual(machine, function, args[2], &context, @truncate(args[0]));
+                try context.write(machine, args[4]);
+                if (args[5] != 0) try exceptions.putPointer(machine, true, args[5], result.data);
+                try exceptions.putPointer(machine, true, args[6], result.frame);
+                if (args[7] != 0) {
+                    for (result.vector_slots, 0..) |value, index| if (value != 0) {
+                        try unwind.write(u64, machine, args[7] + index * 8, value);
+                    };
+                    for (result.integer_slots, 0..) |value, index| if (value != 0) {
+                        try unwind.write(u64, machine, args[7] + 128 + index * 8, value);
+                    };
+                }
+                return result.handler;
+            },
+            .unwind, .unwind_ex => return @import("seh.zig").unwindApi(self, machine, args, api == .unwind_ex),
+            .c_specific_handler => return @import("seh.zig").specific(self, machine, args),
+            .setjmp, .setjmp3 => return @import("seh.zig").jumpSave(self, machine, args[0], args[1], api == .setjmp3),
+            .longjmp => return @import("seh.zig").jumpRestore(self, machine, args[0], @truncate(args[1])),
+            .except_handler4 => return @import("seh.zig").handler4(self, machine, args),
+            .except_handler3 => return @import("seh.zig").handler3(self, machine, args),
+            .local_unwind2 => {
+                try @import("seh.zig").localUnwind(self, machine, args[0], @truncate(args[1]), null);
+                return 0;
+            },
+            .local_unwind4 => {
+                try @import("seh.zig").localUnwind(self, machine, args[1], @truncate(args[2]), args[0]);
+                return 0;
+            },
+            .cxx_throw => return @import("cpp.zig").raise(self, machine, args[0], args[1]),
+            .cxx_frame_handler => return @import("cpp.zig").handler(self, machine, args),
+            .current_exception, .current_exception_context => {
+                const slot = self.thread_base + if (api == .current_exception) @as(u64, 0x1800) else 0x1808;
+                const value = if (self.cpp_depth == 0) 0 else if (api == .current_exception) self.cpp_catches[self.cpp_depth - 1].record else self.cpp_catches[self.cpp_depth - 1].context;
+                try exceptions.putPointer(machine, self.guest64, slot, value);
+                return slot;
+            },
             else => return if (comptime profile.uses_sdk) self.invokeSdk(machine, binding.sdk_id, args) else error.Capability,
         }
+    }
+
+    fn loadSynchronous(self: *Bridge, machine: *vm.Context, name: []const u8) v.Error!loader.Completion {
+        try self.lockLoader();
+        defer self.unlockLoader();
+        const manager = self.loader orelse return error.InvalidModel;
+        try manager.load(machine, try abi.register(machine, "rip"), name);
+        while (true) {
+            if (try manager.advance(machine)) |completed| return completed;
+            try self.executeUntil(manager.continuation);
+            try manager.returned(machine);
+        }
+    }
+
+    fn resolveDelay(self: *Bridge, machine: *vm.Context, args: []const u64) v.Error!u64 {
+        if (args[5] != 0) return error.Capability;
+        const registry = self.currentRegistry();
+        var image: ?lookup.Module = null;
+        for (registry.modules) |candidate| if (candidate.base == args[0] and !candidate.sdk) {
+            image = candidate;
+            break;
+        };
+        const request = try @import("delay.zig").Request.read(&machine.memory, image orelse return error.Capability, args[1], args[4], self.guest64);
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const name = try lookup.ascii(&machine.memory, arena.allocator(), request.name, false);
+        const saved_error = try self.lastError(machine);
+        var module = try request.module(&machine.memory);
+        var status: u32 = 0;
+        if (module == 0) {
+            const completed = try self.loadSynchronous(machine, name);
+            if (completed.failure) |failure| {
+                status = failure;
+            } else {
+                module = completed.value;
+                try request.write(&machine.memory, request.module_slot, module);
+            }
+        }
+        try self.setLastError(machine, saved_error);
+        if (status == 0) {
+            switch (try self.currentRegistry().procedure(&machine.memory, arena.allocator(), module, request.procedure)) {
+                .found => |target| {
+                    try request.write(&machine.memory, request.slot, target);
+                    return target;
+                },
+                .missing => |failure| {
+                    status = if (failure == .ordinal) 182 else 127;
+                },
+            }
+        }
+        if (args[2] != 0) {
+            // DELAYLOAD_INFO has a union whose native pointer width controls alignment.
+            const bytes: u64 = if (self.guest64) 72 else 36;
+            const stack = (try abi.register(machine, "rsp") - bytes - 64) & ~@as(u64, 15);
+            var record: [72]u8 = @splat(0);
+            std.mem.writeInt(u32, record[0..4], @intCast(bytes), .little);
+            const width: usize = if (self.guest64) 8 else 4;
+            const pointers = [_]u64{ request.descriptor, request.slot, request.name };
+            for (pointers, 0..) |value, index| @memcpy(record[(index + 1) * width ..][0..width], std.mem.asBytes(&value)[0..width]);
+            std.mem.writeInt(u32, record[4 * width ..][0..4], @intFromBool(request.by_name), .little);
+            const values = [_]u64{ request.procedure, module, 0 };
+            for (values, 0..) |value, index| @memcpy(record[(index + 5) * width ..][0..width], std.mem.asBytes(&value)[0..width]);
+            std.mem.writeInt(u32, record[8 * width ..][0..4], status, .little);
+            try machine.memory.write(stack, record[0..@intCast(bytes)]);
+            // Keep the borrowed record above the nested callback's stack frame.
+            const caller_stack = try abi.register(machine, "rsp");
+            try abi.setRegister(self.allocator, machine, "rsp", stack);
+            defer if (self.transfer_depth == null) {
+                abi.setRegister(self.allocator, machine, "rsp", caller_stack) catch @panic("Cannot restore callback stack");
+            };
+            return self.runCallback(args[2], &.{ 4, stack }, &.{ 0, 0 });
+        }
+        if (args[3] != 0) return self.runCallback(args[3], &.{ request.name, request.procedure }, &.{ 0, 0 });
+        return error.Capability;
     }
     fn setLastError(self: *Bridge, machine: *vm.Context, value: u32) v.Error!void {
         var bytes: [4]u8 = undefined;
         std.mem.writeInt(u32, &bytes, value, .little);
         try machine.memory.write(self.last_error_address, &bytes);
+    }
+
+    fn dispatchFailure(user_context: *anyopaque, machine: *vm.Context, failure: v.Error, address: u64) v.Error!void {
+        const self: *Bridge = @ptrCast(@alignCast(user_context));
+        const previous = self.active_machine;
+        self.active_machine = machine;
+        defer self.active_machine = previous;
+        var context = try Context.capture(machine, self.guest64);
+        context.setPc(address);
+        var information: [2]u64 = .{ 0, 0 };
+        var code: u32 = 0xc000001d;
+        var count: usize = 0;
+        if (failure == error.MemoryFault) {
+            const fault = machine.memory.fault orelse return failure;
+            code = 0xc0000005;
+            count = 2;
+            information = .{ switch (fault.access) {
+                .read => 0,
+                .write => 1,
+                .execute => 8,
+            }, fault.address };
+        } else if (std.mem.indexOf(u8, machine.last_message, ":de") != null) {
+            code = 0xc0000094;
+        } else if (std.mem.indexOf(u8, machine.last_message, ":gp") != null) {
+            code = 0xc0000005;
+        }
+        _ = exceptions.dispatch(self, machine, .{ .code = code, .address = address, .arguments = information[0..count] }, context) catch |unhandled| {
+            if (unhandled == error.ContextTransfer and self.transfer_depth == self.callback_depth) {
+                self.transfer_depth = null;
+                return;
+            }
+            return unhandled;
+        };
     }
     fn invokeSdk(self: *Bridge, machine: *vm.Context, id: u32, args: []const u64) v.Error!u64 {
         const previous = self.active_machine;
@@ -257,22 +536,41 @@ pub const Bridge = struct {
     }
 
     pub fn runCallback(self: *Bridge, address: u64, arguments: []const u64, widths: []const u8) v.Error!u64 {
+        return self.runCallbackConvention(address, arguments, widths, true, null);
+    }
+
+    pub fn runCallbackConvention(self: *Bridge, address: u64, arguments: []const u64, widths: []const u8, callee_cleanup: bool, frame_pointer: ?u64) v.Error!u64 {
         const execution = self.execution orelse return error.InvalidModel;
         const machine = self.active_machine orelse return error.InvalidModel;
+        if (self.callback_depth == self.callback_stacks.len) return error.Limit;
+        self.callback_stacks[self.callback_depth] = try abi.register(machine, "rsp");
+        self.callback_depth += 1;
+        defer self.callback_depth -= 1;
         const continuation = execution.stop + 0x200;
-        var frame = try @import("callback.zig").Frame.beginTyped(machine, self.guest64, continuation, address, arguments, widths);
+        var frame = try @import("callback.zig").Frame.beginConvention(machine, self.guest64, continuation, address, arguments, widths, callee_cleanup);
         defer frame.deinit();
+        if (frame_pointer) |value| try machine.setScalarRegister("rbp", value);
         const pending = self.pending_return;
         self.pending_return = null;
-        defer self.pending_return = pending;
+        var returned = false;
+        defer {
+            self.pending_return = if (returned) pending else null;
+        }
+        try self.executeUntil(continuation);
+        const result = try frame.complete(machine);
+        returned = true;
+        return result;
+    }
+
+    fn executeUntil(self: *Bridge, stop: u64) v.Error!void {
+        const execution = self.execution orelse return error.InvalidModel;
         var nested = execution.*;
-        nested.stop = continuation;
+        nested.stop = stop;
         nested.failure = null;
         self.execution = &nested;
         defer self.execution = execution;
         if (@import("execution_options").regions) @import("regions.zig").run(&nested) else @import("blocks.zig").run(&nested);
         execution.remaining = nested.remaining;
         if (nested.failure) |failure| return failure;
-        return frame.complete(machine);
     }
 };

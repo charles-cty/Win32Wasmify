@@ -1,0 +1,8 @@
+LIBRARY kernel32.dll
+EXPORTS
+RaiseException
+AddVectoredExceptionHandler
+RemoveVectoredExceptionHandler
+AddVectoredContinueHandler
+RemoveVectoredContinueHandler
+SetUnhandledExceptionFilter

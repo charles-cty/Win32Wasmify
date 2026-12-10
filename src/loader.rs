@@ -69,6 +69,11 @@ impl Process {
             .collect();
         let mut examined = BTreeSet::new();
         while let Some((name, symbol)) = pending.pop() {
+            let name = if available.contains_key(&name) || modules.images.contains_key(&name) {
+                name
+            } else {
+                crate::api::host_library(&name)
+            };
             if !examined.insert((name.clone(), symbol.clone())) {
                 continue;
             }
@@ -223,10 +228,8 @@ impl Process {
 }
 
 fn validate(image: &Image) -> Result<(), PeError> {
-    if image.directory(13).size != 0 || image.directory(14).size != 0 {
-        return Err(PeError::Unsupported(
-            "delayed imports or CLR startup".into(),
-        ));
+    if image.directory(14).size != 0 {
+        return Err(PeError::Unsupported("CLR startup".into()));
     }
     Ok(())
 }

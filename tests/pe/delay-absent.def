@@ -1,0 +1,4 @@
+LIBRARY delay-absent.dll
+EXPORTS
+optional
+optional_other

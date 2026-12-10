@@ -12,6 +12,12 @@ pub struct Module {
     pub sdk: bool,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct Alias {
+    pub contract: String,
+    pub host: String,
+}
+
 pub fn sdk(
     architecture: Architecture,
     base: u64,

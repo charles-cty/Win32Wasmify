@@ -1,0 +1,4 @@
+LIBRARY delay-target.dll
+EXPORTS
+named @1
+ordinal @7 NONAME

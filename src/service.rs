@@ -268,7 +268,7 @@ impl Compiler {
         )?;
         let mut entries = BTreeMap::new();
         let entry = crate::stage::instruction(cpu.clone(), address)?
-            .ok_or("Instruction is outside the model execution profile")?;
+            .ok_or_else(|| format!("Instruction at {address:#x} is outside the model execution profile (bytes {:02x?})", &request.code[..request.code_length.min(15)]))?;
         entries.insert(address, entry);
         // Decoders only suggest nearby entries. Each entry is staged through
         // Sail, guarded independently, and misses still accept any byte address.

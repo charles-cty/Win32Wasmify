@@ -5,11 +5,11 @@ pub const Integer = number.Integer;
 pub const Allocator = std.mem.Allocator;
 pub const Bits = number.Bits;
 pub const literal = number.literal;
-pub const Error = error{ InvalidModel, Capability, Limit, Assertion, ModelExit, ArchitecturalFault, MemoryFault, OutOfMemory, ProcessExit, DllInitFailed };
+pub const Error = error{ InvalidModel, Capability, Limit, Assertion, ModelExit, ArchitecturalFault, MemoryFault, OutOfMemory, ProcessExit, DllInitFailed, ContextTransfer };
 pub const Unsupported = struct {};
 pub const unit: void = {};
 
-const model_errors = [_]Error{ error.InvalidModel, error.Capability, error.Limit, error.Assertion, error.ModelExit, error.ArchitecturalFault, error.MemoryFault, error.OutOfMemory, error.ProcessExit, error.DllInitFailed };
+const model_errors = [_]Error{ error.InvalidModel, error.Capability, error.Limit, error.Assertion, error.ModelExit, error.ArchitecturalFault, error.MemoryFault, error.OutOfMemory, error.ProcessExit, error.DllInitFailed, error.ContextTransfer };
 
 pub fn modelStatus(failure: Error) u32 {
     inline for (model_errors, 0..) |candidate, offset| if (failure == candidate) return offset + 1;
@@ -62,6 +62,11 @@ pub fn Context(comptime State: type) type {
                 const T = @TypeOf(@field(self.state, state_field));
                 if (@typeInfo(T) == .int and @bitSizeOf(T) <= 64) {
                     if (std.mem.eql(u8, wanted, field.name)) return @intCast(@field(self.state, state_field));
+                } else if (@typeInfo(T) == .@"struct") {
+                    const members = std.meta.fields(T);
+                    if (comptime members.len == 1 and @typeInfo(members[0].type) == .int and @bitSizeOf(members[0].type) <= 64) {
+                        if (std.mem.eql(u8, wanted, field.name)) return @intCast(@field(@field(self.state, state_field), members[0].name));
+                    }
                 }
             }
             return error.InvalidModel;
@@ -75,6 +80,14 @@ pub fn Context(comptime State: type) type {
                     if (std.mem.eql(u8, wanted, field.name)) {
                         @field(self.state, state_field) = std.math.cast(T, value) orelse return error.InvalidModel;
                         return;
+                    }
+                } else if (@typeInfo(T) == .@"struct") {
+                    const members = std.meta.fields(T);
+                    if (comptime members.len == 1 and @typeInfo(members[0].type) == .int and @bitSizeOf(members[0].type) <= 64) {
+                        if (std.mem.eql(u8, wanted, field.name)) {
+                            @field(@field(self.state, state_field), members[0].name) = std.math.cast(members[0].type, value) orelse return error.InvalidModel;
+                            return;
+                        }
                     }
                 }
             }

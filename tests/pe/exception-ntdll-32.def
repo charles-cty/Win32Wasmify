@@ -1,0 +1,5 @@
+LIBRARY ntdll.dll
+EXPORTS
+RtlCaptureContext@4
+NtContinue@8
+RtlUnwind@16

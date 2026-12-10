@@ -96,6 +96,12 @@ fn emit_units(
         ("pe.zig", include_str!("../runtime/pe.zig")),
         ("library.zig", include_str!("../runtime/library.zig")),
         ("callback.zig", include_str!("../runtime/callback.zig")),
+        ("delay.zig", include_str!("../runtime/delay.zig")),
+        ("context.zig", include_str!("../runtime/context.zig")),
+        ("unwind.zig", include_str!("../runtime/unwind.zig")),
+        ("exceptions.zig", include_str!("../runtime/exceptions.zig")),
+        ("seh.zig", include_str!("../runtime/seh.zig")),
+        ("cpp.zig", include_str!("../runtime/cpp.zig")),
         ("loader.zig", include_str!("../runtime/loader.zig")),
         ("flow.zig", include_str!("../runtime/flow.zig")),
         (
@@ -148,6 +154,7 @@ struct ImageManifest {
     stop: u64,
     modules: Vec<ModuleManifest>,
     lookup: Vec<crate::lookup::Module>,
+    api_sets: Vec<crate::lookup::Alias>,
     thunk_base: u64,
     imports: Vec<crate::api::Binding>,
     thread: crate::startup::Thread,
@@ -418,6 +425,14 @@ pub fn emit_process(
         stop,
         modules,
         lookup,
+        api_sets: crate::api::catalog()
+            .api_sets
+            .iter()
+            .map(|(contract, host)| crate::lookup::Alias {
+                contract: contract.clone(),
+                host: host.clone(),
+            })
+            .collect(),
         thunk_base: bound.base,
         imports: bound.entries,
         thread: thread.thread,
@@ -532,6 +547,14 @@ pub fn emit_process(
         ("translation_tls_callbacks", "last_callbacks"),
         ("translation_dll_calls", "last_dll_calls"),
         ("translation_loader_status", "last_loader_status"),
+        ("translation_pc", "last_pc"),
+        ("translation_fault_address", "last_fault"),
+        ("translation_exception_code", "last_exception_code"),
+        ("translation_exception_address", "last_exception_address"),
+        (
+            "translation_exception_parameter",
+            "last_exception_parameter",
+        ),
     ] {
         module.functions.push(Function {
             name: export.into(),

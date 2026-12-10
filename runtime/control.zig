@@ -19,7 +19,7 @@ extern fn wani_pe_shutdown_controls() void;
 extern fn LdrLockLoaderLock(u32, ?*u32, *usize) u32;
 extern fn LdrUnlockLoaderLock(u32, usize) u32;
 extern fn ExitProcess(u32) noreturn;
-extern "wani_v6" fn thread_id() u32;
+extern "wani_v6" fn thread_id(*u32) u32;
 extern "wani_v6" fn process_id(*u32) u32;
 
 pub const Process = struct {
@@ -83,7 +83,9 @@ fn create(process: *Process) v.Error!*Thread {
     var process_identity: u32 = 0;
     if (process_id(&process_identity) != 0) return error.Capability;
     try pointer(&thread.cpu, guest64, base + 8 * width, process_identity);
-    try pointer(&thread.cpu, guest64, base + 9 * width, thread_id());
+    var thread_identity: u32 = 0;
+    if (thread_id(&thread_identity) != 0) return error.Capability;
+    try pointer(&thread.cpu, guest64, base + 9 * width, thread_identity);
     try pointer(&thread.cpu, guest64, base + 11 * width, base + 0x3000);
     try pointer(&thread.cpu, guest64, base + 12 * width, process.config.thread.base + 0x2000);
     try pointer(&thread.cpu, guest64, base + 13 * width, 0);
@@ -91,6 +93,7 @@ fn create(process: *Process) v.Error!*Thread {
     try thread.cpu.configure("rsp", thread.stack_top);
     thread.execution = .{ .cpu = &thread.cpu, .stop = process.config.stop, .remaining = std.math.maxInt(u64) };
     thread.bridge.execution = &thread.execution;
+    thread.bridge.exceptions = process.bridge.exceptions;
     thread.bridge.active_machine = &thread.cpu.machine;
     thread.bridge.last_error_address = base + 13 * width;
     thread.bridge.thread_base = base;

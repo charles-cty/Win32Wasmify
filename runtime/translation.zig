@@ -7,7 +7,7 @@ extern "wani_v6" fn translate(ctx: *model.Context, request: [*]const u8, bytes: 
 pub fn fingerprint() u64 {
     return comptime contract: {
         @setEvalBranchQuota(2_000_000);
-        var result: u64 = 0x5733325700000002 ^ @as(u64, @intFromBool(model.trace_enabled));
+        var result: u64 = 0x5733325700000003 ^ @as(u64, @intFromBool(model.trace_enabled));
         const sources = model.model_identity ++ @import("builtin").zig_version_string ++
             @embedFile("support.zig") ++ @embedFile("number.zig") ++ @embedFile("memory.zig") ++
             @embedFile("translation.zig");

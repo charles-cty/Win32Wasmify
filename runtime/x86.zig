@@ -8,6 +8,7 @@ pub const X86 = struct {
         context: *anyopaque,
         before: *const fn (*anyopaque, *model.Context, u64) rt.Error!Action,
         after: *const fn (*anyopaque, u64) void,
+        failure: ?*const fn (*anyopaque, *model.Context, rt.Error, u64) rt.Error!void = null,
     };
     machine: model.Context,
     imports: ?ImportHook = null,
@@ -39,6 +40,12 @@ pub const X86 = struct {
     pub fn step(self: *X86) rt.Error!void {
         const address = try self.pc();
         if (try self.begin(address)) try self.complete(address, false);
+    }
+
+    pub fn dispatchFailure(self: *X86, failure: rt.Error, address: u64) rt.Error!void {
+        if (failure != error.MemoryFault and failure != error.ArchitecturalFault) return failure;
+        if (self.imports) |hook| if (hook.failure) |dispatch| return dispatch(hook.context, &self.machine, failure, address);
+        return failure;
     }
     pub fn stepKnown(self: *X86, comptime address: u64, comptime instruction: anytype) rt.Error!void {
         if (try self.begin(address)) try self.complete(address, instruction(&self.machine));

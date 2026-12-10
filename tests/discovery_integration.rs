@@ -22,6 +22,7 @@ fn discovery_crosses_branches_and_missing_overlaps_still_execute() {
             entry: 0x10000,
             bytes: vec![0x75, 5, 0xb8, 0xb0, 0x7f, 0x90, 0x90, 0x0f],
             imports: vec![],
+            delay_imports: vec![],
             exports: BTreeMap::new(),
             tls: None,
             runtime_functions: vec![],

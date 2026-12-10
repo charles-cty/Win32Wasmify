@@ -26,13 +26,17 @@ pub fn ready(context: *Context) bool {
 pub fn generic(context: *Context) void {
     context.remaining -= 1;
     context.cpu.step() catch |failure| {
-        context.failure = failure;
+        context.cpu.dispatchFailure(failure, context.pc) catch |unhandled| {
+            context.failure = unhandled;
+        };
     };
 }
 
 pub fn staged(context: *Context, comptime address: u64, comptime instruction: anytype) void {
     context.remaining -= 1;
     context.cpu.stepKnown(address, instruction) catch |failure| {
-        context.failure = failure;
+        context.cpu.dispatchFailure(failure, address) catch |unhandled| {
+            context.failure = unhandled;
+        };
     };
 }

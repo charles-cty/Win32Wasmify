@@ -72,6 +72,7 @@ pub const Manager = struct {
     sequence: u64 = 0,
     callbacks: u64 = 0,
     dll_calls: u64 = 0,
+    aliases: []const lookup.Alias = &.{},
 
     pub fn init(allocator: v.Allocator, guest64: bool, thread_base: u64, continuation: u64, registered: []const lookup.Module, initial: []const Initial) v.Error!Manager {
         var self: Manager = .{ .allocator = allocator, .guest64 = guest64, .thread_base = thread_base, .continuation = continuation };
@@ -111,7 +112,7 @@ pub const Manager = struct {
     }
 
     pub fn registry(self: *Manager) lookup.Registry {
-        return .{ .modules = self.views.items, .observer = .{ .context = self, .visit = observe } };
+        return .{ .modules = self.views.items, .observer = .{ .context = self, .visit = observe }, .aliases = self.aliases };
     }
 
     fn registerImage(self: *Manager, id: Id) v.Error!void {
@@ -253,7 +254,8 @@ pub const Manager = struct {
         }
     }
 
-    fn obtain(self: *Manager, machine: *vm.Context, name: []const u8, transaction: usize) v.Error!?Id {
+    fn obtain(self: *Manager, machine: *vm.Context, requested: []const u8, transaction: usize) v.Error!?Id {
+        const name = if (self.find(requested) != null) requested else lookup.apiSetTarget(self.aliases, requested) orelse requested;
         if (self.find(name)) |id| {
             if (self.modules.items[id].state == .detaching) return error.Capability;
             return id;
@@ -273,9 +275,10 @@ pub const Manager = struct {
             var transferred = false;
             defer if (!transferred) image.deinit();
             if (!image.is_dll) return error.Capability;
-            if (image.directory(13).bytes != 0 or image.directory(14).bytes != 0) return error.Capability;
+            if (image.directory(14).bytes != 0) return error.Capability;
             const base = try self.place(&machine.memory, image.preferred, image.bytes.len);
             image.relocate(base) catch |failure| return self.imageFailure(transaction, failure);
+            image.validateDelays() catch |failure| return self.imageFailure(transaction, failure);
             const owned_name = try self.allocator.dupe(u8, name);
             errdefer self.allocator.free(owned_name);
             try self.modules.append(self.allocator, .{ .name = owned_name, .base = base, .bytes = image.bytes.len, .entry = if (image.entry_rva == 0) null else base + image.entry_rva, .tls_directory = null, .sdk = false, .pinned = false, .state = .unloaded, .image = image });

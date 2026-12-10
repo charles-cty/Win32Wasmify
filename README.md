@@ -22,6 +22,7 @@ The current validation status is recorded in [implementation.md](docs/implementa
 - [Residual optimization](docs/optimization.md)
 - [WANI SDK integration and packages](docs/sdk-integration.md)
 - [Execution contract](docs/execution-profile.md)
+- [Guest exceptions and delayed imports](docs/guest-exceptions.md)
 - [Environment and build commands](docs/development.md)
 - [Model and toolchain audit](docs/feasibility.md)
 - [Current validation](docs/validation.md)
