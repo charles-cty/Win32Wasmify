@@ -1,0 +1,7 @@
+LIBRARY ucrtbase.dll
+EXPORTS
+_set_app_type
+_set_new_mode
+_query_new_mode
+_set_invalid_parameter_handler
+_get_errno

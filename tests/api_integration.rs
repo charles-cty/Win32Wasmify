@@ -200,6 +200,30 @@ fn ordinary_sdk_imports_preserve_cdecl_and_dll_identity() {
 }
 
 #[test]
+fn crt_modes_keep_forwarding_targets_and_sdk_ownership() {
+    use win32wasmify::api::Convention;
+    use win32wasmify::pe::Architecture;
+    for architecture in [Architecture::X86, Architecture::X64] {
+        let find = |library: &str, name: &str| {
+            Api::find(architecture, library, &ImportSymbol::Name(name.into())).unwrap()
+        };
+        let app_type = find("ucrtbase.dll", "_set_app_type");
+        assert_eq!(app_type, find("ucrtbase.dll", "_o__set_app_type"));
+        assert_eq!(app_type, find("msvcrt.dll", "__set_app_type"));
+        for name in ["_set_app_type", "_set_new_mode", "_query_new_mode"] {
+            let api = find("ucrtbase.dll", name);
+            assert_eq!(api.convention(), Convention::Cdecl);
+            assert!(!api.portable());
+            assert_eq!(serde_json::to_value(api).unwrap(), "sdk");
+        }
+        assert_eq!(
+            find("ucrtbase.dll", "_set_new_mode"),
+            find("ucrtbase.dll", "_o__set_new_mode")
+        );
+    }
+}
+
+#[test]
 fn pe_import_binding_is_atomic_and_uses_machine_return_instructions() {
     for width in [32, 64] {
         let image = Image::parse(

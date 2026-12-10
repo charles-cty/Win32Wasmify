@@ -74,6 +74,11 @@ layouts stop at the ABI boundary; nullable arguments can use the ordinary path
 when no conversion is needed. Floating-point machine arguments, arbitrary
 variadic calls, callback signatures and execution-state services require their
 own ABI support. Adding a declaration alone does not add that support.
+CRT forwarding exports use the target declaration. The `_set_app_type` and
+`_o__set_app_type` bindings share Wine's `__set_app_type` implementation.
+Application type and new-allocation mode stay in SDK CRT state. Including
+`new.h` exposes `_set_new_mode` and `_query_new_mode`; new-handler pointer
+signatures still require guest callback adapters.
 Pointer-to-pointer parameters also check the pointee's layout. Returned pointers
 to SDK structures with a different PE32 layout require an adapter; copying the
 outer pointer slot does not convert that structure.
