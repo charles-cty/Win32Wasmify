@@ -71,6 +71,7 @@ fn create(process: *Process) v.Error!*Thread {
     errdefer if (LdrUnlockLoaderLock(0, cookie) != 0) @trap();
     thread.* = .{ .process = process, .cpu = try X86.init(allocator), .bridge = .{ .allocator = allocator, .guest64 = process.config.guest64, .entries = process.bridge.entries, .loader = process.bridge.loader }, .execution = undefined, .stack_top = 0, .loader_cookie = cookie, .previous_base = process.bridge.loader.?.thread_base, .previous_error = 0 };
     errdefer thread.cpu.deinit();
+    errdefer thread.bridge.deinit();
     try thread.cpu.machine.restoreCheckpoint(&process.checkpoint);
     const guest64 = process.config.guest64;
     const stack = try thread.cpu.machine.memory.allocate(1024 * 1024, .read_write, !guest64);
@@ -138,6 +139,7 @@ fn leave(context: *anyopaque) callconv(.c) void {
     thread.bridge.loader.?.thread_base = thread.previous_base;
     _ = thread.bridge.selectLastError(thread.previous_error);
     thread.cpu.deinit();
+    thread.bridge.deinit();
     allocator.destroy(thread);
     if (LdrUnlockLoaderLock(0, cookie) != 0) @trap();
 }

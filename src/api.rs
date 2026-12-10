@@ -163,6 +163,14 @@ impl Serialize for Api {
                 "__fpecode" => "crt_fpecode",
                 "_XcptFilter" => "crt_filter_exe",
                 "__CppXcptFilter" => "crt_filter_dll",
+                "terminate" => "crt_terminate",
+                "set_terminate" => "terminate_handler_set",
+                "_get_terminate" => "terminate_handler_get",
+                "unexpected" => "crt_unexpected",
+                "set_unexpected" => "unexpected_handler_set",
+                "_get_unexpected" => "unexpected_handler_get",
+                "abort" => "crt_abort",
+                "_set_abort_behavior" => "abort_behavior",
                 "qsort" => "crt_sort",
                 "qsort_s" => "crt_sort_s",
                 "bsearch" => "crt_search",
@@ -364,7 +372,7 @@ pub fn bind_registry(
                 | "LdrResolveDelayLoadedAPI"
         )
     });
-    let static_apis = apis.iter().copied().collect();
+    let static_apis = execution_dependencies(&apis).into_iter().collect();
     let mut bound = if lookup {
         let apis: Vec<_> = Api::all()
             .into_iter()
@@ -409,6 +417,8 @@ pub(crate) fn table(
     entries: &[Api],
     base: u64,
 ) -> Result<Bound, PeError> {
+    let expanded = execution_dependencies(entries);
+    let entries = expanded.as_slice();
     let length = entries
         .len()
         .checked_mul(16)
@@ -455,4 +465,28 @@ pub(crate) fn table(
         modules: vec![],
         static_apis: entries.iter().copied().collect(),
     })
+}
+
+fn execution_dependencies(entries: &[Api]) -> Vec<Api> {
+    let mut result = entries.to_vec();
+    for name in ["terminate", "abort"] {
+        let required = result.iter().any(|api| {
+            api.crt_domain() != 3
+                && match api.name() {
+                    "_get_unexpected" | "set_unexpected" | "unexpected" => true,
+                    "_get_terminate" | "set_terminate" | "terminate" => name == "abort",
+                    _ => false,
+                }
+        });
+        if required {
+            let api = Api::all()
+                .into_iter()
+                .find(|api| api.name() == name && api.crt_domain() == 1)
+                .expect("CRT default handler must exist in the SDK catalog");
+            if !result.contains(&api) {
+                result.push(api);
+            }
+        }
+    }
+    result
 }

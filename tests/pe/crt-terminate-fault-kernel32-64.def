@@ -1,0 +1,6 @@
+LIBRARY kernel32.dll
+EXPORTS
+GetEnvironmentVariableW
+RaiseException
+SetUnhandledExceptionFilter
+ExitProcess

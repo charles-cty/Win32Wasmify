@@ -11,6 +11,8 @@ const Allocation = struct { address: u64, bytes: usize };
 
 pub const Thread = struct {
     invalid_handler: u64 = 0,
+    terminate_handler: u64 = 0,
+    unexpected_handler: u64 = 0,
     exception_signals: [3]u64 = @splat(0),
 };
 pub const State = struct {
@@ -35,6 +37,7 @@ pub const Process = struct {
     executing_tables: std.ArrayList(u64) = .empty,
     tls_callback: u64 = 0,
     states: [4]State = @splat(.{}),
+    abort_behavior: [2]u32 = .{ 2, 0 },
     normal: std.ArrayList(u64) = .empty,
     quick: std.ArrayList(u64) = .empty,
 
@@ -90,6 +93,51 @@ pub fn purecall(bridge: anytype) v.Error!u64 {
     if (handler != 0)
         _ = try bridge.runCallbackConvention(handler, &.{}, &.{}, false, null);
     return failFast(bridge);
+}
+
+pub fn terminationHandler(bridge: anytype, address: ?u64, unexpected: bool) v.Error!u64 {
+    const thread = bridge.crtThread();
+    const slot = if (unexpected) &thread.unexpected_handler else &thread.terminate_handler;
+    const previous = if (slot.* != 0 or bridge.crt_domain == 3) slot.* else try bridge.crtDefault(unexpected);
+    if (address) |value| slot.* = value;
+    return previous;
+}
+
+pub fn abortBehavior(bridge: anytype, flags: u32, mask: u32) v.Error!u64 {
+    try bridge.lockLoader();
+    defer bridge.unlockLoader();
+    const process = bridge.crt orelse return error.InvalidModel;
+    const slot = &process.abort_behavior[if (bridge.crt_domain == 3) @as(usize, 1) else 0];
+    const previous = slot.*;
+    slot.* = (previous & ~mask) | (flags & mask);
+    return previous;
+}
+
+pub fn abort(bridge: anytype, machine: *vm.Context) v.Error!u64 {
+    try @import("signals.zig").abortSignal(bridge);
+    const behavior = try abortBehavior(bridge, 0, 0);
+    if (bridge.crt_domain != 3 and behavior & 2 != 0) return failFast(bridge);
+    bridge.exit_code = 3;
+    _ = machine;
+    return error.ProcessExit;
+}
+
+pub fn terminate(bridge: anytype, machine: *vm.Context, unexpected: bool) v.Error!u64 {
+    const thread = bridge.crtThread();
+    const handler = if (unexpected) thread.unexpected_handler else thread.terminate_handler;
+    if (handler != 0 and (bridge.crt_domain == 3 or handler != try bridge.crtDefault(unexpected))) {
+        const previous_guard = bridge.termination_guard;
+        if (!unexpected) bridge.termination_guard = bridge.callback_depth + 1;
+        defer bridge.termination_guard = previous_guard;
+        _ = bridge.runCallbackConvention(handler, &.{}, &.{}, false, null) catch |failure| {
+            if (failure != error.ProcessExit or !bridge.termination_fault) return failure;
+            bridge.termination_fault = false;
+            bridge.termination_guard = previous_guard;
+            return abort(bridge, machine);
+        };
+    }
+    if (unexpected) return terminate(bridge, machine, false);
+    return abort(bridge, machine);
 }
 
 fn emptyTable(bridge: anytype) Table {

@@ -156,4 +156,5 @@ bash tools/build-crt-purecall-fixtures.sh
 bash tools/build-crt-seh-fixtures.sh
 bash tools/build-crt-mode-fixtures.sh
 bash tools/build-crt-domain-fixtures.sh
+bash tools/build-crt-terminate-fixtures.sh
 bash tools/build-crt-compare-fixtures.sh

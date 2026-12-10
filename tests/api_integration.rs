@@ -9,6 +9,58 @@ fn root() -> PathBuf {
 }
 
 #[test]
+fn termination_imports_keep_domains_and_supply_executable_defaults() {
+    use win32wasmify::pe::Architecture;
+    for architecture in [Architecture::X86, Architecture::X64] {
+        let find = |library: &str, name: &str| {
+            Api::find(architecture, library, &ImportSymbol::Name(name.into())).unwrap()
+        };
+        for (name, service) in [
+            ("terminate", "crt_terminate"),
+            ("set_terminate", "terminate_handler_set"),
+            ("_get_terminate", "terminate_handler_get"),
+            ("abort", "crt_abort"),
+            ("_set_abort_behavior", "abort_behavior"),
+        ] {
+            let public = find("ucrtbase.dll", name);
+            let system = find("ucrtbase.dll", &format!("_o_{name}"));
+            assert_ne!(public, system);
+            assert_eq!(public.crt_domain(), 1);
+            assert_eq!(system.crt_domain(), 2);
+            assert_eq!(serde_json::to_value(public).unwrap(), service);
+            assert_eq!(serde_json::to_value(system).unwrap(), service);
+        }
+        assert_eq!(
+            find("ucrtbase.dll", "terminate"),
+            find("ucrtbase.dll", "__std_terminate")
+        );
+        assert_eq!(find("msvcrt.dll", "?terminate@@YAXXZ").crt_domain(), 3);
+        assert_eq!(
+            serde_json::to_value(find("ucrtbase.dll", "unexpected")).unwrap(),
+            "crt_unexpected"
+        );
+    }
+    let path = root().join("build/fixtures/crt-terminate32.exe");
+    let bytes = fs::read(path).unwrap();
+    let image = Image::parse(bytes).unwrap();
+    let mut image = image.load(image.preferred_base).unwrap();
+    image.imports.retain(|entry| {
+        entry.library == "ucrtbase.dll"
+            && entry.symbol == ImportSymbol::Name("_get_unexpected".into())
+    });
+    assert_eq!(image.imports.len(), 1);
+    let bound = api::bind(&mut image, 0x20000000).unwrap();
+    for name in ["terminate", "abort"] {
+        assert!(
+            bound
+                .entries
+                .iter()
+                .any(|entry| entry.api.name() == name && entry.crt_domain == 1)
+        );
+    }
+}
+
+#[test]
 fn crt_aliases_retain_handle_adapters_and_guest_initialization_services() {
     use win32wasmify::api::{Convention, Parameter, ResultKind};
     use win32wasmify::pe::Architecture;

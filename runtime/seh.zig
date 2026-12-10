@@ -58,6 +58,7 @@ pub fn jumpSave(bridge: anytype, machine: *vm.Context, buffer: u64, frame: u64, 
             for (0..6) |index| try uw.write(u32, machine, buffer + 40 + index * 4, if (index + 2 < count) try uw.read(u32, machine, stack + 20 + index * 4) else 0);
         }
     }
+    try bridge.saveJump(buffer);
     return 0;
 }
 
@@ -91,7 +92,7 @@ pub fn jumpRestore(bridge: anytype, machine: *vm.Context, buffer: u64, value: u3
         try ex.putPointer(machine, false, bridge.thread_base, registration);
     }
     context.setReg(0, if (value == 0) 1 else value);
-    return ex.transfer(bridge, machine, &context, null);
+    return ex.transfer(bridge, machine, &context, bridge.jumpDepth(buffer));
 }
 
 pub fn recordAt(machine: *vm.Context, guest64: bool, address: u64) v.Error!ex.Record {

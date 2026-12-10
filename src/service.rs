@@ -494,6 +494,7 @@ impl Compiler {
             include_bytes!("../runtime/lookup.zig").as_slice(),
             include_bytes!("../runtime/signals.zig").as_slice(),
             include_bytes!("../runtime/seh.zig").as_slice(),
+            include_bytes!("../runtime/exceptions.zig").as_slice(),
             include_bytes!("../runtime/crt.zig").as_slice(),
             include_bytes!("../runtime/compare.zig").as_slice(),
             include_bytes!("api.rs").as_slice(),

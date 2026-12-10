@@ -97,6 +97,12 @@ pub fn raise(bridge: anytype, machine: *vm.Context, number: u32, console: bool) 
     return if (console) 1 else 0;
 }
 
+pub fn abortSignal(bridge: anytype) v.Error!void {
+    const handler = try take(bridge, 22);
+    if (handler > 1)
+        _ = try bridge.runCallbackConvention(handler, &.{22}, &.{4}, false, null);
+}
+
 pub fn filter(bridge: anytype, machine: *vm.Context, code: u32, address: u64, dll: bool) v.Error!u64 {
     if (dll) return 0;
     const number: u32 = switch (code) {

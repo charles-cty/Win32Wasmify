@@ -1,0 +1,17 @@
+LIBRARY ucrtbase.dll
+EXPORTS
+set_terminate
+_o_set_terminate
+_errno
+_o__errno
+_o__get_terminate
+_get_terminate
+set_unexpected
+_get_unexpected
+terminate
+_o_terminate
+__std_terminate
+unexpected
+abort
+_set_abort_behavior
+signal

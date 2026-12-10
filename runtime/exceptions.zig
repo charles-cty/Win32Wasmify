@@ -140,6 +140,9 @@ pub fn dispatch(bridge: anytype, machine: *vm.Context, record: Record, original:
         const stack_limit = try pointer(machine, false, bridge.thread_base + 8);
         for (0..65536) |_| {
             if (frame == 0xffffffff) break;
+            if (bridge.termination_guard) |depth| {
+                if (frame >= bridge.callback_stacks[depth - 1]) break;
+            }
             if (frame < stack_limit or frame > stack_base or stack_base - frame < 8 or frame & 3 != 0) {
                 try unwind.write(u32, machine, record_address + 4, record.flags | 8);
                 break;
@@ -164,6 +167,9 @@ pub fn dispatch(bridge: anytype, machine: *vm.Context, record: Record, original:
             const pc = walking.pc();
             const stack = walking.stack();
             if (pc == 0) break;
+            if (bridge.termination_guard) |depth| {
+                if (pc == bridge.callback_continuations[depth - 1]) break;
+            }
             const function = try unwind.find(machine, bridge.currentRegistry(), pc);
             const result = try unwind.virtual(machine, function, pc, &walking, 1);
             if (result.handler != 0) {
@@ -184,6 +190,10 @@ pub fn dispatch(bridge: anytype, machine: *vm.Context, record: Record, original:
             const limit = try pointer(machine, true, bridge.thread_base + 8);
             if (walking.stack() >= limit) break;
         }
+    }
+    if (!handled and bridge.termination_guard != null) {
+        bridge.termination_fault = true;
+        return error.ProcessExit;
     }
     if (!handled) {
         const process = bridge.exceptions orelse return error.InvalidModel;

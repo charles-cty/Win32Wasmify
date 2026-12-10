@@ -66,6 +66,14 @@ pub const Api = enum {
     crt_fpecode,
     crt_filter_exe,
     crt_filter_dll,
+    crt_terminate,
+    terminate_handler_set,
+    terminate_handler_get,
+    crt_unexpected,
+    unexpected_handler_set,
+    unexpected_handler_get,
+    crt_abort,
+    abort_behavior,
     crt_sort,
     crt_sort_s,
     crt_search,
@@ -106,6 +114,7 @@ extern fn LdrLockLoaderLock(u32, ?*u32, *usize) u32;
 extern fn LdrUnlockLoaderLock(u32, usize) u32;
 
 pub const Bridge = struct {
+    const Jump = struct { buffer: u64, depth: usize };
     allocator: v.Allocator,
     guest64: bool,
     entries: []const Binding,
@@ -131,6 +140,9 @@ pub const Bridge = struct {
     callback_continuations: [64]u64 = undefined,
     transfer_depth: ?usize = null,
     exception_depth: usize = 0,
+    termination_guard: ?usize = null,
+    termination_fault: bool = false,
+    jumps: std.ArrayList(Jump) = .empty,
     dispatch_origin: ?*const Context = null,
     dispatch_owner: ?usize = null,
     cpp_catches: [64]@import("cpp.zig").Catch = undefined,
@@ -142,6 +154,23 @@ pub const Bridge = struct {
 
     pub fn crtThread(self: *Bridge) *@import("crt.zig").Thread {
         return &self.crt_threads[self.crt_domain];
+    }
+
+    pub fn saveJump(self: *Bridge, buffer: u64) v.Error!void {
+        for (self.jumps.items) |*jump| if (jump.buffer == buffer) {
+            jump.depth = self.callback_depth;
+            return;
+        };
+        try self.jumps.append(self.allocator, .{ .buffer = buffer, .depth = self.callback_depth });
+    }
+
+    pub fn jumpDepth(self: *const Bridge, buffer: u64) ?usize {
+        for (self.jumps.items) |jump| if (jump.buffer == buffer) return jump.depth;
+        return null;
+    }
+
+    pub fn deinit(self: *Bridge) void {
+        self.jumps.deinit(self.allocator);
     }
 
     pub fn lockLoader(self: *Bridge) v.Error!void {
@@ -298,6 +327,12 @@ pub const Bridge = struct {
 
     pub fn currentRegistry(self: *const Bridge) lookup.Registry {
         return if (self.loader) |manager| manager.registry() else self.registry;
+    }
+
+    pub fn crtDefault(self: *const Bridge, unexpected: bool) v.Error!u64 {
+        const target: Api = if (unexpected) .crt_terminate else .crt_abort;
+        for (self.entries) |entry| if (entry.api == target and entry.crt_domain == 1) return entry.address;
+        return error.InvalidModel;
     }
 
     fn lastError(self: *const Bridge, machine: *vm.Context) v.Error!u32 {
@@ -458,6 +493,11 @@ pub const Bridge = struct {
             .crt_table_execute => return @import("crt.zig").executeTable(self, machine, args[0]),
             .invalid_parameter => return @import("crt.zig").invalidParameter(self, args, false),
             .purecall => return @import("crt.zig").purecall(self),
+            .crt_terminate, .crt_unexpected => return @import("crt.zig").terminate(self, machine, api == .crt_unexpected),
+            .crt_abort => return @import("crt.zig").abort(self, machine),
+            .abort_behavior => return @import("crt.zig").abortBehavior(self, @truncate(args[0]), @truncate(args[1])),
+            .terminate_handler_get, .unexpected_handler_get => return @import("crt.zig").terminationHandler(self, null, api == .unexpected_handler_get),
+            .terminate_handler_set, .unexpected_handler_set => return @import("crt.zig").terminationHandler(self, args[0], api == .unexpected_handler_set),
             .crt_sort, .crt_sort_s => return @import("compare.zig").sort(self, machine, args, api == .crt_sort_s),
             .crt_search, .crt_search_s => return @import("compare.zig").search(self, machine, args, api == .crt_search_s),
             .crt_signal => return @import("signals.zig").register(self, @truncate(args[0]), args[1]),

@@ -58,6 +58,16 @@ start in the application domain and use process-owned registrations.
 The native memory adapter borrows the SDK thread-data extent before returning
 its field pointers. The SDK owns allocation and release; guest accesses still
 check the declared extent and current VM protection.
+
+Termination and unexpected handlers use domain-selected thread state. UCRT
+handler getters return executable guest defaults, including when the image
+does not import abort or terminate directly. Public and private UCRT share
+abort behavior flags and retain separate SIGABRT registrations. MSVCRT starts
+with null handlers and abort exits with code 3. Returning handlers, process
+exit and callback longjmp use the existing guest callback transfer path.
+Saved jump buffers retain their callback owner depth. Unhandled structured
+exceptions inside terminate handlers enter abort before the outer process
+filter, while vectored and inner language handlers keep their search order.
 Synthetic PE images grow with their code and export data. Name and ordinal
 lookup use the same bindings as static imports. Static imports and local
 services receive AOT entries; other targets use host translation. Import entry
@@ -235,6 +245,10 @@ second `CopyFileExW` with the same callback. Both destination files must match.
 Emit both widths with the native profile and run `tools/test-crt-domain-wani.ps1`.
 It checks normal calls and nonlocal transfers from invalid-parameter and
 comparison callbacks, twice for each width and mode.
+`tools/build-crt-terminate-fixtures.sh` builds UCRT and mixed MSVCRT tests.
+After emitting both widths, `tools/test-crt-terminate-wani.ps1` checks UCRT
+termination modes. Add `-Msvcrt` for the mixed DLL tests or `-Fault` for
+exceptions escaping terminate handlers. `-Modes` selects individual cases.
 `tests/pe/control.c` checks real x86 console handlers during a pure computation
 loop, repeat delivery, handler order, separate thread identity/TEB and LastError.
 Build both PE widths with `tools/build-fixtures.sh`, emit each with the native
