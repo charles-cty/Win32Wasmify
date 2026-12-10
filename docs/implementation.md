@@ -24,9 +24,11 @@ followed by Binaryen `wasm-opt -Oz`. Dynamic modules retain `dylink.0` and
 their imported memory/table contracts. Cache identities include the optimizer
 version. Packages include the optimizer executable.
 See [optimization.md](optimization.md) for the optimization contract.
-The application dispatcher uses regions or block tail transfers. Each static
+The application dispatcher loops over returning regions or blocks. Each static
 entry calls its specialized function directly through a comptime function
-parameter. Unknown targets leave the region and request host compilation.
+parameter. Region-local targets stay in the labelled switch; other targets
+return to the outer loop. Unknown targets request host compilation and return
+after one instruction. Cross-region transfers do not depend on tail-call support.
 `src/abstract_domain.rs` shares concrete primitive evaluation, constant-effect
 policy, constant facts and integer bounds between compiler passes. Translation
 still uses context-sensitive specialization; range analysis uses a symbolic DAG.

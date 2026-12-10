@@ -1,4 +1,4 @@
-//! A caller-owned context outlives each mandatory tail transfer.
+//! Shared execution state for the dispatcher loop and its returning regions.
 const X86 = @import("x86.zig").X86;
 const Error = @import("support.zig").Error;
 pub const Context = struct {

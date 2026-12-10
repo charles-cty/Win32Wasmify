@@ -31,9 +31,10 @@ function names in the optimized application.
 ## Residual control flow
 
 Residual model helpers use normal Zig calls. LLVM can inline them, propagate
-constant arguments and remove dead state. Mandatory tail transfers remain
-explicit for bounded guest control flow. `comptime` resolves static types,
-operation selectors and tables; architectural register values stay dynamic.
+constant arguments and remove dead state. An outer dispatcher loop calls
+returning blocks or regions, keeping cross-region execution stack usage bounded
+without mandatory tail calls. `comptime` resolves static types, operation
+selectors and tables; architectural register values stay dynamic.
 
 Ordinary residual CFGs keep local values in one function. Outlining requires
 more than 256 locals and more than 256 reachable basic blocks. Each outlined

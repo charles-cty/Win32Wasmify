@@ -7,7 +7,7 @@ outside the application.
 
 ## Compiler checks
 
-The Cargo suite contains 48 integration cases. Project Clippy passes with
+The Cargo suite contains 57 integration cases. Project Clippy passes with
 warnings denied. Rust formatting, Zig formatting and Git whitespace checks
 pass. The pinned Isla dependency retains its upstream style warnings.
 
@@ -26,6 +26,14 @@ specialization. Reference typed-model checks retain mathematical integers
 wider than machine registers and test trace-enabled and trace-disabled code.
 Large-CFG checks cover branches, backward group transfers, failure exits and
 state committed before failure under both Safe and Fast optimization.
+
+`tests/flow_integration.rs` compiles the generated block, region and generic-only
+dispatchers with the production execution-boundary code. A million-instruction
+cycle crosses regions and unknown entries. Exact values, instruction budgets,
+stop addresses, stale-entry fallback, fault propagation, handler redirects and
+nested callback reentry are checked in native Debug and Wasm without enabling
+tail calls. The Wasm run
+uses a 256 KiB host stack.
 
 `tests/fixed_state.rs` compares 271 boundary and structured pseudorandom cases
 with the original model, plus mixed scalar/BigInt comparisons. Cases cover

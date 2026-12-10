@@ -138,10 +138,6 @@ pub enum Statement {
         label: String,
         value: Expression,
     },
-    TailCall {
-        function: String,
-        arguments: Vec<Expression>,
-    },
 }
 
 #[derive(Clone, Debug)]
@@ -323,16 +319,6 @@ fn statements(f: &mut fmt::Formatter<'_>, body: &[Statement], level: usize) -> f
                 identifier(f, label)?;
                 f.write_char(' ')?;
                 expression(f, value)?;
-            }
-            Statement::TailCall {
-                function,
-                arguments,
-            } => {
-                f.write_str("return @call(.always_tail, ")?;
-                identifier(f, function)?;
-                f.write_str(", ")?;
-                expression(f, &Expression::Tuple(arguments.clone()))?;
-                f.write_char(')')?;
             }
         }
         f.write_str(";\n")?;

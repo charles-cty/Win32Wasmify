@@ -34,10 +34,7 @@ fn generate(groups: Vec<Vec<u64>>, regions: bool) -> Module {
         result: Type::Void,
         body,
     };
-    let transfer = |name: String| S::TailCall {
-        function: name,
-        arguments: vec![context()],
-    };
+    let call = |name: String| S::Evaluate(E::Call(Box::new(E::Identifier(name)), vec![context()]));
     let ready = || S::If {
         condition: E::BoolNot(Box::new(E::Call(
             Box::new(E::Member(
@@ -53,10 +50,7 @@ fn generate(groups: Vec<Vec<u64>>, regions: bool) -> Module {
         let name = format!("entry_{index}");
         let mut region_arms = Vec::new();
         for address in group {
-            arms.push((
-                Some(E::Integer(address.into())),
-                vec![transfer(name.clone())],
-            ));
+            arms.push((Some(E::Integer(address.into())), vec![call(name.clone())]));
             let mut body = vec![S::Evaluate(E::Call(
                 Box::new(E::Member(
                     Box::new(E::Identifier("runtime".into())),
@@ -79,12 +73,11 @@ fn generate(groups: Vec<Vec<u64>>, regions: bool) -> Module {
                 });
                 region_arms.push((Some(E::Integer(address.into())), body));
             } else {
-                body.push(transfer("dispatch".into()));
                 module.functions.push(function(name.clone(), body));
             }
         }
         if regions {
-            region_arms.push((None, vec![transfer("dispatch".into())]));
+            region_arms.push((None, vec![S::ReturnVoid]));
             module.functions.push(function(
                 name,
                 vec![S::LabelledSwitch {
@@ -95,29 +88,32 @@ fn generate(groups: Vec<Vec<u64>>, regions: bool) -> Module {
             ));
         }
     }
-    arms.push((None, vec![transfer("generic".into())]));
+    arms.push((None, vec![call("generic".into())]));
     module.functions.push(function(
         "generic".into(),
-        vec![
-            S::Evaluate(E::Call(
-                Box::new(E::Member(
-                    Box::new(E::Identifier("runtime".into())),
-                    "generic".into(),
-                )),
-                vec![context()],
+        vec![S::Evaluate(E::Call(
+            Box::new(E::Member(
+                Box::new(E::Identifier("runtime".into())),
+                "generic".into(),
             )),
-            transfer("dispatch".into()),
-        ],
+            vec![context()],
+        ))],
     ));
     module.functions.push(function(
         "dispatch".into(),
-        vec![
-            ready(),
-            S::Switch {
+        vec![S::While {
+            condition: E::Call(
+                Box::new(E::Member(
+                    Box::new(E::Identifier("runtime".into())),
+                    "ready".into(),
+                )),
+                vec![context()],
+            ),
+            body: vec![S::Switch {
                 value: E::Member(Box::new(context()), "pc".into()),
                 arms,
-            },
-        ],
+            }],
+        }],
     ));
     module
 }

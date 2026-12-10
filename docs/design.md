@@ -137,12 +137,12 @@ Use three representations that share canonical state and semantics:
 | One Zig function per block | Known blocks with incomplete surrounding structure |
 | A Zig function with a labelled switch | A region whose entries and exits can be represented correctly |
 
-Give block functions, region entries, and dynamic dispatch functions one common
-calling convention and signature. Carry the next guest PC and dispatch metadata
-in the context. Require `@call(.always_tail, ...)` for transfers between them.
-Verify emitted Wasm tail calls or equivalent bounded-stack control flow. Passing
-a pointer to a local in a discarded tail-call frame is invalid; execution state
-must outlive the transfer.
+Carry the next guest PC and dispatch metadata in a caller-owned context. An
+outer dispatch loop calls one block or region and waits for it to return.
+Leaving a region returns to that loop; it never recursively calls dispatch.
+Generic execution also returns after one instruction. This keeps the dispatch
+stack bounded without relying on backend tail-call support. Stop, failure and
+instruction-budget checks run before the loop selects the next instruction.
 
 A region need not be a recovered source function. It can have multiple entries
 and explicit exits to global dispatch. Inside it, static targets use
@@ -169,7 +169,7 @@ sets, jump tables, or API signatures. Validate them where possible. Otherwise,
 retain a runtime condition and a correct escape path. An incorrect annotation
 must not silently remove executable behavior in the sound mode.
 
-Unknown structure can remain as labelled dispatch or block tail calls. Better
+Unknown structure can remain as labelled dispatch or returning blocks. Better
 annotations can restore the known structure without becoming mandatory. Fully
 recovering source-level functions is not always well-defined for arbitrary
 binaries; faithfully representing their control transfers is the requirement.
@@ -350,7 +350,7 @@ WASI imports; a freestanding target name alone does not validate linked librarie
 | --- | --- | --- |
 | 0: model feasibility | Matched Sail/model export, typed Zig lowering, reference runner | Real instruction cases agree across Sail reference and generated Zig; capability gaps are recorded |
 | 1: execution baseline | Minimal PE32+ loader, canonical state, host compilation and registration, a narrow import bridge | A small PE reaches WANI and produces the expected exit value without handwritten opcode semantics |
-| 2: specialization | Static instruction/block evaluation and block tail calls | Same observable results as reference model execution, including an unpredicted indirect target |
+| 2: specialization | Static instruction/block evaluation and bounded dispatch | Same observable results as reference model execution, including an unpredicted indirect target |
 | 3: regions | Labelled-switch regions, register promotion, annotations | Host-compiled, block, and region forms agree when hints are incomplete or wrong |
 | 4: wider coverage | PE32 bridge and selected additional instruction/API families | Independent layout and execution tests pass for each new profile feature |
 
