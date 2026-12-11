@@ -160,3 +160,4 @@ bash tools/build-crt-terminate-fixtures.sh
 bash tools/build-crt-compare-fixtures.sh
 bash tools/build-crt-float-fixtures.sh
 bash tools/build-crt-format-fixtures.sh
+bash tools/build-crt-scan-fixtures.sh
