@@ -33,6 +33,23 @@ faults enter the exception dispatcher. See [guest exceptions](guest-exceptions.m
 for context, unwind and language-handler boundaries. Floating-point and vector instruction completeness
 is not established by the model's state types.
 
+Each machine owns raw guest x87 control/status and MXCSR values. CRT domains
+share these values on the same thread. SDK calls and synchronous callbacks use
+the same record; a callback checkpoint preserves its floating-state effects.
+New thread machines start with x87 control 0x027f, status zero and MXCSR 0x1f80.
+CONTEXT capture and restore carry this state in the Windows architecture layout.
+Restores reject reserved MXCSR bits, reserved x87 precision, and nonempty x87
+stack state that the model cannot represent. PE32 public RtlCaptureContext
+retains its integer/segment capture flags. An x86 jump buffer has no floating
+state; the x64 jump buffer restores its control word and MXCSR.
+
+Control-state retention does not establish arithmetic support. The pinned model
+does not implement x87 arithmetic, floating control instructions or SSE floating
+arithmetic that observes rounding, denormals and exception flags. Those
+instructions must report a model capability failure. Wasm-compiled C arithmetic
+uses the Wasm numerical contract. CRT control-state APIs record guest settings;
+they do not change the host floating environment or Wasm arithmetic behavior.
+
 The model resolves its supported undefined architectural values. Keep defined
 flag masks when comparing observations. Compiler-internal uninitialized values
 are not architectural nondeterminism. Mathematical integer operations retain

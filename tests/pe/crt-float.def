@@ -1,0 +1,10 @@
+LIBRARY ucrtbase.dll
+EXPORTS
+_controlfp
+_controlfp_s
+_o__controlfp_s
+_statusfp
+_clearfp
+_fpreset
+_set_invalid_parameter_handler
+_o__set_invalid_parameter_handler

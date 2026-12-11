@@ -64,6 +64,9 @@ pub fn jumpSave(bridge: anytype, machine: *vm.Context, buffer: u64, frame: u64, 
 
 pub fn jumpRestore(bridge: anytype, machine: *vm.Context, buffer: u64, value: u32) v.Error!u64 {
     var context = try Context.capture(machine, bridge.guest64);
+    // An x86 jump buffer has no floating state. Preserve effects of cleanup
+    // callbacks instead of restoring the pre-unwind floating snapshot.
+    if (!bridge.guest64) context.setFlags(context.flags() & ~@as(u32, 0x28));
     if (bridge.guest64) {
         const registers = [_]usize{ 3, 4, 5, 6, 7, 12, 13, 14, 15 };
         for (registers, 0..) |register, index| context.setReg(register, try uw.read(u64, machine, buffer + 8 + index * 8));

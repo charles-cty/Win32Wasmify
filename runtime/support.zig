@@ -9,6 +9,14 @@ pub const Error = error{ InvalidModel, Capability, Limit, Assertion, ModelExit, 
 pub const Unsupported = struct {};
 pub const unit: void = {};
 
+// Keep this layout equal to wani_crt_float_state in the WANI SDK.
+pub const FloatState = extern struct {
+    x87_control: u32 = 0x27f,
+    x87_status: u32 = 0,
+    mxcsr: u32 = 0x1f80,
+    address_bits: u32 = 64,
+};
+
 const model_errors = [_]Error{ error.InvalidModel, error.Capability, error.Limit, error.Assertion, error.ModelExit, error.ArchitecturalFault, error.MemoryFault, error.OutOfMemory, error.ProcessExit, error.DllInitFailed, error.ContextTransfer };
 
 pub fn modelStatus(failure: Error) u32 {
@@ -31,6 +39,9 @@ pub fn Context(comptime State: type) type {
         storage: [fields.len]std.heap.ArenaAllocator,
         dirty: [fields.len]bool = @splat(false),
         memory: @import("memory.zig").Memory,
+        // Callbacks retain hardware side effects; register checkpoints do not
+        // roll this thread state back. Each new machine starts with defaults.
+        floating: FloatState = .{},
         last_message: []const u8 = "",
         events: std.ArrayList([]const u8) = .empty,
         pub fn init(allocator: std.mem.Allocator) Self {

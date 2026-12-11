@@ -47,7 +47,7 @@ pub const Context = struct {
 
     pub fn capture(machine: *vm.Context, guest64: bool) v.Error!Context {
         var result: Context = .{ .guest64 = guest64 };
-        result.setFlags(if (guest64) 0x10000b else 0x10007);
+        result.setFlags(if (guest64) 0x10000b else 0x1002f);
         for (integer_names[0..if (guest64) @as(usize, 16) else 8], 0..) |name, index| result.setReg(index, try machine.scalarRegister(name));
         result.setPc(try machine.scalarRegister("rip"));
         result.put(u32, if (guest64) 68 else 192, @truncate(try machine.scalarRegister("rflags")));
@@ -60,9 +60,21 @@ pub const Context = struct {
         if (guest64) {
             const vectors = @field(machine.state, vm.registers.zmms);
             for (0..16) |index| result.put(u128, 416 + index * 16, @truncate(vectors[index]));
-            result.put(u32, 52, 0x1f80);
-            result.put(u32, 280, 0x1f80);
-            result.put(u16, 256, 0x27f);
+            result.put(u32, 52, machine.floating.mxcsr);
+            result.put(u32, 280, machine.floating.mxcsr);
+            result.put(u16, 256, @intCast(machine.floating.x87_control));
+            result.put(u16, 258, @intCast(machine.floating.x87_status));
+            result.put(u32, 284, 0xffff);
+        } else {
+            result.put(u32, 28, machine.floating.x87_control);
+            result.put(u32, 32, machine.floating.x87_status);
+            result.put(u32, 36, 0xffff); // All x87 stack registers are empty.
+            result.put(u16, 204, @intCast(machine.floating.x87_control));
+            result.put(u16, 206, @intCast(machine.floating.x87_status));
+            result.put(u32, 228, machine.floating.mxcsr);
+            result.put(u32, 232, 0xffff);
+            const vectors = @field(machine.state, vm.registers.zmms);
+            for (0..8) |index| result.put(u128, 364 + index * 16, @truncate(vectors[index]));
         }
         return result;
     }
@@ -86,6 +98,8 @@ pub const Context = struct {
 
     pub fn apply(self: *const Context, machine: *vm.Context) v.Error!void {
         const flags_ = self.flags();
+        // Validate floating state before changing any guest register.
+        const floating = try self.floatingState(machine.floating);
         if (flags_ & 2 != 0) {
             for (integer_names[0..if (self.guest64) @as(usize, 16) else 8], 0..) |name, index| {
                 if (index == 4) continue;
@@ -98,15 +112,49 @@ pub const Context = struct {
             try machine.setScalarRegister("rflags", self.get(u32, if (self.guest64) 68 else 192));
             if (!self.guest64) try machine.setScalarRegister("rbp", self.reg(5));
         }
-        if (self.guest64 and flags_ & 8 != 0) {
-            for (0..16) |index| {
+        if ((self.guest64 and flags_ & 8 != 0) or (!self.guest64 and flags_ & 0x20 != 0)) {
+            const count: usize = if (self.guest64) 16 else 8;
+            const start: usize = if (self.guest64) 416 else 364;
+            for (0..count) |index| {
                 const old = @field(machine.state, vm.registers.zmms)[index];
-                @field(machine.state, vm.registers.zmms)[index] = (old & ~@as(@TypeOf(old), std.math.maxInt(u128))) | self.get(u128, 416 + index * 16);
+                @field(machine.state, vm.registers.zmms)[index] = (old & ~@as(@TypeOf(old), std.math.maxInt(u128))) | self.get(u128, start + index * 16);
             }
+            v.changed(machine, vm.registers.zmms);
         }
+        machine.floating = floating;
         // Clear only the model's pending fault; application state comes from the record.
         @field(machine.state, "g4") = false;
         machine.memory.fault = null;
         try v.commit(machine, false);
+    }
+
+    pub fn floatingState(self: *const Context, previous: v.FloatState) v.Error!v.FloatState {
+        var result = previous;
+        result.address_bits = if (self.guest64) 64 else 32;
+        const flags_ = self.flags();
+        if (self.guest64 and flags_ & 8 != 0) {
+            result.x87_control = self.get(u16, 256);
+            result.x87_status = self.get(u16, 258);
+            result.mxcsr = self.get(u32, 52);
+            if (self.bytes[260] != 0) return error.Capability;
+        } else if (!self.guest64) {
+            if (flags_ & 8 != 0) {
+                result.x87_control = self.get(u32, 28);
+                result.x87_status = self.get(u32, 32);
+                if (self.get(u32, 36) & 0xffff != 0xffff) return error.Capability;
+            }
+            if (flags_ & 0x20 != 0) {
+                // Windows uses the FXSAVE image when extended state is present.
+                result.x87_control = self.get(u16, 204);
+                result.x87_status = self.get(u16, 206);
+                result.mxcsr = self.get(u32, 228);
+                if (self.bytes[208] != 0) return error.Capability;
+            }
+        }
+        // The model has no x87 stack or instruction/data pointers. It can
+        // retain exception flags, control words and SSE status/control bits.
+        if (result.mxcsr & 0xffff0000 != 0 or result.x87_control & ~@as(u32, 0x1f7f) != 0 or
+            result.x87_control & 0x300 == 0x100 or result.x87_status & ~@as(u32, 0x3f) != 0) return error.Capability;
+        return result;
     }
 };

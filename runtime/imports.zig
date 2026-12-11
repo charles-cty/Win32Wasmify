@@ -106,6 +106,7 @@ extern fn wani_pe_select_context(?*SdkContext) ?*SdkContext;
 extern fn wani_crt_select_domain(u32) u32;
 extern fn wani_crt_thread_data_get() ?*anyopaque;
 extern fn wani_crt_thread_data_bytes() usize;
+extern fn wani_crt_float_select(?*v.FloatState) ?*v.FloatState;
 extern fn wani_initialize_guest() u32;
 extern fn wani_swap_last_error_storage(usize) usize;
 extern fn wani_pe_abi() u64;
@@ -404,6 +405,8 @@ pub const Bridge = struct {
             .capture_context => {
                 var context = try exceptions.captureCaller(machine, self.guest64, 4);
                 if (!self.guest64) {
+                    // The public x86 API captures integer and segment state.
+                    context.setFlags(0x10007);
                     const frame = try abi.register(machine, "rbp");
                     context.setReg(5, try unwind.read(u32, machine, frame));
                     context.setPc(try unwind.read(u32, machine, frame + 4));
@@ -642,6 +645,9 @@ pub const Bridge = struct {
         };
     }
     fn invokeSdk(self: *Bridge, machine: *vm.Context, id: u32, args: []const u64) v.Error!u64 {
+        machine.floating.address_bits = if (self.guest64) 64 else 32;
+        const previous_floating = wani_crt_float_select(&machine.floating);
+        defer _ = wani_crt_float_select(previous_floating);
         const previous = self.active_machine;
         self.active_machine = machine;
         defer self.active_machine = previous;
