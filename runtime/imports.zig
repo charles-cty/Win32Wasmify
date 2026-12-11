@@ -101,6 +101,8 @@ const SdkContext = extern struct {
     callback_status: u32 = 0,
     invalid_parameter: ?*const fn (*anyopaque, [*]const u64) callconv(.c) u32 = null,
     crt_domain: u32,
+    read_memory: ?*const fn (*anyopaque, u64, [*]u8, u32) callconv(.c) u32 = null,
+    write_memory: ?*const fn (*anyopaque, u64, [*]const u8, u32) callconv(.c) u32 = null,
 };
 extern fn wani_pe_select_context(?*SdkContext) ?*SdkContext;
 extern fn wani_crt_select_domain(u32) u32;
@@ -651,7 +653,7 @@ pub const Bridge = struct {
         const previous = self.active_machine;
         self.active_machine = machine;
         defer self.active_machine = previous;
-        var context: SdkContext = .{ .address_bits = if (self.guest64) 64 else 32, .context = self, .callback = sdkCallback, .invalid_parameter = sdkInvalidParameter, .crt_domain = self.crt_domain };
+        var context: SdkContext = .{ .address_bits = if (self.guest64) 64 else 32, .context = self, .callback = sdkCallback, .invalid_parameter = sdkInvalidParameter, .crt_domain = self.crt_domain, .read_memory = sdkReadMemory, .write_memory = sdkWriteMemory };
         const previous_context = wani_pe_select_context(&context);
         defer _ = wani_pe_select_context(previous_context);
         var result: u64 = 0;
@@ -668,6 +670,20 @@ pub const Bridge = struct {
     fn sdkCallback(user_context: *anyopaque, address: u64, arguments: [*]const u64, widths: [*]const u8, count: u32, result: *u64) callconv(.c) u32 {
         const self: *Bridge = @ptrCast(@alignCast(user_context));
         result.* = self.runCallback(address, arguments[0..count], widths[0..count]) catch |failure| return v.modelStatus(failure);
+        return 0;
+    }
+
+    fn sdkReadMemory(user_context: *anyopaque, address: u64, bytes: [*]u8, count: u32) callconv(.c) u32 {
+        const self: *Bridge = @ptrCast(@alignCast(user_context));
+        const machine = self.active_machine orelse return v.modelStatus(error.InvalidModel);
+        machine.memory.readInto(address, bytes[0..count], false) catch |failure| return v.modelStatus(failure);
+        return 0;
+    }
+
+    fn sdkWriteMemory(user_context: *anyopaque, address: u64, bytes: [*]const u8, count: u32) callconv(.c) u32 {
+        const self: *Bridge = @ptrCast(@alignCast(user_context));
+        const machine = self.active_machine orelse return v.modelStatus(error.InvalidModel);
+        machine.memory.write(address, bytes[0..count]) catch |failure| return v.modelStatus(failure);
         return 0;
     }
 

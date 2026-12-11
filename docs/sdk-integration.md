@@ -73,6 +73,22 @@ lookup use the same bindings as static imports. Static imports and local
 services receive AOT entries; other targets use host translation. Import entry
 lookup uses a binary search over guest addresses.
 
+Floating control/status belongs to the machine's thread and is shared across
+CRT domains. SDK calls select the same raw record that Windows CONTEXT capture
+and restore use. Callback register checkpoints retain floating-state effects.
+See [the execution profile](execution-profile.md) for arithmetic capabilities.
+
+The SDK's common stream formatters decode the Windows va_list through checked
+read/write callbacks in the PE context. The formatter retains guest pointer
+width, Windows long width, eight-byte Windows double/long-double arguments,
+positional arguments, narrow/wide strings and count-output policy. FILE pointers
+identify SDK streams in PE32-addressable VM storage. They remain opaque to guest
+code. Explicit locale objects currently return Capability.
+Guest memory failures propagate through the existing callback-status channel.
+The common formatter's secure and positional variants always reject `%n`.
+Standard-rounding floating conversions require the default rounding mode;
+directed rounding remains an explicit SDK capability limit.
+
 An ordinary API call follows this path:
 
 ```text
@@ -242,6 +258,10 @@ second `CopyFileExW` with the same callback. Both destination files must match.
 
 `tools/test-sdk-wani.ps1` runs each PE width twice through Windows WANI.
 `tools/build-crt-domain-fixtures.sh` builds the public/private CRT domain test.
+`tools/build-crt-format-fixtures.sh` builds generic common-formatter cases.
+Run `tools/test-crt-format-native.ps1` on their native images, then emit both
+widths and use `tools/test-crt-format-wani.ps1` for translated execution. Build
+applications and code modules with the same Zig version and SDK catalog.
 Emit both widths with the native profile and run `tools/test-crt-domain-wani.ps1`.
 It checks normal calls and nonlocal transfers from invalid-parameter and
 comparison callbacks, twice for each width and mode.

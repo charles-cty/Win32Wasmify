@@ -159,3 +159,4 @@ bash tools/build-crt-domain-fixtures.sh
 bash tools/build-crt-terminate-fixtures.sh
 bash tools/build-crt-compare-fixtures.sh
 bash tools/build-crt-float-fixtures.sh
+bash tools/build-crt-format-fixtures.sh
