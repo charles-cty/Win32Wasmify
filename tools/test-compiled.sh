@@ -39,5 +39,15 @@ for width in 64 32; do
     node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 13 0 target/release/win32wasmify build/model/x86.ir "$output/code-cache"
 done
 
-# Missing entries and code-module linkage are checked by the host integration.
+# Check cold misses and reuse in a host-only and a mixed application.
+for width in 32 64; do
+    entries=0
+    if [[ $width == 64 ]]; then entries=1; fi
+    target/release/win32wasmify emit-pe build/model/x86.ir \
+        "build/fixtures/image$width.exe" "$output" standard32 --aot-entries "$entries"
+    build_module
+    node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 13 0 \
+        target/release/win32wasmify build/model/x86.ir "$output/code-cache" --require-host
+done
+
 cargo test --locked -p win32wasmify --test host_translation
