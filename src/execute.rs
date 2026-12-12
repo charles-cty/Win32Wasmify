@@ -143,6 +143,10 @@ impl<'a> Machine<'a> {
         Ok(machine)
     }
 
+    pub(crate) fn global_type(&self, symbol: Symbol) -> Option<&Type> {
+        self.global_types.get(&symbol)
+    }
+
     fn initialize(&mut self, initializer: &'a Initializer) -> Result<(), Failure> {
         let frame = Frame {
             name: None,
@@ -162,7 +166,12 @@ impl<'a> Machine<'a> {
             kind: FailureKind::Capability(format!("model function {name} is absent")),
             trace: vec![],
         })?;
+        self.call_symbol(symbol, arguments)
+    }
+
+    fn call_symbol(&mut self, symbol: Symbol, arguments: Vec<Value>) -> Result<Value, Failure> {
         if !self.program.functions.contains_key(&symbol) {
+            let name = self.program.name(symbol);
             let signature = self
                 .program
                 .signatures
@@ -209,6 +218,19 @@ impl<'a> Machine<'a> {
 
     pub fn call_checked(&mut self, name: &str, arguments: Vec<Value>) -> Result<Value, Failure> {
         let result = self.call(name, arguments)?;
+        self.check_result(result)
+    }
+
+    pub(crate) fn evaluate_call(
+        &mut self,
+        symbol: Symbol,
+        arguments: Vec<Value>,
+    ) -> Result<Value, Failure> {
+        let result = self.call_symbol(symbol, arguments)?;
+        self.check_result(result)
+    }
+
+    fn check_result(&self, result: Value) -> Result<Value, Failure> {
         if self.globals.get(&HAVE_EXCEPTION) == Some(&Value::Bool(true)) {
             let exception = self.globals.get(&CURRENT_EXCEPTION);
             let kind = match exception {

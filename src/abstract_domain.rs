@@ -41,7 +41,7 @@ pub(crate) fn call(
     arguments: Vec<Value>,
     ty: &Type,
 ) -> Result<Value, Failure> {
-    let result = machine.call_checked(&machine.program.decoded_name(target), arguments)?;
+    let result = machine.evaluate_call(target, arguments)?;
     result.coerce(ty, machine.program).map_err(|error| Failure {
         kind: error.into(),
         trace: vec![],

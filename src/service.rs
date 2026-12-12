@@ -116,6 +116,7 @@ fn decode(program: &Program, ty: &Type, value: &serde_json::Value) -> Result<Val
 }
 
 pub struct Compiler {
+    effects: crate::effects::Analysis,
     model: Program,
     directory: PathBuf,
     profile: Profile,
@@ -192,6 +193,7 @@ impl Compiler {
         let identity = format!("{:x}", digest.result());
         fs::create_dir_all(directory)?;
         Ok(Self {
+            effects: crate::effects::Analysis::compute(&model),
             model,
             directory: fs::canonicalize(directory)?,
             profile,
@@ -245,31 +247,6 @@ impl Compiler {
         let entry = crate::stage::instruction(cpu.clone(), address)?
             .ok_or_else(|| format!("Instruction at {address:#x} is outside the model execution profile (bytes {:02x?})", &request.code[..request.code_length.min(15)]))?;
         entries.insert(address, entry);
-        // Decoders only suggest nearby entries. Each entry is staged through
-        // Sail, guarded independently, and misses still accept any byte address.
-        let mut addresses = std::collections::BTreeSet::new();
-        for bitness in [32, 64] {
-            let mut decoder = iced_x86::Decoder::with_ip(
-                bitness,
-                &request.code[..request.code_length],
-                address,
-                iced_x86::DecoderOptions::NONE,
-            );
-            while decoder.can_decode() && addresses.len() < 16 {
-                let instruction = decoder.decode();
-                if !instruction.is_invalid() {
-                    addresses.insert(instruction.ip());
-                }
-            }
-        }
-        for candidate in addresses {
-            if candidate == address || entries.len() >= 16 {
-                continue;
-            }
-            if let Some(entry) = crate::stage::instruction(cpu.clone(), candidate)? {
-                entries.insert(candidate, entry);
-            }
-        }
         let entry = &entries[&address];
         let key = serde_json::to_vec(&(
             &self.identity,
@@ -300,6 +277,31 @@ impl Compiler {
                 module: published_output,
             });
         }
+        // Decoders only suggest nearby entries. Each entry is staged through
+        // Sail, guarded independently, and misses still accept any byte address.
+        let mut addresses = std::collections::BTreeSet::new();
+        for bitness in [32, 64] {
+            let mut decoder = iced_x86::Decoder::with_ip(
+                bitness,
+                &request.code[..request.code_length],
+                address,
+                iced_x86::DecoderOptions::NONE,
+            );
+            while decoder.can_decode() && addresses.len() < 16 {
+                let instruction = decoder.decode();
+                if !instruction.is_invalid() {
+                    addresses.insert(instruction.ip());
+                }
+            }
+        }
+        for candidate in addresses {
+            if candidate == address || entries.len() >= 16 {
+                continue;
+            }
+            if let Some(entry) = crate::stage::instruction(cpu.clone(), candidate)? {
+                entries.insert(candidate, entry);
+            }
+        }
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
@@ -311,7 +313,12 @@ impl Compiler {
         fs::create_dir(directory)?;
         let output = directory.join("code.wasm");
         let compile_entries = |entries: &BTreeMap<u64, crate::stage::Entry>| {
-            let (program, compiled) = crate::translate::batch(&self.model, entries, request.trace)?;
+            let (program, compiled) = crate::translate::batch_with_analysis(
+                &self.model,
+                &self.effects,
+                entries,
+                request.trace,
+            )?;
             crate::direct::compile_with_entries(&program, &compiled, request.trace)
         };
         let module = compile_entries(&entries).or_else(|failure| {

@@ -2,11 +2,11 @@
 //!
 //! Static facts select model paths. Dynamic architectural effects remain IR
 //! operations and are compiled to Zig. There is no interpreted execution exit.
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use num_traits::ToPrimitive;
 
-use crate::effects::Analysis;
+use crate::effects::{Analysis, Effects};
 use crate::execute::Machine;
 use crate::model::{
     Expression as E, Function, InstructionKind as I, Location, Program, RETURN, Signature, Symbol,
@@ -14,6 +14,7 @@ use crate::model::{
 };
 use crate::primitive::Primitive;
 use crate::value::{Bits, Value};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 use crate::abstract_domain::{self, Facts};
@@ -50,115 +51,243 @@ impl Translation {
     }
 }
 
-/// Use one semantic operation for application entries and later code misses.
+pub(crate) struct Batch<'a> {
+    reference: Machine<'a>,
+    effects: &'a Analysis,
+    globals: BTreeSet<Symbol>,
+    pub program: Program,
+    pub entries: BTreeMap<u64, Entry>,
+    bodies: HashMap<u64, Vec<Symbol>>,
+    trace: bool,
+    pub functions: usize,
+    pub slots: usize,
+    pub steps: usize,
+}
+
+impl<'a> Batch<'a> {
+    pub fn new(source: &'a Program, effects: &'a Analysis, trace: bool) -> Result<Self> {
+        let reference = Machine::new(source)?;
+        let globals = source.globals();
+        let program = Program {
+            identity: source.identity.clone(),
+            symbols: source.symbols.clone(),
+            source_files: source.source_files.clone(),
+            signatures: source.signatures.clone(),
+            functions: BTreeMap::new(),
+            externals: source.externals.clone(),
+            registers: source.registers.clone(),
+            initializers: vec![initializer(&globals, &reference.globals)],
+            structs: source.structs.clone(),
+            unions: source.unions.clone(),
+            enums: source.enums.clone(),
+            tuple_fields: source.tuple_fields.clone(),
+        };
+        Ok(Self {
+            reference,
+            effects,
+            globals: globals.into_keys().collect(),
+            program,
+            entries: BTreeMap::new(),
+            bodies: HashMap::new(),
+            trace,
+            functions: 0,
+            slots: 0,
+            steps: 0,
+        })
+    }
+
+    pub fn add(&mut self, entry: &crate::stage::Entry) -> Result<()> {
+        let start = Symbol(self.program.symbols.len() as u32);
+        let (root, fetches, steps) = self.specialize(entry)?;
+        self.steps += steps;
+        let mut pending = self.program.functions.split_off(&start);
+        let mut aliases = BTreeMap::new();
+        let canonical = self.intern(root, &mut pending, &mut aliases);
+        for id in pending.keys() {
+            self.program.signatures.remove(id);
+        }
+        for (id, function) in self.program.functions.range_mut(start..) {
+            // Recursive edges can refer to a function which was active when
+            // its caller was interned. Keep recursive identities stable.
+            debug_assert_eq!(aliases[id], *id);
+            for instruction in &mut function.body {
+                if let I::Call {
+                    function: callee, ..
+                } = &mut instruction.kind
+                {
+                    if let Some(target) = aliases.get(callee) {
+                        *callee = *target;
+                    }
+                }
+            }
+        }
+        let mut inputs = entry.configuration.clone();
+        inputs.extend(entry.inputs.clone());
+        self.entries.insert(
+            entry.address,
+            Entry {
+                address: entry.address,
+                function: canonical,
+                inputs,
+                writes: entry.writes.clone(),
+                fetches,
+                events: if self.trace {
+                    entry.events.clone()
+                } else {
+                    vec![]
+                },
+            },
+        );
+        Ok(())
+    }
+
+    /// Canonicalize only the reachable graph of this entry. A hash selects
+    /// candidates. Equality ignores source locations and compares typed IR.
+    fn intern(
+        &mut self,
+        id: Symbol,
+        pending: &mut BTreeMap<Symbol, Function>,
+        aliases: &mut BTreeMap<Symbol, Symbol>,
+    ) -> Symbol {
+        if let Some(&target) = aliases.get(&id) {
+            return target;
+        }
+        let Some(mut f) = pending.remove(&id) else {
+            return id;
+        };
+        self.functions += 1;
+        self.slots += f.body.len();
+        for instruction in &mut f.body {
+            if let I::Call {
+                function: callee, ..
+            } = &mut instruction.kind
+            {
+                *callee = self.intern(*callee, pending, aliases);
+            }
+        }
+        let mut hash = DefaultHasher::new();
+        f.parameters.hash(&mut hash);
+        f.result.hash(&mut hash);
+        for i in &f.body {
+            i.kind.hash(&mut hash);
+        }
+        let candidates = self.bodies.entry(hash.finish()).or_default();
+        let canonical = if let Some(&other) = candidates.iter().find(|other| {
+            let g = &self.program.functions[other];
+            f.parameters == g.parameters
+                && f.result == g.result
+                && f.body
+                    .iter()
+                    .map(|i| &i.kind)
+                    .eq(g.body.iter().map(|i| &i.kind))
+        }) {
+            self.program.signatures.remove(&id);
+            other
+        } else {
+            candidates.push(id);
+            self.program.functions.insert(id, f);
+            id
+        };
+        aliases.insert(id, canonical);
+        canonical
+    }
+}
+
+pub(crate) fn initializer(
+    globals: &BTreeMap<Symbol, Type>,
+    values: &Facts,
+) -> crate::model::Initializer {
+    crate::model::Initializer {
+        bindings: globals.iter().map(|(&id, ty)| (id, ty.clone())).collect(),
+        body: values
+            .iter()
+            .filter(|(id, _)| **id != crate::model::NULL)
+            .map(|(id, value)| crate::model::Instruction {
+                kind: I::Copy(
+                    Location::Variable(*id),
+                    E::Constant(globals[id].clone(), value.clone()),
+                ),
+                origin: isla_lib::source_loc::SourceLoc::unknown(),
+            })
+            .chain(std::iter::once(crate::model::Instruction {
+                kind: I::Return,
+                origin: isla_lib::source_loc::SourceLoc::unknown(),
+            }))
+            .collect(),
+    }
+}
+
 pub fn batch(
     program: &Program,
     entries: &BTreeMap<u64, crate::stage::Entry>,
     trace: bool,
 ) -> Result<(Program, BTreeMap<u64, Entry>)> {
-    let mut namespace = program.clone();
-    let mut combined = program.clone();
-    combined.functions.clear();
-    let mut compiled_entries = BTreeMap::new();
-    for (address, entry) in entries {
-        let translation = instruction(&namespace, entry, trace)?;
-        let compiled = translation.entry(entry);
-        namespace.symbols = translation.program.symbols.clone();
-        combined.symbols = translation.program.symbols;
-        combined.signatures.extend(translation.program.signatures);
-        combined.functions.extend(translation.program.functions);
-        combined.initializers = translation.program.initializers;
-        compiled_entries.insert(*address, compiled);
-    }
-    let aliases = share_functions(&mut combined)?;
-    for entry in compiled_entries.values_mut() {
-        entry.function = aliases[&entry.function];
-    }
-    Ok((combined, compiled_entries))
+    let effects = Analysis::compute(program);
+    batch_with_analysis(program, &effects, entries, trace)
 }
 
-/// Share identical typed bodies after their callees have canonical identities.
-/// Recursive edges keep their identities and remain ordinary compiled calls.
-fn share_functions(program: &mut Program) -> Result<BTreeMap<Symbol, Symbol>> {
-    fn visit(
-        id: Symbol,
-        program: &mut Program,
-        active: &mut BTreeSet<Symbol>,
-        aliases: &mut BTreeMap<Symbol, Symbol>,
-        bodies: &mut BTreeMap<Vec<u8>, Symbol>,
-    ) -> Result<Symbol> {
-        if let Some(canonical) = aliases.get(&id) {
-            return Ok(*canonical);
-        }
-        if !active.insert(id) {
-            return Ok(id);
-        }
-        let mut function = program.functions[&id].clone();
-        for instruction in &mut function.body {
-            if let I::Call {
-                function: target, ..
-            } = &mut instruction.kind
-            {
-                if program.functions.contains_key(target) {
-                    *target = visit(*target, program, active, aliases, bodies)?;
-                }
-            }
-        }
-        let key = serde_json::to_vec(&(
-            &function.parameters,
-            &function.result,
-            function
-                .body
-                .iter()
-                .map(|instruction| &instruction.kind)
-                .collect::<Vec<_>>(),
-        ))?;
-        let canonical = *bodies.entry(key).or_insert(id);
-        program.functions.insert(id, function);
-        aliases.insert(id, canonical);
-        active.remove(&id);
-        Ok(canonical)
+pub(crate) fn batch_with_analysis(
+    program: &Program,
+    effects: &Analysis,
+    entries: &BTreeMap<u64, crate::stage::Entry>,
+    trace: bool,
+) -> Result<(Program, BTreeMap<u64, Entry>)> {
+    let mut batch = Batch::new(program, effects, trace)?;
+    for entry in entries.values() {
+        batch.add(entry)?;
     }
-    let mut aliases = BTreeMap::new();
-    let mut active = BTreeSet::new();
-    let mut bodies = BTreeMap::new();
-    for id in program.functions.keys().copied().collect::<Vec<_>>() {
-        visit(id, program, &mut active, &mut aliases, &mut bodies)?;
-    }
-    program.functions.retain(|id, _| aliases[id] == *id);
-    for function in program.functions.values_mut() {
-        for instruction in &mut function.body {
-            if let I::Call {
-                function: target, ..
-            } = &mut instruction.kind
-            {
-                if let Some(canonical) = aliases.get(target) {
-                    *target = *canonical;
-                }
-            }
-        }
-    }
-    Ok(aliases)
+    Ok((batch.program, batch.entries))
 }
 
-struct Compiler<'a> {
+pub fn instruction(
+    program: &Program,
+    entry: &crate::stage::Entry,
+    trace: bool,
+) -> Result<Translation> {
+    let effects = Analysis::compute(program);
+    let mut batch = Batch::new(program, &effects, trace)?;
+    batch.add(entry)?;
+    let compiled = batch.entries.remove(&entry.address).unwrap();
+    Ok(Translation {
+        program: batch.program,
+        entry: compiled.function,
+        fetches: compiled.fetches,
+    })
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct Instance {
+    symbol: Symbol,
+    arguments: Vec<Option<Value>>,
+    globals: Facts,
+}
+
+struct Compiler<'a, 'b> {
     source: &'a Program,
-    result: Program,
-    reference: Machine<'a>,
-    effects: Analysis,
-    instances: BTreeMap<String, Symbol>,
+    continuations: &'b BTreeMap<Symbol, Function>,
+    summaries: &'b BTreeMap<Symbol, Effects>,
+    globals: &'b BTreeSet<Symbol>,
+    result: &'b mut Program,
+    reference: &'b mut Machine<'a>,
+    effects: &'b Analysis,
+    instances: HashMap<Instance, Symbol>,
     returns: BTreeMap<Symbol, Option<Value>>,
     outputs: BTreeMap<Symbol, Facts>,
-    code: &'a BTreeMap<u64, u8>,
+    code: &'b BTreeMap<u64, u8>,
     fetches: BTreeMap<u64, u8>,
     steps: usize,
     depth: usize,
     trace: bool,
 }
 
-impl Compiler<'_> {
+impl Compiler<'_, '_> {
+    fn effect(&self, id: Symbol) -> Option<&Effects> {
+        self.summaries
+            .get(&id)
+            .or_else(|| self.effects.effects.get(&id))
+    }
     fn value(&self, expression: &E, facts: &Facts) -> Option<Value> {
-        abstract_domain::value(&self.reference, expression, facts)
+        abstract_domain::value(self.reference, expression, facts)
     }
 
     fn expression(&self, expression: &E, facts: &Facts, expected: &Type) -> E {
@@ -176,6 +305,7 @@ impl Compiler<'_> {
         match location {
             Location::Variable(id) => types
                 .get(id)
+                .or_else(|| self.reference.global_type(*id))
                 .cloned()
                 .ok_or_else(|| "Missing model destination type".into()),
             Location::Field(base, field) => {
@@ -217,7 +347,7 @@ impl Compiler<'_> {
                 facts.remove(&base.root());
             }
             Location::Dereference(_) => {
-                for id in self.source.globals().keys() {
+                for id in self.globals {
                     facts.remove(id);
                 }
             }
@@ -225,6 +355,9 @@ impl Compiler<'_> {
     }
 
     fn primitive(&self, id: Symbol) -> Option<Primitive> {
+        if self.continuations.contains_key(&id) {
+            return None;
+        }
         Primitive::resolve(
             self.source
                 .externals
@@ -246,7 +379,7 @@ impl Compiler<'_> {
             return None;
         }
         self.reference.limits.instructions = 100_000;
-        abstract_domain::call(&mut self.reference, target, args, ty)
+        abstract_domain::call(self.reference, target, args, ty)
             .ok()
             .filter(abstract_domain::fully_known)
     }
@@ -284,23 +417,29 @@ impl Compiler<'_> {
         &mut self,
         symbol: Symbol,
         args: Vec<Option<Value>>,
-        globals: Facts,
+        known: &Facts,
     ) -> Result<Symbol> {
-        let function = self
-            .source
-            .functions
-            .get(&symbol)
-            .ok_or("Missing model function")?
-            .clone();
-        let reads = &self.effects.effects[&symbol].reads_state;
-        let globals: Facts = globals
-            .into_iter()
-            .filter(|(id, _)| reads.contains(id))
+        let reads = &self
+            .effect(symbol)
+            .expect("Missing function effect summary")
+            .reads_state;
+        let globals: Facts = reads
+            .iter()
+            .filter_map(|id| known.get(id).map(|v| (*id, v.clone())))
             .collect();
-        let key = serde_json::to_string(&(symbol, &args, &globals))?;
+        let key = Instance {
+            symbol,
+            arguments: args,
+            globals,
+        };
         if let Some(id) = self.instances.get(&key) {
             return Ok(*id);
         }
+        let function = self
+            .continuations
+            .get(&symbol)
+            .or_else(|| self.source.functions.get(&symbol))
+            .ok_or("Missing model function")?;
         if self.depth >= 128 || self.instances.len() >= 8192 {
             return Err("Host translation function budget exhausted".into());
         }
@@ -319,6 +458,8 @@ impl Compiler<'_> {
                 result: function.result.clone(),
             },
         );
+        let args = key.arguments.clone();
+        let globals = key.globals.clone();
         self.instances.insert(key, id);
         self.depth += 1;
         let result = self.body(function, args, globals, id);
@@ -329,12 +470,12 @@ impl Compiler<'_> {
 
     fn body(
         &mut self,
-        mut function: Function,
+        function: &Function,
         args: Vec<Option<Value>>,
         mut facts: Facts,
         id: Symbol,
     ) -> Result<()> {
-        let mut types = self.source.globals();
+        let mut types = BTreeMap::new();
         types.insert(RETURN, function.result.clone());
         for ((parameter, ty), value) in function.parameters.iter().zip(args) {
             types.insert(*parameter, ty.clone());
@@ -345,6 +486,14 @@ impl Compiler<'_> {
         for instruction in &function.body {
             if let I::Declare(local, ty) | I::Initialize(local, ty, _) = &instruction.kind {
                 types.insert(*local, ty.clone());
+            }
+        }
+        // Keep snapshots only at possible joins. A fallthrough instruction
+        // with a single predecessor consumes its predecessor's map directly.
+        let mut target = vec![false; function.body.len()];
+        for instruction in &function.body {
+            if let I::Jump(pc) | I::Branch(_, pc) = instruction.kind {
+                *target.get_mut(pc).ok_or("Invalid model transfer target")? = true;
             }
         }
         let mut incoming = vec![None; function.body.len()];
@@ -358,7 +507,11 @@ impl Compiler<'_> {
             if self.steps > 2_000_000 {
                 return Err("Host translation dataflow budget exhausted".into());
             }
-            let mut facts = incoming[pc].as_ref().unwrap().clone();
+            let mut facts = if target[pc] {
+                incoming[pc].as_ref().unwrap().clone()
+            } else {
+                incoming[pc].take().unwrap()
+            };
             let mut instruction = function.body[pc].kind.clone();
             let mut successors = vec![pc + 1];
             match &mut instruction {
@@ -369,7 +522,12 @@ impl Compiler<'_> {
                     let constant = self
                         .value(value, &facts)
                         .and_then(|value| value.coerce(ty, self.source).ok());
-                    *value = self.expression(value, &facts, ty);
+                    if let Some(known) = constant
+                        .as_ref()
+                        .filter(|v| abstract_domain::fully_known(v))
+                    {
+                        *value = E::Constant(ty.clone(), known.clone());
+                    }
                     self.assign(&mut facts, &Location::Variable(*local), constant);
                 }
                 I::Copy(destination, value) => {
@@ -377,7 +535,12 @@ impl Compiler<'_> {
                     let constant = self
                         .value(value, &facts)
                         .and_then(|value| value.coerce(&ty, self.source).ok());
-                    *value = self.expression(value, &facts, &ty);
+                    if let Some(known) = constant
+                        .as_ref()
+                        .filter(|v| abstract_domain::fully_known(v))
+                    {
+                        *value = E::Constant(ty, known.clone());
+                    }
                     self.assign(&mut facts, destination, constant);
                 }
                 I::Call {
@@ -390,9 +553,7 @@ impl Compiler<'_> {
                     let diagnostic = !self.trace
                         && ty == Type::Unit
                         && self
-                            .effects
-                            .effects
-                            .get(target)
+                            .effect(*target)
                             .is_some_and(|effect| effect.diagnostic_only());
                     let values: Vec<_> = arguments
                         .iter()
@@ -409,8 +570,10 @@ impl Compiler<'_> {
                         instruction = I::Copy(destination.clone(), E::Constant(ty, value));
                     } else {
                         let original = *target;
-                        if self.source.functions.contains_key(&original) {
-                            *target = self.function(original, values, facts.clone())?;
+                        if self.source.functions.contains_key(&original)
+                            || self.continuations.contains_key(&original)
+                        {
+                            *target = self.function(original, values, &facts)?;
                         }
                         if let Some(signature) = self.source.signatures.get(&original) {
                             for (argument, parameter_type) in
@@ -419,12 +582,12 @@ impl Compiler<'_> {
                                 *argument = self.expression(argument, &facts, parameter_type);
                             }
                         }
-                        if let Some(effect) = self.effects.effects.get(&original) {
+                        if let Some(effect) = self.effect(original) {
                             for global in &effect.writes_state {
                                 facts.remove(global);
                             }
                             if effect.takes_state_reference {
-                                for global in self.source.globals().keys() {
+                                for global in self.globals {
                                     facts.remove(global);
                                 }
                             }
@@ -463,16 +626,22 @@ impl Compiler<'_> {
                 I::Monomorphize(_, _) => {}
             }
             rewritten.insert(pc, instruction);
-            for next in successors {
+            let mut outgoing = Some(facts);
+            while let Some(next) = successors.pop() {
                 if next >= incoming.len() {
                     return Err("Specialized model control fell past function".into());
                 }
                 match &mut incoming[next] {
                     None => {
-                        incoming[next] = Some(facts.clone());
+                        incoming[next] = if successors.is_empty() {
+                            outgoing.take()
+                        } else {
+                            outgoing.clone()
+                        };
                         work.push_back(next);
                     }
                     Some(previous) => {
+                        let facts = outgoing.as_ref().unwrap();
                         let before = previous.len();
                         previous.retain(|key, value| facts.get(key) == Some(value));
                         if previous.len() != before {
@@ -487,10 +656,9 @@ impl Compiler<'_> {
             return_value = None;
         }
         self.returns.insert(id, return_value);
-        let globals = self.source.globals();
         let mut output = global_exits.values().next().cloned().unwrap_or_default();
         output.retain(|symbol, value| {
-            globals.contains_key(symbol)
+            self.globals.contains(symbol)
                 && global_exits
                     .values()
                     .all(|facts| facts.get(symbol) == Some(value))
@@ -501,7 +669,7 @@ impl Compiler<'_> {
             .enumerate()
             .map(|(index, pc)| (*pc, index))
             .collect();
-        function.body = rewritten
+        let body = rewritten
             .into_iter()
             .map(|(pc, mut kind)| {
                 if let I::Jump(target) | I::Branch(_, target) = &mut kind {
@@ -513,150 +681,130 @@ impl Compiler<'_> {
                 }
             })
             .collect();
-        function.name = id;
-        self.result.functions.insert(id, function);
+        self.result.functions.insert(
+            id,
+            Function {
+                name: id,
+                parameters: function.parameters.clone(),
+                result: function.result.clone(),
+                body,
+            },
+        );
         Ok(())
     }
 }
 
-pub fn instruction(
-    program: &Program,
-    entry: &crate::stage::Entry,
-    trace: bool,
-) -> Result<Translation> {
-    let mut continuation_program = program.clone();
-    let mut child = None;
-    for frame in entry.frames.iter().rev() {
-        let original = &program.functions[&frame.function];
-        let id = Symbol(continuation_program.symbols.len() as u32);
-        continuation_program
-            .symbols
-            .push(isla_lib::zencode::encode(&format!("continuation_{}", id.0)));
-        let mut function = Function {
-            name: id,
-            parameters: vec![],
-            result: original.result.clone(),
-            body: crate::cfg::continuation(&original.body, frame.pc, child)?,
-        };
-        let mut header = Vec::new();
-        for local in &frame.locals {
-            header.push(crate::model::Instruction {
-                kind: if matches!(local.value, Value::Uninitialized(_)) {
-                    I::Declare(local.symbol, local.ty.clone())
-                } else {
-                    I::Initialize(
-                        local.symbol,
-                        local.ty.clone(),
-                        E::Constant(local.ty.clone(), local.value.clone()),
-                    )
-                },
-                origin: isla_lib::source_loc::SourceLoc::unknown(),
-            });
-        }
-        let offset = header.len();
-        for instruction in &mut function.body {
-            if let I::Jump(target) | I::Branch(_, target) = &mut instruction.kind {
-                *target += offset;
-            }
-        }
-        header.extend(function.body);
-        function.body = header;
-        continuation_program.signatures.insert(
-            id,
-            Signature {
-                parameters: vec![],
-                result: function.result.clone(),
-            },
-        );
-        continuation_program.functions.insert(id, function);
-        child = Some(id);
-    }
-    let source = &continuation_program;
-    let reference = Machine::new(program)?;
-    let mut result = source.clone();
-    result.functions.clear();
-    result.initializers = vec![crate::model::Initializer {
-        bindings: program.globals().into_iter().collect(),
-        body: reference
-            .globals
-            .iter()
-            .filter(|(id, _)| **id != crate::model::NULL)
-            .map(|(id, value)| crate::model::Instruction {
-                kind: I::Copy(
-                    Location::Variable(*id),
-                    E::Constant(program.globals()[id].clone(), value.clone()),
-                ),
-                origin: isla_lib::source_loc::SourceLoc::unknown(),
-            })
-            .chain(std::iter::once(crate::model::Instruction {
-                kind: I::Return,
-                origin: isla_lib::source_loc::SourceLoc::unknown(),
-            }))
-            .collect(),
-    }];
-    let mut compiler = Compiler {
-        source,
-        result,
-        reference: Machine::new(source)?,
-        effects: Analysis::compute(source),
-        instances: BTreeMap::new(),
-        returns: BTreeMap::new(),
-        outputs: BTreeMap::new(),
-        code: &entry.code,
-        fetches: BTreeMap::new(),
-        steps: 0,
-        depth: 0,
-        trace,
-    };
-    let mut known = entry.configuration.clone();
-    known.extend(entry.inputs.clone());
-    known.extend(entry.writes.clone());
-    let root = if let Some(root) = child {
-        compiler.function(root, vec![], known)?
-    } else {
-        let id = Symbol(compiler.result.symbols.len() as u32);
-        compiler
-            .result
-            .symbols
-            .push(isla_lib::zencode::encode(&format!("completed_{}", id.0)));
-        compiler.result.functions.insert(
-            id,
-            Function {
+impl Batch<'_> {
+    fn specialize(
+        &mut self,
+        entry: &crate::stage::Entry,
+    ) -> Result<(Symbol, BTreeMap<u64, u8>, usize)> {
+        let program = self.reference.program;
+        let mut continuations = BTreeMap::new();
+        let mut summaries = BTreeMap::new();
+        let mut child = None;
+        for frame in entry.frames.iter().rev() {
+            let original = &program.functions[&frame.function];
+            let id = Symbol((program.symbols.len() + continuations.len()) as u32);
+            let mut function = Function {
                 name: id,
                 parameters: vec![],
-                result: Type::Unit,
-                body: vec![crate::model::Instruction {
-                    kind: I::Return,
+                result: original.result.clone(),
+                body: crate::cfg::continuation(&original.body, frame.pc, child)?,
+            };
+            let mut header = Vec::new();
+            for local in &frame.locals {
+                header.push(crate::model::Instruction {
+                    kind: if matches!(local.value, Value::Uninitialized(_)) {
+                        I::Declare(local.symbol, local.ty.clone())
+                    } else {
+                        I::Initialize(
+                            local.symbol,
+                            local.ty.clone(),
+                            E::Constant(local.ty.clone(), local.value.clone()),
+                        )
+                    },
                     origin: isla_lib::source_loc::SourceLoc::unknown(),
-                }],
-            },
-        );
-        compiler.result.signatures.insert(
-            id,
-            Signature {
-                parameters: vec![],
-                result: Type::Unit,
-            },
-        );
-        id
-    };
-    for fetch in &entry.fetches {
-        compiler.fetches.extend(
-            fetch
-                .bytes
-                .iter()
-                .enumerate()
-                .map(|(offset, byte)| (fetch.address + offset as u64, *byte)),
-        );
+                });
+            }
+            let offset = header.len();
+            for instruction in &mut function.body {
+                if let I::Jump(target) | I::Branch(_, target) = &mut instruction.kind {
+                    *target += offset;
+                }
+            }
+            header.extend(function.body);
+            function.body = header;
+            let (mut effects, calls) = crate::effects::local_summary(&function, &self.globals);
+            for target in calls {
+                effects.merge(
+                    summaries
+                        .get(&target)
+                        .unwrap_or_else(|| &self.effects.effects[&target]),
+                );
+            }
+            summaries.insert(id, effects);
+            continuations.insert(id, function);
+            child = Some(id);
+        }
+        let mut compiler = Compiler {
+            source: program,
+            result: &mut self.program,
+            reference: &mut self.reference,
+            effects: self.effects,
+            globals: &self.globals,
+            continuations: &continuations,
+            summaries: &summaries,
+            instances: HashMap::new(),
+            returns: BTreeMap::new(),
+            outputs: BTreeMap::new(),
+            code: &entry.code,
+            fetches: BTreeMap::new(),
+            steps: 0,
+            depth: 0,
+            trace: self.trace,
+        };
+        let mut known = entry.configuration.clone();
+        known.extend(entry.inputs.clone());
+        known.extend(entry.writes.clone());
+        let root = if let Some(root) = child {
+            compiler.function(root, vec![], &known)?
+        } else {
+            let id = Symbol(compiler.result.symbols.len() as u32);
+            compiler
+                .result
+                .symbols
+                .push(isla_lib::zencode::encode(&format!("completed_{}", id.0)));
+            compiler.result.functions.insert(
+                id,
+                Function {
+                    name: id,
+                    parameters: vec![],
+                    result: Type::Unit,
+                    body: vec![crate::model::Instruction {
+                        kind: I::Return,
+                        origin: isla_lib::source_loc::SourceLoc::unknown(),
+                    }],
+                },
+            );
+            compiler.result.signatures.insert(
+                id,
+                Signature {
+                    parameters: vec![],
+                    result: Type::Unit,
+                },
+            );
+            id
+        };
+        for fetch in &entry.fetches {
+            compiler.fetches.extend(
+                fetch
+                    .bytes
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, byte)| (fetch.address + offset as u64, *byte)),
+            );
+        }
+        Ok((root, compiler.fetches, compiler.steps))
     }
-    let reachable = Analysis::compute(&compiler.result).reachable(root);
-    compiler
-        .result
-        .functions
-        .retain(|id, _| reachable.contains(id));
-    Ok(Translation {
-        program: compiler.result,
-        entry: root,
-        fetches: compiler.fetches,
-    })
 }

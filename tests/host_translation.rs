@@ -398,3 +398,63 @@ fn instruction_specialization_preserves_dynamic_registers_without_a_decoder() {
         );
     }
 }
+
+#[test]
+fn release_removes_memory_formatting_but_trace_preserves_ordered_events() {
+    use win32wasmify::cfg::ControlFlow;
+    use win32wasmify::model::InstructionKind;
+    let model = Program::parse(&fs::read_to_string("build/model/x86.ir").unwrap()).unwrap();
+    let mut cpu = X86::user64(&model).unwrap();
+    cpu.configure("rip", 0x10000.into()).unwrap();
+    cpu.configure("rbx", 0x20000.into()).unwrap();
+    cpu.machine
+        .memory
+        .map(0x10000, vec![0x48, 0x8b, 0x03], Permissions::READ_EXECUTE)
+        .unwrap();
+    cpu.machine
+        .memory
+        .map(
+            0x20000,
+            vec![1, 2, 3, 4, 5, 6, 7, 8],
+            Permissions::READ_WRITE,
+        )
+        .unwrap();
+    let entry = stage::instruction(cpu.clone(), 0x10000).unwrap().unwrap();
+    let mut reference = cpu.clone();
+    reference.machine.events.clear();
+    reference.step().unwrap();
+    assert!(!reference.machine.events.is_empty());
+    for trace in [false, true] {
+        let translation = translate::instruction(&model, &entry, trace).unwrap();
+        let program = &translation.program;
+        let mut formatting = false;
+        for f in program.functions.values() {
+            let flow = ControlFlow::build(&f.body).unwrap();
+            assert_eq!(flow.blocks.len(), flow.reachable.len());
+            for instruction in &f.body {
+                if let InstructionKind::Call { function, .. } = instruction.kind {
+                    formatting |= program.externals.get(&function).is_some_and(|e| {
+                        matches!(e.primitive.as_str(), "concat_str" | "string_of_bits")
+                    });
+                }
+            }
+        }
+        assert_eq!(formatting, trace);
+        let mut actual = Machine::new(program).unwrap();
+        actual.globals = cpu.machine.globals.clone();
+        actual.globals.extend(entry.writes.clone());
+        actual.memory = cpu.machine.memory.clone();
+        if trace {
+            actual.events = entry.events.clone();
+        }
+        actual
+            .call_checked(&program.decoded_name(translation.entry), vec![])
+            .unwrap();
+        assert_eq!(actual.globals, reference.machine.globals);
+        if trace {
+            assert_eq!(actual.events, reference.machine.events);
+        } else {
+            assert!(actual.events.is_empty());
+        }
+    }
+}

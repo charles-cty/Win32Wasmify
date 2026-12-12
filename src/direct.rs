@@ -799,26 +799,10 @@ pub fn compile_application(
     } else {
         crate::runtime::X86::user32(program)?
     };
-    specialized.initializers = vec![model::Initializer {
-        bindings: program.globals().into_iter().collect(),
-        body: initial
-            .machine
-            .globals
-            .iter()
-            .filter(|(symbol, _)| **symbol != model::NULL)
-            .map(|(symbol, value)| model::Instruction {
-                kind: InstructionKind::Copy(
-                    Location::Variable(*symbol),
-                    Expression::Constant(program.globals()[symbol].clone(), value.clone()),
-                ),
-                origin: isla_lib::source_loc::SourceLoc::unknown(),
-            })
-            .chain(std::iter::once(model::Instruction {
-                kind: InstructionKind::Return,
-                origin: isla_lib::source_loc::SourceLoc::unknown(),
-            }))
-            .collect(),
-    }];
+    specialized.initializers = vec![crate::translate::initializer(
+        &program.globals(),
+        &initial.machine.globals,
+    )];
     let program = specialized;
     let module = compile_with_entries(&program, &entries, trace)?;
     Ok(BTreeMap::from([("semantics.zig".into(), module)]))

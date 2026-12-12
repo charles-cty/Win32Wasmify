@@ -38,7 +38,7 @@ pub const HAVE_EXCEPTION: Symbol = Symbol(4);
 pub const THROW_LOCATION: Symbol = Symbol(5);
 pub const NULL: Symbol = Symbol(9);
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Type {
     Integer,
     MachineInteger,
@@ -59,7 +59,7 @@ pub enum Type {
     RoundingMode,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Expression {
     Constant(Type, crate::value::Value),
     Read(Symbol),
@@ -77,7 +77,7 @@ pub enum Expression {
     Operation(Operation, Vec<Expression>),
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Operation {
     Not,
     Or,
@@ -108,7 +108,7 @@ pub enum Operation {
     IsEmpty,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Location {
     Variable(Symbol),
     Field(Box<Location>, Symbol),
@@ -124,14 +124,14 @@ impl Location {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ExitCause {
     MatchFailure,
     AssertionFailure,
     Explicit,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum InstructionKind {
     Declare(Symbol, Type),
     Initialize(Symbol, Type, Expression),

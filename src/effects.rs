@@ -77,7 +77,13 @@ impl Analysis {
         let mut effects = BTreeMap::new();
         let mut calls = BTreeMap::new();
         for (name, external) in &program.externals {
-            effects.insert(*name, primitive_effects(&external.primitive));
+            let mut effect = primitive_effects(&external.primitive);
+            // Widening a machine integer is total. A narrowing conversion can
+            // still fail and must keep its surrounding call observable.
+            if external.primitive == "%i64->%i" {
+                effect.may_fail = false;
+            }
+            effects.insert(*name, effect);
         }
         for (index, name) in program.symbols.iter().enumerate() {
             if let Some(primitive) = Primitive::resolve(name) {
@@ -92,45 +98,7 @@ impl Analysis {
             }
         }
         for (name, function) in &program.functions {
-            let mut local_effects = Effects::default();
-            let mut callees = BTreeSet::new();
-            let mut locals: BTreeSet<_> = function.parameters.iter().map(|(id, _)| *id).collect();
-            for instruction in &function.body {
-                match &instruction.kind {
-                    InstructionKind::Declare(id, _) | InstructionKind::Initialize(id, _, _) => {
-                        locals.insert(*id);
-                    }
-                    _ => {}
-                }
-            }
-            for instruction in &function.body {
-                match &instruction.kind {
-                    InstructionKind::Initialize(_, _, value)
-                    | InstructionKind::Branch(value, _) => {
-                        read_expression(value, &globals, &locals, &mut local_effects);
-                    }
-                    InstructionKind::Copy(location, value) => {
-                        read_expression(value, &globals, &locals, &mut local_effects);
-                        write_location(location, &globals, &locals, &mut local_effects);
-                    }
-                    InstructionKind::Call {
-                        destination,
-                        function,
-                        arguments,
-                        ..
-                    } => {
-                        callees.insert(*function);
-                        for argument in arguments {
-                            read_expression(argument, &globals, &locals, &mut local_effects);
-                        }
-                        write_location(destination, &globals, &locals, &mut local_effects);
-                    }
-                    InstructionKind::Exit(_) => local_effects.may_fail = true,
-                    InstructionKind::Arbitrary => local_effects.chooses_undefined = true,
-                    _ => {}
-                }
-            }
-            local_effects.may_raise |= local_effects.writes_state.contains(&HAVE_EXCEPTION);
+            let (local_effects, callees) = local_summary(function, &globals);
             effects.insert(*name, local_effects);
             calls.insert(*name, callees);
         }
@@ -171,6 +139,51 @@ impl Analysis {
         }
         result
     }
+}
+
+pub(crate) fn local_summary(
+    function: &crate::model::Function,
+    globals: &BTreeSet<Symbol>,
+) -> (Effects, BTreeSet<Symbol>) {
+    let mut local_effects = Effects::default();
+    let mut callees = BTreeSet::new();
+    let mut locals: BTreeSet<_> = function.parameters.iter().map(|(id, _)| *id).collect();
+    for instruction in &function.body {
+        match &instruction.kind {
+            InstructionKind::Declare(id, _) | InstructionKind::Initialize(id, _, _) => {
+                locals.insert(*id);
+            }
+            _ => {}
+        }
+    }
+    for instruction in &function.body {
+        match &instruction.kind {
+            InstructionKind::Initialize(_, _, value) | InstructionKind::Branch(value, _) => {
+                read_expression(value, globals, &locals, &mut local_effects);
+            }
+            InstructionKind::Copy(location, value) => {
+                read_expression(value, globals, &locals, &mut local_effects);
+                write_location(location, globals, &locals, &mut local_effects);
+            }
+            InstructionKind::Call {
+                destination,
+                function,
+                arguments,
+                ..
+            } => {
+                callees.insert(*function);
+                for argument in arguments {
+                    read_expression(argument, globals, &locals, &mut local_effects);
+                }
+                write_location(destination, globals, &locals, &mut local_effects);
+            }
+            InstructionKind::Exit(_) => local_effects.may_fail = true,
+            InstructionKind::Arbitrary => local_effects.chooses_undefined = true,
+            _ => {}
+        }
+    }
+    local_effects.may_raise |= local_effects.writes_state.contains(&HAVE_EXCEPTION);
+    (local_effects, callees)
 }
 
 fn read_expression(
