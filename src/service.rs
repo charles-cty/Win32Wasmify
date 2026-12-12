@@ -188,32 +188,7 @@ impl Compiler {
             return Err("Cannot identify Binaryen wasm-opt".into());
         }
         digest.input(&optimizer_version.stdout);
-        for source in [
-            &include_bytes!("service.rs")[..],
-            &include_bytes!("translate.rs")[..],
-            &include_bytes!("abstract_domain.rs")[..],
-            &include_bytes!("direct.rs")[..],
-            &include_bytes!("execute.rs")[..],
-            &include_bytes!("value.rs")[..],
-            &include_bytes!("primitive.rs")[..],
-            &include_bytes!("stage.rs")[..],
-            &include_bytes!("effects.rs")[..],
-            &include_bytes!("model.rs")[..],
-            &include_bytes!("runtime.rs")[..],
-            &include_bytes!("specialize.rs")[..],
-            &include_bytes!("cfg.rs")[..],
-            &include_bytes!("zig.rs")[..],
-            &include_bytes!("../runtime/support.zig")[..],
-            &include_bytes!("../runtime/number.zig")[..],
-            &include_bytes!("../runtime/translation.zig")[..],
-            &include_bytes!("../runtime/allocation.zig")[..],
-            &include_bytes!("../runtime/code-profile.zig")[..],
-            &include_bytes!("../runtime/code-entry.zig")[..],
-            &include_bytes!("../runtime/memory.zig")[..],
-            &include_bytes!("../runtime/native_memory.zig")[..],
-        ] {
-            digest.input(source);
-        }
+        digest.input(env!("W32W_COMPILER_ID").as_bytes());
         let identity = format!("{:x}", digest.result());
         fs::create_dir_all(directory)?;
         Ok(Self {
@@ -479,31 +454,9 @@ impl Compiler {
         let mut digest = sha2::Sha256::new();
         digest.input(self.identity.as_bytes());
         digest.input(self.model.identity.as_bytes());
-        digest.input(include_bytes!("backend.rs"));
-        digest.input(include_bytes!("../runtime/launcher.zig"));
-        digest.input(include_bytes!("../runtime/loader.zig"));
-        digest.input(include_bytes!("../runtime/control.zig"));
-        for source in [
-            include_bytes!("../runtime/imports.zig").as_slice(),
-            include_bytes!("../runtime/startup.zig").as_slice(),
-            include_bytes!("../runtime/build-output.zig").as_slice(),
-            include_bytes!("../runtime/native_memory.zig").as_slice(),
-            include_bytes!("../runtime/pe.zig").as_slice(),
-            include_bytes!("../runtime/library.zig").as_slice(),
-            include_bytes!("../runtime/callback.zig").as_slice(),
-            include_bytes!("../runtime/lookup.zig").as_slice(),
-            include_bytes!("../runtime/signals.zig").as_slice(),
-            include_bytes!("../runtime/seh.zig").as_slice(),
-            include_bytes!("../runtime/exceptions.zig").as_slice(),
-            include_bytes!("../runtime/crt.zig").as_slice(),
-            include_bytes!("../runtime/compare.zig").as_slice(),
-            include_bytes!("api.rs").as_slice(),
-            include_bytes!("loader.rs").as_slice(),
-            include_bytes!("pe.rs").as_slice(),
-            include_bytes!("startup.rs").as_slice(),
-        ] {
-            digest.input(source);
-        }
+        let catalog = include_bytes!(concat!(env!("OUT_DIR"), "/pe-exports.json"));
+        digest.input((catalog.len() as u64).to_le_bytes());
+        digest.input(catalog);
         digest.input((archive.len() as u64).to_le_bytes());
         digest.input(archive);
         digest.input((name.len() as u64).to_le_bytes());
