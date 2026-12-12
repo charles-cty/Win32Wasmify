@@ -327,6 +327,7 @@ fn instruction_specialization_preserves_dynamic_registers_without_a_decoder() {
         );
     }
     for source in [
+        "x86.zig",
         "translation.zig",
         "translation-exports.zig",
         "allocation.zig",
@@ -369,6 +370,7 @@ fn instruction_specialization_preserves_dynamic_registers_without_a_decoder() {
                 "--export=run_fault",
                 "--export=run32",
                 "--export=run_block",
+                "--export=run_fninit",
                 "--export=w32w_application_abi",
                 "--export=w32w_reserve",
                 "--export=__stack_pointer",

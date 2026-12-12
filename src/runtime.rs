@@ -54,9 +54,7 @@ impl<'a> X86<'a> {
             limits,
             Value::Vector(vec![Value::Bits(Bits::new(32, u32::MAX.into())); 6]),
         );
-        runtime.configure("app_view", 1.into())?;
-        runtime.configure("rflags", 2.into())?;
-        runtime.configure("cr4", 0x600u32.into())?;
+        runtime.initialize_application()?;
         Ok(runtime)
     }
 
@@ -66,10 +64,16 @@ impl<'a> X86<'a> {
             guest_instructions: 0,
         };
         runtime.configure("set64bit", 1.into())?;
-        runtime.configure("app_view", 1.into())?;
-        runtime.configure("rflags", 2.into())?;
-        runtime.configure("cr4", 0x600u32.into())?;
+        runtime.initialize_application()?;
         Ok(runtime)
+    }
+
+    fn initialize_application(&mut self) -> Result<(), Failure> {
+        self.configure("app_view", 1.into())?;
+        self.configure("rflags", 2.into())?;
+        self.configure("cr4", 0x600u32.into())?;
+        self.configure("x87_control", 0x027f.into())?;
+        self.configure("x87_status", 0.into())
     }
 
     pub fn configure(&mut self, name: &str, value: BigInt) -> Result<(), Failure> {

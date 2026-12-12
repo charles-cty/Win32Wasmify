@@ -38,7 +38,27 @@ export fn wani_main() u32 {
     if (run32(0x123400000004) != 3) return 105;
     if (run(4, 7, 0) != 11) return 106;
     if (run_block(0xfffffffffffffff9) != 9) return 107;
+    if (run_fninit() != 1) return 108;
     return 13;
+}
+
+export fn run_fninit() u32 {
+    var cpu = @import("x86.zig").X86.init(std.heap.wasm_allocator) catch return 0;
+    defer cpu.deinit();
+    const base = 0x50001000;
+    cpu.configure("rip", base) catch return 0;
+    cpu.machine.memory.map(base, &.{ 0xdb, 0xe3, 0x90 }, .read_execute) catch return 0;
+    cpu.machine.floating = .{ .x87_control = 0xa7f, .x87_status = 0x21, .mxcsr = 0x5f91 };
+    var saved = cpu.machine.checkpoint() catch return 0;
+    defer saved.deinit();
+    cpu.step() catch return 0;
+    if ((cpu.pc() catch return 0) != base + 2) return 0;
+    // Returning from a callback restores integer registers and retains FNINIT.
+    cpu.machine.restoreCheckpoint(&saved) catch return 0;
+    cpu.configure("rip", base + 2) catch return 0;
+    cpu.step() catch return 0;
+    const state = cpu.machine.floating;
+    return @intFromBool(state.x87_control == 0x37f and state.x87_status == 0 and state.mxcsr == 0x5f91);
 }
 
 export fn run32(initial: u64) u64 {

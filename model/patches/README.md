@@ -21,3 +21,12 @@ the model's 128-bit move operations. Memory operands require 16-byte linear
 alignment, including the selected segment base. Register moves retain the
 upper vector bits. The user execution profiles enable CR4.OSFXSR and
 CR4.OSXMMEXCPT for SSE state management.
+
+`x87-init.patch` adds the x87 control and status words. It enables ModR/M
+fetch for opcode DB in both guest modes. Only DB E3 selects FNINIT. The model
+checks LOCK, CR0.EM, CR0.TS and instruction length before updating the two
+words and advancing the instruction pointer. The Windows application profile
+starts with control word 0x027f. The instruction resets it to 0x037f. The
+execution profile represents an empty x87 stack and zero x87 pointers.
+Regenerate both exports and rebuild the application and host translator
+together when the model register layout changes.

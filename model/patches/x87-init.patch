@@ -1,0 +1,55 @@
+--- a/model/registers.sail
++++ b/model/registers.sail
+@@ -8,6 +8,10 @@
+ register rflags : rflagsbits
+
+ register rip : regtype
++
++// The application profile represents an empty x87 stack.
++register x87_control : bits(16)
++register x87_status : bits(16)
+
+ // In ACL2 rgfi() is often called with a `defconst` argument.  E.g.
+ //      ` (rgfi *rax*) `
+--- a/model/config.sail
++++ b/model/config.sail
+@@ -24,4 +24,6 @@
+ }
++function clause __SetConfig("x87_control", value) = { x87_control = get_slice_int(16, value, 0) }
++function clause __SetConfig("x87_status", value) = { x87_status = get_slice_int(16, value, 0) }
+ function clause __SetConfig("cr4", value) = { ctrs[4] = get_slice_int(64, value, 0) }
+ function clause __SetConfig("app_view", value) = { app_view = (value != 0) }
+ function clause __SetConfig("log_register_writes", value) = { log_register_writes = (value != 0) }
+--- a/model/step.sail
++++ b/model/step.sail
+@@ -2077,7 +2077,18 @@
+           219 => {
++              if modr_m.bits == 0xe3 & prefixes[lck] == 0xf0 then {
++                  x86_fault("(:UD)")
++              };
+               if Mk_cr0bits(loghead(32, ctrs[0]))[ts] == 0b1 | Mk_cr0bits(loghead(32, ctrs[0]))[em] == 0b1 then {
+                   x86_fault("(:NM)")
+               };
+-              x86_model_error("Opcode Unimplemented in x86isa!")
++              if modr_m.bits == 0xe3 then {
++                  if is_some(check_instruction_length(start_rip, temp_rip, 0b000)) then x86_fault("(:GP 0)");
++                  // FNINIT does not wait for pending exceptions or change MXCSR.
++                  x87_control = 0x037f;
++                  x87_status = 0x0000;
++                  write_iptr(proc_mode, temp_rip)
++              } else {
++                  x86_model_error("Opcode Unimplemented in x86isa!")
++              }
+           },
+           220 => {
+--- a/model/prefix_modrm_sib_decoding.sail
++++ b/model/prefix_modrm_sib_decoding.sail
+@@ -90,5 +90,7 @@
+ function one_byte_opcode_modr_m_p (proc_mode, opcode) = {
+-    if in_64bit_mode(proc_mode) then {
++    if opcode == 0xdb then {
++        true
++    } else if in_64bit_mode(proc_mode) then {
+         n64_bit_mode_one_byte_opcode_modr_m_p(opcode)
+     } else {
+         n32_bit_mode_one_byte_opcode_modr_m_p(opcode)

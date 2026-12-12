@@ -9,7 +9,7 @@ Git submodules identify its semantic sources:
 | Sail compiler | `aa9caae7572aae1c6b2961e70415335bff894d24` |
 | Isla exporter | `e9b5d945394277656593a0d429466d7fa0a2b4b3` |
 
-Apply the reviewed platform access-kind and aligned SIMD move patches to both model exports. The C
+Apply the [model patches](../model/patches/README.md) to both exports. The C
 reference and Zig backend use the same source revision and patch. The model
 audit in [feasibility.md](feasibility.md) records instruction and CPU limits.
 
@@ -43,8 +43,12 @@ stack state that the model cannot represent. PE32 public RtlCaptureContext
 retains its integer/segment capture flags. An x86 jump buffer has no floating
 state; the x64 jump buffer restores its control word and MXCSR.
 
-Control-state retention does not establish arithmetic support. The pinned model
-does not implement x87 arithmetic, floating control instructions or SSE floating
+The model executes `FNINIT` (`DB E3`) without waiting for pending x87 exceptions.
+It sets the x87 control word to 0x037f and clears the status word. The x87 stack
+remains empty. MXCSR and integer flags retain their values. This reset also
+persists across a normal return from a guest callback.
+
+The profile excludes x87 arithmetic, other floating control instructions and SSE floating
 arithmetic that observes rounding, denormals and exception flags. Those
 instructions must report a model capability failure. Wasm-compiled C arithmetic
 uses the Wasm numerical contract. CRT control-state APIs record guest settings;
