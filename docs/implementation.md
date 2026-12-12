@@ -10,7 +10,8 @@ compiles the suspended continuation with context-sensitive constant propagation.
 The compiler propagates constants through branches, function parameters, return
 values and architectural state. Equal facts survive joins. Unknown effects remove
 facts. Executable-memory constants add byte guards; ordinary memory stays dynamic.
-Explicit budgets report compiler capability errors.
+The AOT budget stops discovery at an entry boundary. A required host entry
+that exceeds a compiler capability limit reports an error.
 
 `src/direct.rs` maps the specialized typed IR to a structured Zig AST.
 `src/zig.rs` prints that AST. Fixed bitvectors use unsigned integers; mathematical
@@ -37,16 +38,17 @@ These passes have different transfer operations.
 Application initialization uses host-evaluated user-mode state. Application
 modules contain specialized instructions, architectural state, memory services,
 PE loading, dispatch and API adapters. The general decoder, model IR and staging
-frames remain compiler inputs. `emit-pe` uses `compile_application`, with explicit
-compiled entries after specialization. It emits one semantics source unit and
+frames remain compiler inputs. `emit-pe` uses `aot::compile` to stage and
+specialize one entry at a time. It emits one semantics source unit and
 has no split model-object path. Reference tests can compile typed model IR
 through the library API.
 
 ## Host service
 
 `src/service.rs` validates the model identity and typed architectural request,
-stages the requested instruction and up to 15 nearby suggestions, specializes
-each entry, shares residual helpers, and invokes Zig and LLVM. Code-cache
+stages the requested instruction and checks the code cache. On a miss it
+stages up to 15 nearby suggestions, specializes each entry, shares residual
+helpers, and invokes Zig and LLVM. Code-cache
 identity includes the model, compiler sources, Zig version, output profile, ABI,
 address, guarded state and code snapshot. Runtime code modules import the
 application memory, function table and stack pointer.
@@ -103,8 +105,9 @@ compiler-translated types. Explicit adapters remain in `guest/pe.c` and
 `sdk/pe/exports.inc`; execution and layout restrictions are metadata.
 The translator consumes the catalog, including DLL aliases, ordinals,
 guest architectures and cdecl/stdcall conventions. Synthetic images grow with
-the export data. Static imports and local services receive AOT entries; other
-published targets use the host compiler. The import hook searches addresses
+the export data. Static import targets and their execution dependencies
+receive AOT priority within the budget. The host compiler handles all
+remaining targets. The import hook searches addresses
 with a binary search.
 The catalog and PE callback contexts use their required current layout directly.
 SDK module lookup has one generated native export table. Explicit PE adapters

@@ -7,7 +7,7 @@ outside the application.
 
 ## Compiler checks
 
-The Cargo suite contains 57 integration cases. Project Clippy passes with
+The Cargo suite covers the compiler and runtime. Project Clippy passes with
 warnings denied. Rust formatting, Zig formatting and Git whitespace checks
 pass. The pinned Isla dependency retains its upstream style warnings.
 
@@ -18,6 +18,20 @@ changed opcodes, overlapping instruction streams, decode-context changes,
 32-bit result extension, cache reuse and precise memory-fault metadata.
 The four-instruction ADD/ADD/SUB/ADD case requires one compiled module. Its
 incomplete trailing instruction must not fault speculative discovery.
+
+`tests/aot_integration.rs` measures the work to compile the first two
+instructions. It repeats the translation with the exact cost and with one
+unit less for functions, slots and dataflow steps. It also checks one budget
+across three images and verifies that the loader keeps its import registry
+when AOT stops. `tests/discovery_integration.rs` checks direct targets,
+fallthrough, loops, dead bytes, overlapping starts and protection boundaries.
+
+Run `bash tools/test-aot.sh` with the model IR and SDK available. This builds
+a 64 KiB PE32 image with 128 consecutive register moves. The instruction
+that sets the return value is the first instruction outside the default
+entry budget. The test checks residual sharing, validates the optimized Wasm
+and runs it twice. It requires at least one host module and reuses the same
+set on the second run.
 
 `tests/specialization_integration.rs` checks arithmetic boundaries, signed
 division, negative slices, constant parameters and finite lookup tables.
@@ -45,8 +59,9 @@ under both Safe and Fast modes, before and after Binaryen `-Oz`.
 
 ## Application and DLL execution
 
-The standard application regression covers eight combinations of PE width,
-dispatch representation, TLS and export lookup. Each application runs twice.
+The standard application regression covers PE width, dispatch representation,
+TLS, export lookup, host-only execution and mixed execution. Each application
+runs twice.
 The DLL regression covers six cases: static lifecycle, dynamic loading and
 nested callbacks at both PE widths. Each runs twice with zero translation
 failure and loader status. Lifecycle checks require four TLS callbacks and

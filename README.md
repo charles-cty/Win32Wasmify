@@ -50,6 +50,11 @@ needs SDK APIs. PE32 retains 32-bit guest pointers with that output profile. Sta
 memory64 and WANI native64 have different memory contracts; matching address
 width alone does not establish equivalent behavior.
 
+The executable, DLLs and import thunks share one [AOT budget](docs/optimization.md#process-wide-aot-budget).
+Use `--aot-entries 0` to compile guest instructions on demand. The generated
+`translation.json` records the work counters, limits and stop reason. Keep
+the host compiler available for all execution profiles.
+
 Build the WANI SDK before building the Rust translator. `WANI_SDK` selects its
 directory; the WSL default is `$HOME/.local/share/wani/sdk64`. The SDK supplies
 the PE export catalog and typed API adapters. Ordinary exports are

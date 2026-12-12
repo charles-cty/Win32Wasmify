@@ -6,6 +6,104 @@ pipeline. Instruction bytes, CPU configuration and the instruction-set model
 are static inputs. The output retains dynamic architectural effects and
 removes model execution machinery where the compiler can prove equivalence.
 
+## Process-wide AOT budget
+
+`emit-pe` applies one set of limits to the executable, supplied DLLs, TLS
+callbacks, hints and import thunks. The first limit reached stops admission.
+Set any limit to zero for host-only instruction compilation.
+
+| Option | Default | Work charged |
+|---|---:|---|
+| `--aot-entries` | 128 | Distinct addresses attempted, including failed staging |
+| `--aot-functions` | 4096 | Residual function instances before sharing |
+| `--aot-slots` | 131072 | Reached IR instructions across those instances |
+| `--aot-steps` | 2000000 | Specialization worklist visits, including revisits |
+
+The compiler checks each new instance, slot and worklist visit during
+specialization. A limit discards the incomplete entry. Its symbols and
+functions cannot enter the shared index. The host can compile the address
+on demand. The limits constrain work. Peak memory also depends on image
+data, values, backend optimization and the host cache.
+
+Discovery starts with executable and DLL entry points, TLS callbacks and
+explicit hint RVAs. It then selects static IAT targets and their execution
+dependencies. Dynamic lookup retains the full registry. A breadth-first
+walk suggests direct targets and valid fallthroughs in executable memory.
+The Sail model determines instruction semantics. The host can still receive
+overlapping addresses, indirect targets and other undiscovered PCs.
+
+One staging environment owns the initial state, mapped images, resolved
+thread accessors and capture plans. Isolated runs share memory until a
+write. A second pass discovers instruction bytes only if dynamic thread
+state stopped the first pass before fetch. Release staging skips unit calls
+with diagnostic-only effects after evaluation of their arguments.
+
+Suspended frames keep a value only if a path can read it before a full
+assignment. A partial write keeps the base value. The compiler remaps
+branches in the reachable continuation and resumes each child once.
+Backedges call the original function. Each entry uses the shared model
+analysis and a local set of static facts. The compiler compares typed IR
+for equality before it shares functions with the same hash. The Zig writer
+streams the typed module to disk.
+
+### Measurements
+
+Each generated project contains `translation.json`. Counts for frames and
+model steps include staged candidates. Dataflow steps include an interrupted
+attempt. Counts before sharing include all instances constructed for accepted
+entries, including variants superseded at joins. Final counts include only
+reachable shared functions. `exit_slots` counts real model exits. The
+`stop` field is null when the candidate stream runs out before a limit.
+
+Durations in microseconds cover environment setup and analysis, discovery,
+staging, specialization, sharing, Zig AST lowering and printing of
+`semantics.zig`. Linux RSS fields give cumulative process high-water marks
+in KiB, or null when unavailable. Model parsing, PE loading and the external
+toolchain need separate process measurements. Use a fresh directory for
+each cold build.
+
+```sh
+out=$(mktemp -d build/measurement.XXXXXX)
+/usr/bin/time -v target/release/win32wasmify emit-pe build/model/x86.ir \
+    build/fixtures/dynamic-reentrant32.exe "$out" standard32
+cat "$out/translation.json"
+/usr/bin/time -v zig build --build-file "$out/build.zig" -j2 --summary all
+wasm-tools validate "$out/zig-out/bin/program.wasm"
+wasm-tools objdump "$out/zig-out/bin/program.wasm"
+```
+
+The Zig summary separates object compilation, linking and optimization.
+Measure cold execution with an empty code cache. Include the sizes of
+unique cached `code.wasm` files when comparing total generated code.
+
+### Reference measurements
+
+These single WSL runs used the release translator, Zig 0.17.0-dev.261,
+LLVM, LLD 21 and Binaryen 134. Some jobs ran concurrently. RSS is the
+maximum reported by GNU time for each command. The first three rows use
+the same 6144-byte `dynamic-reentrant32.exe` and the `standard32` profile.
+The intermediate measurement keeps all 638 original addresses to isolate
+the cost of compiling each entry. The last row uses `wani-native64`.
+
+| Input and revision | Entries | Emit RSS (KiB) | semantics.zig (bytes) | Zig build RSS (KiB) | Optimized Wasm (bytes) |
+|---|---:|---:|---:|---:|---:|
+| PE32 baseline, 27f4075 | 638 | 2057904 | 87079900 | 8526592 | 8351177 |
+| PE32 compact IR, 63e19a6 | 638 | 444860 | 26955175 | Unmeasured | Unmeasured |
+| PE32 default budget, 09cbed4 | 95 | 112072 | 5068101 | 1329844 | 1281787 |
+| 64 KiB PE32, 32511 register moves and a return | 128 | 101060 | 4205708 | 1633100 | 542759 |
+| 207872-byte crt-main64.exe | 107 | 88264 | 3288121 | 1147600 | 2001118 |
+
+All reported Wasm files passed structural validation. The default PE32 run
+kept seven static thunks and all 180 registry addresses. Its residual program
+contained 55201 slots in 936 functions. The code section occupied 1206463
+bytes. The budget saved compilation work by moving cold paths to the host.
+
+Runtime costs depend on the paths taken. In a separate `lifecycle32.exe`
+run with `branch.dll` and `leaf.dll`, the main module was 922970 bytes.
+Starting with an empty cache, two runs in the same host took 235 seconds
+and produced 20 code modules totaling 5442118 bytes. Both returned 13
+with four TLS callbacks and six DLL calls per run.
+
 ## Compiler configuration
 
 Applications and runtime code modules use `ReleaseFast` with LLVM, followed

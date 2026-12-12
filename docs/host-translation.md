@@ -12,8 +12,9 @@ and model IR stay in the host compiler.
 An application module contains specialized instructions, dispatch, architectural
 state, guest memory services, the PE loader and API adapters. It contains no
 general x86 decoder or generic instruction executor. A missing or invalid entry
-requests translation from the host. A translation limit is reported as a
-compiler capability failure, without substituting interpreted execution.
+requests translation from the host. The [AOT budget](optimization.md#process-wide-aot-budget)
+limits speculative work. The host can compile any omitted address. A limit
+on a required host instruction causes an explicit compiler capability failure.
 
 Runtime compilation creates additional Wasm instances. The host registers their
 entries and caches compilation by code bytes, decode context, model revision,
