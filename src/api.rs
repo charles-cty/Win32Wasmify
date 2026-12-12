@@ -120,7 +120,7 @@ pub fn catalog() -> &'static Catalog {
     CATALOG.get_or_init(|| {
         let result: Catalog =
             serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/pe-exports.json")))
-                .expect("WANI SDK export catalog must be valid JSON");
+                .expect("Incompatible WANI export catalog. Rebuild the SDK and set WANI_SDK before compiling Win32Wasmify");
         for (index, export) in result.exports.iter().enumerate() {
             assert_eq!(
                 export.id as usize, index,

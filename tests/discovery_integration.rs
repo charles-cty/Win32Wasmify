@@ -60,3 +60,34 @@ fn discovery_crosses_branches_and_missing_overlaps_still_execute() {
         assert!(cpu.machine.memory.fetch(0x10007, 2).is_err());
     }
 }
+
+#[test]
+fn discovery_follows_call_and_return_site_and_skips_dead_bytes() {
+    for architecture in [Architecture::X86, Architecture::X64] {
+        let base = 0x104000;
+        let image = LoadedImage {
+            architecture,
+            base,
+            entry: base,
+            bytes: vec![
+                0xe8, 4, 0, 0, 0, // CALL +9
+                0xeb, 4, // JMP +11
+                0x90, 0x90, // dead
+                0xc3, 0x90, // RET, dead
+                0x75, 0xf3, // JNE +0
+                0xff, 0xe0, 0x90, // indirect JMP, dead
+            ],
+            imports: vec![],
+            delay_imports: vec![],
+            exports: BTreeMap::new(),
+            tls: None,
+            runtime_functions: vec![],
+            protections: vec![(0..16, Permissions::READ_EXECUTE)],
+        };
+        let offsets: Vec<_> = discovery::candidates(&image)
+            .into_iter()
+            .map(|pc| pc - base)
+            .collect();
+        assert_eq!(offsets, [0, 5, 9, 11, 13]);
+    }
+}

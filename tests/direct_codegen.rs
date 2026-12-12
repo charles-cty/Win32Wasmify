@@ -208,7 +208,6 @@ fn check_typed_model(trace: bool) {
             Frame {
                 function: symbol("outer"),
                 pc: 1,
-                destination: None,
                 locals: vec![
                     Local {
                         symbol: symbol("flag"),
@@ -225,7 +224,6 @@ fn check_typed_model(trace: bool) {
             Frame {
                 function: symbol("choose"),
                 pc: 5,
-                destination: Some(Location::Variable(symbol("temporary"))),
                 locals: vec![
                     Local {
                         symbol: symbol("condition"),

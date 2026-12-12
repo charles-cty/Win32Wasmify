@@ -1,0 +1,141 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::Value;
+use win32wasmify::aot::Budget;
+use win32wasmify::backend::{EmitOptions, Profile, emit_process};
+use win32wasmify::hints::Hints;
+use win32wasmify::loader::Inputs;
+use win32wasmify::model::Program;
+use win32wasmify::pe::Image;
+
+fn fixture(name: &str) -> Image {
+    Image::parse(fs::read(Path::new("build/fixtures").join(name)).unwrap()).unwrap()
+}
+
+fn json(path: PathBuf) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn aot_admits_whole_entries_at_each_work_limit() {
+    let directory = PathBuf::from(format!("build/integration/budget-{}", std::process::id()));
+    let model = Program::parse(&fs::read_to_string("build/model/x86.ir").unwrap()).unwrap();
+    let image = fixture("image32.exe");
+    let emit = |budget| {
+        emit_process(
+            &model,
+            &image,
+            image.preferred_base,
+            Inputs {
+                executable_name: "image32.exe",
+                libraries: &[],
+                resources: &[],
+            },
+            &directory,
+            EmitOptions {
+                profile: Profile::Standard32,
+                hints: &Hints::default(),
+                trace: false,
+                budget,
+            },
+        )
+        .unwrap();
+        let metrics = json(directory.join("translation.json"));
+        assert_eq!(
+            metrics["zig_bytes"],
+            fs::metadata(directory.join("semantics.zig")).unwrap().len()
+        );
+        metrics
+    };
+    let zero = emit(Budget {
+        entries: 0,
+        ..Budget::default()
+    });
+    assert_eq!(zero["attempted"], 0);
+    assert_eq!(zero["functions"], 0);
+    let one = emit(Budget {
+        entries: 1,
+        ..Budget::default()
+    });
+    let two = emit(Budget {
+        entries: 2,
+        ..Budget::default()
+    });
+    assert_eq!(one["accepted"], 1);
+    assert_eq!(two["accepted"], 2);
+    for (limit, cost) in [
+        ("slots", "slots_before_sharing"),
+        ("functions", "functions_before_sharing"),
+        ("steps", "dataflow_steps"),
+    ] {
+        let required = two[cost].as_u64().unwrap() as usize;
+        assert!(required > one[cost].as_u64().unwrap() as usize + 1);
+        for value in [required - 1, required] {
+            let mut budget = Budget::default();
+            match limit {
+                "slots" => budget.slots = value,
+                "functions" => budget.functions = value,
+                "steps" => budget.steps = value,
+                _ => unreachable!(),
+            }
+            let result = emit(budget);
+            let expected = if value == required { &two } else { &one };
+            assert_eq!(result["stop"], limit);
+            assert_eq!(result["attempted"], 2);
+            for field in ["accepted", "slots", "functions", "zig_bytes"] {
+                assert_eq!(result[field], expected[field], "{limit}={value} {field}");
+            }
+            assert!(result[cost].as_u64().unwrap() <= value as u64);
+        }
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn dlls_and_thunks_share_the_process_budget_and_keep_the_registry() {
+    let directory = PathBuf::from(format!("build/integration/process-{}", std::process::id()));
+    let emit = |name: &str, options: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_win32wasmify"))
+            .args(["emit-pe", "build/model/x86.ir", name])
+            .arg(&directory)
+            .arg("standard32")
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (
+            json(directory.join("translation.json")),
+            json(directory.join("image.json")),
+        )
+    };
+    let (report, manifest) = emit(
+        "build/fixtures/lifecycle32.exe",
+        &[
+            "--dll",
+            "branch.dll=build/fixtures/branch32.dll",
+            "--dll",
+            "leaf.dll=build/fixtures/leaf32.dll",
+            "--aot-entries",
+            "2",
+        ],
+    );
+    assert_eq!(manifest["modules"].as_array().unwrap().len(), 3);
+    assert_eq!(report["attempted"], 2);
+    assert_eq!(report["accepted"], 2);
+    let image = "build/fixtures/dynamic-reentrant32.exe";
+    let (none, cold) = emit(image, &["--aot-functions", "0"]);
+    assert_eq!(none["accepted"], 0);
+    assert_eq!(none["stop"], "functions");
+    let (some, warm) = emit(image, &["--aot-entries", "3"]);
+    assert_eq!(some["accepted"], 3);
+    assert_eq!(some["imports"], 2);
+    assert!(warm["imports"].as_array().unwrap().len() > 3);
+    assert_eq!(warm["imports"], cold["imports"]);
+    fs::remove_dir_all(directory).unwrap();
+}

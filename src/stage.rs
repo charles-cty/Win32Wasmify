@@ -1,12 +1,16 @@
 //! A guarded constant prefix of an instruction's model execution. Dynamic
 //! inputs suspend evaluation at an exact model instruction boundary.
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use crate::execute::{Failure, FailureKind};
 use crate::memory::{Access, MemoryEvent};
-use crate::model::{Location, Program, Symbol, Type};
+use crate::model::{Instruction, ModelError, Program, Symbol, Type};
 use crate::runtime::X86;
 use crate::value::Value;
+
+type Capture = Arc<BTreeMap<Symbol, bool>>;
+type CaptureCache = BTreeMap<(Symbol, usize, bool), Capture>;
 
 #[derive(Clone, Default)]
 pub(crate) struct State {
@@ -15,7 +19,10 @@ pub(crate) struct State {
     pub writes: BTreeSet<Symbol>,
     pub dynamic_input: Option<Symbol>,
     pub operation: Option<String>,
-    pub thread_state_dynamic: bool,
+    pub segment: Option<Symbol>,
+    pub read_msr: Option<Symbol>,
+    pub diagnostics: Arc<BTreeSet<Symbol>>,
+    captures: Arc<Mutex<CaptureCache>>,
 }
 
 impl State {
@@ -49,14 +56,30 @@ impl State {
         }
         Self {
             known,
+            segment: program.find("segment_base_and_bounds"),
+            read_msr: program.find("read_msr"),
             ..Self::default()
         }
     }
 
-    fn dynamic_threads(program: &Program) -> Self {
-        let mut state = Self::new(program);
-        state.thread_state_dynamic = true;
-        state
+    // The child call has no arguments on resumption. Its identity cannot
+    // change which locals the parent needs.
+    pub fn capture(
+        &self,
+        function: Symbol,
+        body: &[Instruction],
+        pc: usize,
+        child: Option<Symbol>,
+    ) -> Result<Capture, ModelError> {
+        let key = (function, pc, child.is_some());
+        let mut cache = self.captures.lock().unwrap();
+        if let Some(capture) = cache.get(&key) {
+            return Ok(capture.clone());
+        }
+        let continuation = crate::cfg::continuation(body, pc, child)?;
+        let capture = Arc::new(crate::cfg::capture(&continuation)?);
+        cache.insert(key, capture.clone());
+        Ok(capture)
     }
 
     pub fn read(&mut self, symbol: Symbol, value: &Value) -> Result<(), FailureKind> {
@@ -88,7 +111,6 @@ pub struct Frame {
     pub function: Symbol,
     pub pc: usize,
     pub locals: Vec<Local>,
-    pub destination: Option<Location>,
 }
 
 #[derive(Clone, Debug)]
@@ -113,48 +135,96 @@ pub struct Entry {
 }
 
 pub fn instruction(cpu: X86<'_>, address: u64) -> Result<Option<Entry>, Failure> {
-    let Some(discovered) = instruction_inner(cpu.clone(), address, false)? else {
-        return Ok(None);
-    };
-    let Some(mut dynamic) = instruction_inner(cpu.clone(), address, true)? else {
-        return Ok(None);
-    };
-    if dynamic.fetches.is_empty() {
-        dynamic.fetches = discovered.fetches;
-    }
-    for (name, slots) in [
-        ("seg_hidden_bases", &[4usize, 5][..]),
-        ("msrs", &[1usize, 2][..]),
-    ] {
-        if let Some(symbol) = cpu.machine.program.find(name) {
-            let mut value = cpu.machine.globals[&symbol].clone();
-            if let Value::Vector(values) = &mut value {
-                for slot in slots {
-                    values[*slot] = Value::Uninitialized(Type::Bits(64));
+    Environment::new(cpu).instruction(address)
+}
+
+pub(crate) struct Environment<'a> {
+    cpu: X86<'a>,
+    state: State,
+    thread_inputs: BTreeMap<Symbol, Value>,
+}
+
+impl<'a> Environment<'a> {
+    pub fn for_translation(cpu: X86<'a>, effects: &crate::effects::Analysis, trace: bool) -> Self {
+        let mut environment = Self::new(cpu);
+        if !trace {
+            let signatures = &environment.cpu.machine.program.signatures;
+            let diagnostics = Arc::get_mut(&mut environment.state.diagnostics).unwrap();
+            for (&id, effect) in &effects.effects {
+                if effect.diagnostic_only()
+                    && signatures.get(&id).is_some_and(|s| s.result == Type::Unit)
+                {
+                    diagnostics.insert(id);
                 }
             }
-            if dynamic.inputs.contains_key(&symbol) {
-                dynamic.inputs.insert(symbol, value.clone());
+        }
+        environment
+    }
+
+    fn new(cpu: X86<'a>) -> Self {
+        let state = State::new(cpu.machine.program);
+        let mut thread_inputs = BTreeMap::new();
+        for (name, slots) in [
+            ("seg_hidden_bases", &[4usize, 5][..]),
+            ("msrs", &[1usize, 2][..]),
+        ] {
+            if let Some(symbol) = cpu.machine.program.find(name) {
+                let mut value = cpu.machine.globals[&symbol].clone();
+                if let Value::Vector(values) = &mut value {
+                    for slot in slots {
+                        values[*slot] = Value::Uninitialized(Type::Bits(64));
+                    }
+                }
+                thread_inputs.insert(symbol, value);
             }
-            dynamic.configuration.insert(symbol, value);
+        }
+        Self {
+            cpu,
+            state,
+            thread_inputs,
         }
     }
-    Ok(Some(dynamic))
+
+    pub fn instruction(&self, address: u64) -> Result<Option<Entry>, Failure> {
+        let Some(mut dynamic) =
+            instruction_inner(self.cpu.clone(), self.state.clone(), address, true)?
+        else {
+            return Ok(None);
+        };
+        if dynamic.fetches.is_empty() {
+            // Discover code bytes only if thread state suspended the prefix before fetch.
+            let Some(discovered) =
+                instruction_inner(self.cpu.clone(), self.state.clone(), address, false)?
+            else {
+                return Ok(None);
+            };
+            dynamic.model_steps += discovered.model_steps;
+            dynamic.fetches = discovered.fetches;
+        }
+        for (&symbol, value) in &self.thread_inputs {
+            if let Some(input) = dynamic.inputs.get_mut(&symbol) {
+                *input = value.clone();
+            }
+            dynamic.configuration.insert(symbol, value.clone());
+        }
+        Ok(Some(dynamic))
+    }
 }
 
 fn instruction_inner(
     mut cpu: X86<'_>,
+    mut state: State,
     address: u64,
     dynamic_threads: bool,
 ) -> Result<Option<Entry>, Failure> {
     cpu.configure("rip", address.into())?;
     cpu.machine.memory.events.clear();
     cpu.machine.events.clear();
-    cpu.machine.staging = Some(std::cell::RefCell::new(if dynamic_threads {
-        State::dynamic_threads(cpu.machine.program)
-    } else {
-        State::new(cpu.machine.program)
-    }));
+    if !dynamic_threads {
+        state.segment = None;
+        state.read_msr = None;
+    }
+    cpu.machine.staging = Some(std::cell::RefCell::new(state));
     for symbol in [
         crate::model::HAVE_EXCEPTION,
         crate::model::CURRENT_EXCEPTION,
@@ -211,11 +281,7 @@ fn instruction_inner(
         };
         code.insert(current, bytes[0]);
     }
-    let inputs = state
-        .inputs
-        .iter()
-        .map(|(symbol, value)| (*symbol, value.clone()))
-        .collect();
+    let inputs = state.inputs;
     let writes = state
         .writes
         .iter()
@@ -243,132 +309,8 @@ fn instruction_inner(
         frames: cpu.machine.suspended.take().unwrap_or_default(),
         dynamic_input: state.dynamic_input,
         operation: state.operation,
-        events: cpu.machine.events.clone(),
+        events: cpu.machine.events,
         configuration,
         code,
     }))
-}
-
-pub fn image(
-    program: &Program,
-    image: &crate::pe::LoadedImage,
-    guest64: bool,
-) -> Result<BTreeMap<u64, Entry>, Failure> {
-    image_with_hints(
-        program,
-        image,
-        guest64,
-        &crate::hints::Hints::default(),
-        None,
-    )
-}
-
-pub fn imports(
-    program: &Program,
-    bound: &crate::api::Bound,
-    guest64: bool,
-    thread_base: u64,
-) -> Result<BTreeMap<u64, Entry>, Failure> {
-    let mut entries = BTreeMap::new();
-    for binding in &bound.entries {
-        // Publish the complete SDK registry, but compile only static imports
-        // and local services ahead of time. Other entries use host translation.
-        if !binding.api.portable() && !bound.static_apis.contains(&binding.api) {
-            continue;
-        }
-        let mut cpu = if guest64 {
-            X86::user64(program)
-        } else {
-            X86::user32(program)
-        }?;
-        cpu.machine
-            .memory
-            .map(
-                bound.base,
-                bound.bytes.clone(),
-                crate::memory::Permissions::READ_EXECUTE,
-            )
-            .map_err(|error| Failure {
-                kind: error.into(),
-                trace: vec![],
-            })?;
-        cpu.thread_base(guest64, thread_base)?;
-        if let Some(entry) = instruction(cpu, binding.address)? {
-            entries.insert(binding.address, entry);
-        }
-    }
-    Ok(entries)
-}
-
-pub fn image_with_hints(
-    program: &Program,
-    image: &crate::pe::LoadedImage,
-    guest64: bool,
-    hints: &crate::hints::Hints,
-    thread_base: Option<u64>,
-) -> Result<BTreeMap<u64, Entry>, Failure> {
-    let mut pending = VecDeque::from([image.entry]);
-    if let Some(tls) = &image.tls {
-        pending.extend(&tls.callbacks);
-    }
-    pending.extend(hints.addresses(image.base));
-    pending.extend(crate::discovery::candidates(image));
-    let mut seen = BTreeSet::new();
-    let mut entries = BTreeMap::new();
-    while let Some(address) = pending.pop_front() {
-        if seen.len() >= 4096 || !seen.insert(address) {
-            continue;
-        }
-        let Some(offset) = address.checked_sub(image.base) else {
-            continue;
-        };
-        if offset >= image.bytes.len() as u64 {
-            continue;
-        }
-        if !image
-            .protections
-            .iter()
-            .any(|(range, permissions)| range.contains(&(offset as u32)) && permissions.execute)
-        {
-            continue;
-        }
-        let mut cpu = if guest64 {
-            X86::user64(program)?
-        } else {
-            X86::user32(program)?
-        };
-        if let Some(base) = thread_base {
-            cpu.thread_base(guest64, base)?;
-        }
-        cpu.machine
-            .memory
-            .map(
-                image.base,
-                image.bytes.clone(),
-                crate::memory::Permissions::READ_WRITE,
-            )
-            .map_err(|error| Failure {
-                kind: error.into(),
-                trace: vec![],
-            })?;
-        for (range, permissions) in &image.protections {
-            cpu.machine
-                .memory
-                .protect(
-                    image.base + u64::from(range.start),
-                    (range.end - range.start) as usize,
-                    *permissions,
-                )
-                .map_err(|error| Failure {
-                    kind: error.into(),
-                    trace: vec![],
-                })?;
-        }
-        if let Some(entry) = instruction(cpu, address)? {
-            // A candidate is a hint only. Every runtime address retains generic
-            // dispatch, including interior entries and undiscovered targets.
-            entries.insert(address, entry);
-        }
-    }
-    Ok(entries)
 }

@@ -62,6 +62,7 @@ pub(crate) struct Batch<'a> {
     pub functions: usize,
     pub slots: usize,
     pub steps: usize,
+    pub sharing_time: std::time::Duration,
 }
 
 impl<'a> Batch<'a> {
@@ -93,13 +94,38 @@ impl<'a> Batch<'a> {
             functions: 0,
             slots: 0,
             steps: 0,
+            sharing_time: Default::default(),
         })
     }
 
-    pub fn add(&mut self, entry: &crate::stage::Entry) -> Result<()> {
+    fn add(&mut self, entry: &crate::stage::Entry) -> Result<()> {
+        self.try_add(entry, usize::MAX, usize::MAX, usize::MAX)
+    }
+
+    /// Publish only complete entries. A speculative limit must leave prior
+    /// roots, signatures and the canonical body index intact.
+    pub fn try_add(
+        &mut self,
+        entry: &crate::stage::Entry,
+        slots: usize,
+        functions: usize,
+        steps: usize,
+    ) -> Result<()> {
         let start = Symbol(self.program.symbols.len() as u32);
-        let (root, fetches, steps) = self.specialize(entry)?;
-        self.steps += steps;
+        let result = self.specialize(entry, slots, functions, steps);
+        let (root, fetches) = match result {
+            Ok(result) => result,
+            Err(error) => {
+                self.rollback(start);
+                return Err(error);
+            }
+        };
+        // Charge all constructed variants, including ones superseded at a join.
+        for (_, f) in self.program.functions.range(start..) {
+            self.functions += 1;
+            self.slots += f.body.len();
+        }
+        let sharing = std::time::Instant::now();
         let mut pending = self.program.functions.split_off(&start);
         let mut aliases = BTreeMap::new();
         let canonical = self.intern(root, &mut pending, &mut aliases);
@@ -121,6 +147,7 @@ impl<'a> Batch<'a> {
                 }
             }
         }
+        self.sharing_time += sharing.elapsed();
         let mut inputs = entry.configuration.clone();
         inputs.extend(entry.inputs.clone());
         self.entries.insert(
@@ -141,6 +168,12 @@ impl<'a> Batch<'a> {
         Ok(())
     }
 
+    fn rollback(&mut self, start: Symbol) {
+        self.program.functions.split_off(&start);
+        self.program.signatures.split_off(&start);
+        self.program.symbols.truncate(start.0 as usize);
+    }
+
     /// Canonicalize only the reachable graph of this entry. A hash selects
     /// candidates. Equality ignores source locations and compares typed IR.
     fn intern(
@@ -155,8 +188,6 @@ impl<'a> Batch<'a> {
         let Some(mut f) = pending.remove(&id) else {
             return id;
         };
-        self.functions += 1;
-        self.slots += f.body.len();
         for instruction in &mut f.body {
             if let I::Call {
                 function: callee, ..
@@ -262,6 +293,15 @@ struct Instance {
     globals: Facts,
 }
 
+#[derive(Debug)]
+pub(crate) struct Limit(pub &'static str);
+impl std::fmt::Display for Limit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Translation budget exhausted ({})", self.0)
+    }
+}
+impl std::error::Error for Limit {}
+
 struct Compiler<'a, 'b> {
     source: &'a Program,
     continuations: &'b BTreeMap<Symbol, Function>,
@@ -275,7 +315,10 @@ struct Compiler<'a, 'b> {
     outputs: BTreeMap<Symbol, Facts>,
     code: &'b BTreeMap<u64, u8>,
     fetches: BTreeMap<u64, u8>,
-    steps: usize,
+    steps: &'b mut usize,
+    step_limit: usize,
+    function_limit: usize,
+    remaining_slots: usize,
     depth: usize,
     trace: bool,
 }
@@ -440,8 +483,11 @@ impl Compiler<'_, '_> {
             .get(&symbol)
             .or_else(|| self.source.functions.get(&symbol))
             .ok_or("Missing model function")?;
+        if self.instances.len() >= self.function_limit {
+            return Err(Limit("functions").into());
+        }
         if self.depth >= 128 || self.instances.len() >= 8192 {
-            return Err("Host translation function budget exhausted".into());
+            return Err(Limit("entry functions or depth").into());
         }
         let id = Symbol(self.result.symbols.len() as u32);
         self.result
@@ -503,9 +549,12 @@ impl Compiler<'_, '_> {
         let mut exits = BTreeMap::new();
         let mut global_exits = BTreeMap::new();
         while let Some(pc) = work.pop_front() {
-            self.steps += 1;
-            if self.steps > 2_000_000 {
-                return Err("Host translation dataflow budget exhausted".into());
+            if *self.steps >= self.step_limit {
+                return Err(Limit("steps").into());
+            }
+            *self.steps += 1;
+            if !rewritten.contains_key(&pc) {
+                self.remaining_slots = self.remaining_slots.checked_sub(1).ok_or(Limit("slots"))?;
             }
             let mut facts = if target[pc] {
                 incoming[pc].as_ref().unwrap().clone()
@@ -698,7 +747,10 @@ impl Batch<'_> {
     fn specialize(
         &mut self,
         entry: &crate::stage::Entry,
-    ) -> Result<(Symbol, BTreeMap<u64, u8>, usize)> {
+        slots: usize,
+        functions: usize,
+        steps: usize,
+    ) -> Result<(Symbol, BTreeMap<u64, u8>)> {
         let program = self.reference.program;
         let mut continuations = BTreeMap::new();
         let mut summaries = BTreeMap::new();
@@ -760,7 +812,10 @@ impl Batch<'_> {
             outputs: BTreeMap::new(),
             code: &entry.code,
             fetches: BTreeMap::new(),
-            steps: 0,
+            remaining_slots: slots,
+            function_limit: functions,
+            step_limit: self.steps.saturating_add(2_000_000).min(steps),
+            steps: &mut self.steps,
             depth: 0,
             trace: self.trace,
         };
@@ -770,6 +825,12 @@ impl Batch<'_> {
         let root = if let Some(root) = child {
             compiler.function(root, vec![], &known)?
         } else {
+            if functions == 0 {
+                return Err(Limit("functions").into());
+            }
+            if slots == 0 {
+                return Err(Limit("slots").into());
+            }
             let id = Symbol(compiler.result.symbols.len() as u32);
             compiler
                 .result
@@ -805,6 +866,6 @@ impl Batch<'_> {
                     .map(|(offset, byte)| (fetch.address + offset as u64, *byte)),
             );
         }
-        Ok((root, compiler.fetches, compiler.steps))
+        Ok((root, compiler.fetches))
     }
 }

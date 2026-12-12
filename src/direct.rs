@@ -787,39 +787,19 @@ pub fn compile_translation(
     Ok(module)
 }
 
-pub fn compile_application(
-    program: &Program,
-    entries: &BTreeMap<u64, crate::stage::Entry>,
-    guest64: bool,
-    trace: bool,
-) -> Result<BTreeMap<String, Module>> {
-    let (mut specialized, entries) = crate::translate::batch(program, entries, trace)?;
-    let initial = if guest64 {
-        crate::runtime::X86::user64(program)?
-    } else {
-        crate::runtime::X86::user32(program)?
-    };
-    specialized.initializers = vec![crate::translate::initializer(
-        &program.globals(),
-        &initial.machine.globals,
-    )];
-    let program = specialized;
-    let module = compile_with_entries(&program, &entries, trace)?;
-    Ok(BTreeMap::from([("semantics.zig".into(), module)]))
-}
-
 pub fn compile_with_entries(
     program: &Program,
     entries: &BTreeMap<u64, crate::translate::Entry>,
     trace: bool,
 ) -> Result<Module> {
-    generate(program, entries, trace)
+    generate(program, entries, trace, &mut Default::default())
 }
 
-fn generate(
+pub(crate) fn generate(
     program: &Program,
     entries: &BTreeMap<u64, crate::translate::Entry>,
     trace: bool,
+    metrics: &mut crate::aot::Metrics,
 ) -> Result<Module> {
     let mut compiler = Compiler {
         program,
@@ -942,6 +922,7 @@ fn generate(
             &mut specialization_steps,
         );
         let generated = if let Ok(body) = lowered {
+            metrics.dag_functions += 1;
             let mut parameters = vec![(
                 "ctx".into(),
                 T::Pointer(Box::new(T::Named(vec!["Context".into()]))),
@@ -968,6 +949,7 @@ fn generate(
         };
         module.functions.push(generated);
     }
+    metrics.dag_steps = specialization_steps;
     module.bindings.push(Binding {
         name: "entry_addresses".into(),
         public: true,

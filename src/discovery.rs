@@ -1,42 +1,85 @@
-//! Bounded instruction-address suggestions. Sail owns decoding and execution.
-use std::collections::BTreeSet;
+//! Follow direct control flow as a source of suggestions. Sail remains the
+//! authority for both decoding and execution, including overlapping streams.
+use std::collections::{BTreeSet, VecDeque};
 
-use iced_x86::{Decoder, DecoderOptions};
+use iced_x86::{Decoder, DecoderOptions, FlowControl, OpKind};
 
 use crate::pe::{Architecture, LoadedImage};
 
-pub fn candidates(image: &LoadedImage) -> BTreeSet<u64> {
-    let bitness = match image.architecture {
-        Architecture::X86 => 32,
-        Architecture::X64 => 64,
-    };
-    let mut candidates = BTreeSet::new();
-    let mut remaining = 1024 * 1024;
-    for (range, permissions) in &image.protections {
-        if !permissions.execute || remaining == 0 || candidates.len() >= 4096 {
-            continue;
-        }
-        let bytes = &image.bytes[range.start as usize..range.end as usize];
-        let bytes = &bytes[..bytes.len().min(remaining)];
-        remaining -= bytes.len();
-        // Executable PE pages include zero padding. Omitting these suggestions
-        // keeps model work bounded; runtime dispatch still accepts every byte.
-        let Some(last) = bytes.iter().rposition(|byte| *byte != 0) else {
-            continue;
-        };
-        let bytes = &bytes[..bytes.len().min(last.saturating_add(16))];
-        let mut decoder = Decoder::with_ip(
-            bitness,
-            bytes,
-            image.base + u64::from(range.start),
-            DecoderOptions::NONE,
-        );
-        while decoder.can_decode() && candidates.len() < 4096 {
-            let instruction = decoder.decode();
-            if !instruction.is_invalid() {
-                candidates.insert(instruction.ip());
-            }
+pub(crate) struct Candidates<'a> {
+    images: &'a [LoadedImage],
+    pending: VecDeque<u64>,
+    seen: BTreeSet<u64>,
+}
+
+impl<'a> Candidates<'a> {
+    pub fn new(images: &'a [LoadedImage], seeds: impl IntoIterator<Item = u64>) -> Self {
+        Self {
+            images,
+            pending: seeds.into_iter().collect(),
+            seen: BTreeSet::new(),
         }
     }
-    candidates
+
+    fn follow(&mut self, address: u64) -> bool {
+        let Some((image, offset)) = self.images.iter().find_map(|image| {
+            let offset = usize::try_from(address.checked_sub(image.base)?).ok()?;
+            (offset < image.bytes.len()).then_some((image, offset))
+        }) else {
+            return false;
+        };
+        let Some((range, _)) = image
+            .protections
+            .iter()
+            .find(|(range, permissions)| permissions.execute && range.contains(&(offset as u32)))
+        else {
+            return false;
+        };
+        let bitness = match image.architecture {
+            Architecture::X86 => 32,
+            Architecture::X64 => 64,
+        };
+        let bytes = &image.bytes[offset..(range.end as usize).min(offset + 15)];
+        if bytes.iter().all(|byte| *byte == 0) {
+            return false;
+        }
+        let instruction = Decoder::with_ip(bitness, bytes, address, DecoderOptions::NONE).decode();
+        if instruction.is_invalid() {
+            return false;
+        }
+        match instruction.flow_control() {
+            FlowControl::Next
+            | FlowControl::IndirectCall
+            | FlowControl::Call
+            | FlowControl::ConditionalBranch => {
+                self.pending.push_back(instruction.next_ip());
+            }
+            _ => {}
+        }
+        if matches!(
+            instruction.op0_kind(),
+            OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
+        ) {
+            self.pending.push_back(instruction.near_branch_target());
+        }
+        true
+    }
+}
+
+impl Iterator for Candidates<'_> {
+    type Item = u64;
+    fn next(&mut self) -> Option<u64> {
+        while let Some(pc) = self.pending.pop_front() {
+            if self.seen.insert(pc) && self.follow(pc) {
+                return Some(pc);
+            }
+        }
+        None
+    }
+}
+
+pub fn candidates(image: &LoadedImage) -> BTreeSet<u64> {
+    Candidates::new(std::slice::from_ref(image), [image.entry])
+        .take(crate::aot::Budget::default().entries)
+        .collect()
 }

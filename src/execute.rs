@@ -96,7 +96,7 @@ pub struct Machine<'a> {
     pub events: Vec<String>,
     pub limits: Limits,
     pub instructions_executed: u64,
-    global_types: BTreeMap<Symbol, Type>,
+    global_types: std::sync::Arc<BTreeMap<Symbol, Type>>,
     pub(crate) staging: Option<std::cell::RefCell<crate::stage::State>>,
     pub(crate) suspended: Option<Vec<crate::stage::Frame>>,
 }
@@ -129,7 +129,7 @@ impl<'a> Machine<'a> {
         let mut machine = Self {
             program,
             globals,
-            global_types,
+            global_types: std::sync::Arc::new(global_types),
             staging: None,
             suspended: None,
             memory: Memory::default(),
@@ -326,21 +326,25 @@ impl<'a> Machine<'a> {
                 Ok(Some(value)) => return Ok(value),
                 Ok(None) => {}
                 Err(kind) => {
-                    if self.staging.is_some()
-                        && matches!(kind, FailureKind::Suspended | FailureKind::Limit(_))
+                    if let (Some(state), FailureKind::Suspended | FailureKind::Limit(_)) =
+                        (&self.staging, &kind)
                     {
                         let mut suspended = Vec::with_capacity(frames.len());
                         for (index, frame) in frames.iter().enumerate() {
                             let child = frames.get(index + 1).and_then(|callee| callee.name);
-                            let capture = crate::cfg::continuation(frame.body, frame.pc, child)
-                                .and_then(|body| crate::cfg::capture(&body))
+                            let function = frame
+                                .name
+                                .expect("instruction staging starts at a function");
+                            let capture = state
+                                .borrow()
+                                .capture(function, frame.body, frame.pc, child)
                                 .map_err(|error| Failure {
                                     kind: FailureKind::InvalidModel(error.0),
                                     trace: vec![],
                                 })?;
                             let locals = capture
-                                .into_iter()
-                                .filter_map(|(symbol, live)| {
+                                .iter()
+                                .filter_map(|(&symbol, &live)| {
                                     let ty = frame.types.get(&symbol)?.clone();
                                     let value = if live {
                                         frame.variables.get(&symbol).cloned()
@@ -352,12 +356,9 @@ impl<'a> Machine<'a> {
                                 })
                                 .collect();
                             suspended.push(crate::stage::Frame {
-                                function: frame
-                                    .name
-                                    .expect("instruction staging starts at a function"),
+                                function,
                                 pc: frame.pc,
                                 locals,
-                                destination: frame.destination.clone(),
                             });
                         }
                         self.suspended = Some(suspended);
@@ -440,17 +441,20 @@ impl<'a> Machine<'a> {
                     .iter()
                     .map(|argument| self.expression(frame, argument))
                     .collect::<Result<Vec<_>, _>>()?;
-                if self
-                    .staging
-                    .as_ref()
-                    .is_some_and(|state| state.borrow().thread_state_dynamic)
-                {
-                    let name = self.program.decoded_name(*function);
-                    let thread_segment = name == "segment_base_and_bounds"
+                if let Some(state) = &self.staging {
+                    let state = state.borrow();
+                    // Evaluate the arguments before dropping a diagnostic call.
+                    if state.diagnostics.contains(function) {
+                        drop(state);
+                        self.assign(frame, destination, Value::Unit)?;
+                        frame.pc += 1;
+                        return Ok(None);
+                    }
+                    let thread_segment = Some(*function) == state.segment
                         && arguments.get(1).is_some_and(|value| {
                             value.integer().is_ok_and(|index| index >= &4.into())
                         });
-                    let thread_msr = name == "read_msr"
+                    let thread_msr = Some(*function) == state.read_msr
                         && arguments.first().is_some_and(|value| {
                             value
                                 .integer()

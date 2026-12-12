@@ -1,5 +1,6 @@
 //! Compile the Sail model and PE process into standalone typed Zig source.
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 
 use serde::Serialize;
@@ -18,6 +19,7 @@ pub struct EmitOptions<'a> {
     pub profile: Profile,
     pub hints: &'a crate::hints::Hints,
     pub trace: bool,
+    pub budget: crate::aot::Budget,
 }
 
 fn configuration_expression(value: &serde_json::Value, field: &str) -> Expression {
@@ -62,19 +64,7 @@ impl Profile {
     }
 }
 
-fn emit_units(
-    program: &Program,
-    directory: &Path,
-    profile: Profile,
-    entries: &std::collections::BTreeMap<u64, crate::stage::Entry>,
-    guest64: bool,
-    trace: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    fs::create_dir_all(directory)?;
-    let units = crate::direct::compile_application(program, entries, guest64, trace)?;
-    for (name, unit) in units {
-        fs::write(directory.join(name), unit.to_string())?;
-    }
+fn emit_runtime(directory: &Path, profile: Profile) -> Result<(), Box<dyn std::error::Error>> {
     for (name, source) in [
         ("support.zig", include_str!("../runtime/support.zig")),
         ("allocation.zig", include_str!("../runtime/allocation.zig")),
@@ -120,24 +110,6 @@ fn emit_units(
     ] {
         fs::write(directory.join(name), source)?;
     }
-    let mut configuration = Module::default();
-    for (name, value) in [
-        ("native64", profile == Profile::WaniNative64),
-        ("uses_sdk", false),
-        ("has_imports", false),
-    ] {
-        configuration.bindings.push(Binding {
-            name: name.into(),
-            public: true,
-            value: Expression::Bool(value),
-        });
-    }
-    configuration.bindings.push(Binding {
-        name: "sdk_abi".into(),
-        public: true,
-        value: Expression::Integer(crate::api::catalog().abi.parse()?),
-    });
-    fs::write(directory.join("profile.zig"), configuration.to_string())?;
     Ok(())
 }
 
@@ -220,6 +192,7 @@ pub fn emit_pe_with_hints(
             profile,
             hints,
             trace: false,
+            budget: Default::default(),
         },
     )
 }
@@ -236,10 +209,11 @@ pub fn emit_process(
         profile,
         hints,
         trace,
+        budget,
     } = options;
     hints.validate()?;
     use crate::pe::{Architecture, PeError};
-    let mut resource_bytes = Vec::new();
+    let mut resource_bytes = 0;
     let mut files = Vec::new();
     let mut resource_names = std::collections::BTreeSet::new();
     for resource in inputs.resources {
@@ -262,8 +236,8 @@ pub fn emit_process(
         if !resource_names.insert(name.clone()) {
             return Err(PeError::Malformed(format!("duplicate runtime resource {name}")).into());
         }
-        let offset = resource_bytes.len();
-        resource_bytes.extend_from_slice(&resource.bytes);
+        let offset = resource_bytes;
+        resource_bytes += resource.bytes.len();
         files.push(FileManifest {
             name,
             offset,
@@ -387,13 +361,13 @@ pub fn emit_process(
         stack_bytes,
     )?;
     let has_imports = !bound.entries.is_empty();
-    let mut image_bytes = Vec::new();
+    let mut image_bytes = 0;
     let modules = images
         .iter()
         .zip(module_entries)
         .map(|(image, entry)| {
-            let offset = image_bytes.len();
-            image_bytes.extend_from_slice(&image.bytes);
+            let offset = image_bytes;
+            image_bytes += image.bytes.len();
             ModuleManifest {
                 state: crate::startup::Module {
                     base: image.base,
@@ -416,12 +390,24 @@ pub fn emit_process(
             }
         })
         .collect();
-    let mut entries = crate::stage::imports(
+    let (semantics, addresses, mut metrics) = crate::aot::compile(
         program,
+        &images,
         &bound,
-        image.architecture == Architecture::X64,
+        hints,
         environment_base,
+        trace,
+        budget,
     )?;
+    let groups = hints.groups(base, addresses.into_iter())?;
+    fs::create_dir_all(directory)?;
+    let start = std::time::Instant::now();
+    let output = directory.join("semantics.zig");
+    crate::zig::write_module(&output, &semantics)?;
+    metrics.printing_us = start.elapsed().as_micros();
+    metrics.zig_bytes = fs::metadata(&output)?.len();
+    drop(semantics);
+    emit_runtime(directory, profile)?;
     let manifest = ImageManifest {
         profile,
         guest64: image.architecture == Architecture::X64,
@@ -443,41 +429,28 @@ pub fn emit_process(
         thread: thread.thread,
         files,
     };
-    let no_hints = crate::hints::Hints::default();
-    for (index, loaded) in images.iter().enumerate() {
-        entries.extend(crate::stage::image_with_hints(
-            program,
-            loaded,
-            image.architecture == Architecture::X64,
-            if index == 0 { hints } else { &no_hints },
-            Some(environment_base),
-        )?);
-    }
-    let groups = hints.groups(base, entries.keys().copied())?;
-    emit_units(
-        program,
-        directory,
-        profile,
-        &entries,
-        image.architecture == Architecture::X64,
-        trace,
+    crate::zig::write_module(
+        &directory.join("blocks.zig"),
+        &crate::flow::blocks(groups.iter().flatten().copied()),
     )?;
-    fs::write(
-        directory.join("blocks.zig"),
-        crate::flow::blocks(groups.iter().flatten().copied()).to_string(),
-    )?;
-    fs::write(
-        directory.join("regions.zig"),
-        crate::flow::grouped_regions(groups).to_string(),
+    crate::zig::write_module(
+        &directory.join("regions.zig"),
+        &crate::flow::grouped_regions(groups),
     )?;
     fs::write(
         directory.join("hints.json"),
         serde_json::to_vec_pretty(hints)?,
     )?;
-    fs::write(directory.join("image.mem"), &image_bytes)?;
+    let mut memory = fs::File::create(directory.join("image.mem"))?;
+    for loaded in images {
+        memory.write_all(&loaded.bytes)?;
+    }
     fs::write(directory.join("thread.mem"), &thread.bytes)?;
     fs::write(directory.join("imports.bin"), &bound.bytes)?;
-    fs::write(directory.join("files.bin"), &resource_bytes)?;
+    let mut resources = fs::File::create(directory.join("files.bin"))?;
+    for resource in inputs.resources {
+        resources.write_all(&resource.bytes)?;
+    }
     let mut configuration = Module::default();
     configuration.bindings.push(Binding {
         name: "native64".into(),
@@ -570,6 +543,11 @@ pub fn emit_process(
             body: vec![Statement::Return(member("launcher", field))],
         });
     }
-    fs::write(directory.join("main.zig"), module.to_string())?;
+    crate::zig::write_module(&directory.join("main.zig"), &module)?;
+    metrics.peak_rss_kib = crate::aot::peak_rss_kib();
+    fs::write(
+        directory.join("translation.json"),
+        serde_json::to_vec_pretty(&metrics)?,
+    )?;
     Ok(())
 }

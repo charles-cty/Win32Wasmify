@@ -565,3 +565,11 @@ fn expression(f: &mut fmt::Formatter<'_>, value: &Expression) -> fmt::Result {
         }
     }
 }
+
+/// Stream large typed modules without materializing a second source buffer.
+pub(crate) fn write_module(path: &std::path::Path, module: &Module) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
+    write!(out, "{module}")?;
+    out.flush()
+}

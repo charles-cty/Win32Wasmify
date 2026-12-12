@@ -244,7 +244,9 @@ impl Compiler {
             crate::memory::Permissions::READ_EXECUTE,
         )?;
         let mut entries = BTreeMap::new();
-        let entry = crate::stage::instruction(cpu.clone(), address)?
+        let environment =
+            crate::stage::Environment::for_translation(cpu, &self.effects, request.trace);
+        let entry = environment.instruction(address)?
             .ok_or_else(|| format!("Instruction at {address:#x} is outside the model execution profile (bytes {:02x?})", &request.code[..request.code_length.min(15)]))?;
         entries.insert(address, entry);
         let entry = &entries[&address];
@@ -298,7 +300,7 @@ impl Compiler {
             if candidate == address || entries.len() >= 16 {
                 continue;
             }
-            if let Some(entry) = crate::stage::instruction(cpu.clone(), candidate)? {
+            if let Some(entry) = environment.instruction(candidate)? {
                 entries.insert(candidate, entry);
             }
         }
@@ -329,7 +331,10 @@ impl Compiler {
             entries.retain(|pc, _| *pc == address);
             compile_entries(&entries)
         })?;
-        fs::write(directory.join("semantics.zig"), module.to_string())?;
+        crate::zig::write_module(&directory.join("semantics.zig"), &module)?;
+        drop(module);
+        drop(entries);
+        drop(environment);
         for (name, source) in [
             ("main.zig", include_str!("../runtime/code-entry.zig")),
             ("support.zig", include_str!("../runtime/support.zig")),
@@ -500,6 +505,7 @@ impl Compiler {
                     profile: Profile::WaniNative64,
                     hints: &crate::hints::Hints::default(),
                     trace: false,
+                    budget: Default::default(),
                 },
             )?;
             let sdk = pending.0.join("sdk");
