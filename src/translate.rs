@@ -496,13 +496,23 @@ impl Compiler<'_> {
                     .all(|facts| facts.get(symbol) == Some(value))
         });
         self.outputs.insert(id, output);
-        // Retain instruction numbering until CFG formation. Unreachable slots
-        // are terminal and cannot retain references to the original decoder.
-        for (pc, instruction) in function.body.iter_mut().enumerate() {
-            instruction.kind = rewritten
-                .remove(&pc)
-                .unwrap_or(I::Exit(crate::model::ExitCause::Explicit));
-        }
+        let indices: BTreeMap<_, _> = rewritten
+            .keys()
+            .enumerate()
+            .map(|(index, pc)| (*pc, index))
+            .collect();
+        function.body = rewritten
+            .into_iter()
+            .map(|(pc, mut kind)| {
+                if let I::Jump(target) | I::Branch(_, target) = &mut kind {
+                    *target = indices[target];
+                }
+                crate::model::Instruction {
+                    kind,
+                    origin: function.body[pc].origin,
+                }
+            })
+            .collect();
         function.name = id;
         self.result.functions.insert(id, function);
         Ok(())
@@ -517,23 +527,17 @@ pub fn instruction(
     let mut continuation_program = program.clone();
     let mut child = None;
     for frame in entry.frames.iter().rev() {
-        let mut function = program.functions[&frame.function].clone();
+        let original = &program.functions[&frame.function];
         let id = Symbol(continuation_program.symbols.len() as u32);
         continuation_program
             .symbols
             .push(isla_lib::zencode::encode(&format!("continuation_{}", id.0)));
-        if let Some(callee) = child {
-            let I::Call {
-                function,
-                arguments,
-                ..
-            } = &mut function.body[frame.pc].kind
-            else {
-                return Err("Suspended parent frame is not a call".into());
-            };
-            *function = callee;
-            arguments.clear();
-        }
+        let mut function = Function {
+            name: id,
+            parameters: vec![],
+            result: original.result.clone(),
+            body: crate::cfg::continuation(&original.body, frame.pc, child)?,
+        };
         let mut header = Vec::new();
         for local in &frame.locals {
             header.push(crate::model::Instruction {
@@ -549,11 +553,7 @@ pub fn instruction(
                 origin: isla_lib::source_loc::SourceLoc::unknown(),
             });
         }
-        let offset = header.len() + 1;
-        header.push(crate::model::Instruction {
-            kind: I::Jump(offset + frame.pc),
-            origin: isla_lib::source_loc::SourceLoc::unknown(),
-        });
+        let offset = header.len();
         for instruction in &mut function.body {
             if let I::Jump(target) | I::Branch(_, target) = &mut instruction.kind {
                 *target += offset;
@@ -561,8 +561,6 @@ pub fn instruction(
         }
         header.extend(function.body);
         function.body = header;
-        function.name = id;
-        function.parameters.clear();
         continuation_program.signatures.insert(
             id,
             Signature {

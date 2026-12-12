@@ -167,3 +167,19 @@ fn instruction_fetch_and_data_read_have_separate_permissions() {
     }));
     assert!(memory.fetch(u64::MAX, 0).unwrap().is_empty());
 }
+
+#[test]
+fn snapshots_isolate_writes_and_keep_aliases_coherent() {
+    let mut original = Memory::default();
+    original
+        .map(0x10000, vec![1, 2, 3, 4], Permissions::READ_WRITE)
+        .unwrap();
+    original
+        .alias(0x20000, 0x10001, 2, Permissions::READ_WRITE)
+        .unwrap();
+    let mut snapshot = original.clone();
+    snapshot.write(0x20001, &[0xaa]).unwrap();
+    original.write(0x10001, &[0xbb]).unwrap();
+    assert_eq!(snapshot.read(0x10000, 4).unwrap(), [1, 2, 0xaa, 4]);
+    assert_eq!(original.read(0x20000, 2).unwrap(), [0xbb, 3]);
+}

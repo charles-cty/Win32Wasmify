@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -111,7 +112,7 @@ pub enum MemoryEvent {
 
 #[derive(Clone, Debug)]
 struct Backing {
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     generation: u64,
 }
 
@@ -140,7 +141,7 @@ impl Memory {
         let end = self.check_mapping(address, bytes.len())?;
         let backing = self.backings.len();
         self.backings.push(Backing {
-            bytes,
+            bytes: Arc::new(bytes),
             generation: 0,
         });
         self.mappings.insert(
@@ -335,7 +336,7 @@ impl Memory {
                 let (backing, offset) =
                     (mapping.backing, mapping.offset + (current - start) as usize);
                 let backing = &mut self.backings[backing];
-                backing.bytes[offset] = bytes[completed];
+                Arc::make_mut(&mut backing.bytes)[offset] = bytes[completed];
                 backing.generation = backing
                     .generation
                     .checked_add(1)

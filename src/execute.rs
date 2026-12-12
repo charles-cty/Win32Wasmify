@@ -249,20 +249,15 @@ impl<'a> Machine<'a> {
         expression: &Expression,
         bindings: &BTreeMap<Symbol, Value>,
     ) -> Result<Value, FailureKind> {
-        let frame = Frame {
-            name: None,
-            body: &[],
-            result: Type::Unit,
-            variables: bindings
-                .iter()
-                .map(|(id, value)| (*id, value.clone()))
-                .collect(),
-            types: HashMap::new(),
-            global_bindings: HashSet::new(),
-            pc: 0,
-            destination: None,
-        };
-        self.expression(&frame, expression)
+        self.evaluate(expression, &|id| {
+            if let Some(value) = bindings.get(&id) {
+                return Ok(value.clone());
+            }
+            if id == NULL {
+                return Ok(Value::List(vec![]));
+            }
+            self.enum_member(id)
+        })
     }
 
     fn frame(
@@ -312,36 +307,38 @@ impl<'a> Machine<'a> {
                     if self.staging.is_some()
                         && matches!(kind, FailureKind::Suspended | FailureKind::Limit(_))
                     {
-                        self.suspended = Some(
-                            frames
-                                .iter()
-                                .map(|frame| crate::stage::Frame {
-                                    function: frame
-                                        .name
-                                        .expect("instruction staging starts at a function"),
-                                    pc: frame.pc,
-                                    locals: frame
-                                        .types
-                                        .iter()
-                                        .map(|(symbol, ty)| crate::stage::Local {
-                                            symbol: *symbol,
-                                            ty: ty.clone(),
-                                            value: frame
-                                                .variables
-                                                .get(symbol)
-                                                .cloned()
-                                                .unwrap_or_else(|| {
-                                                    Value::Uninitialized(ty.clone())
-                                                }),
-                                        })
-                                        .map(|local| (local.symbol, local))
-                                        .collect::<BTreeMap<_, _>>()
-                                        .into_values()
-                                        .collect(),
-                                    destination: frame.destination.clone(),
+                        let mut suspended = Vec::with_capacity(frames.len());
+                        for (index, frame) in frames.iter().enumerate() {
+                            let child = frames.get(index + 1).and_then(|callee| callee.name);
+                            let capture = crate::cfg::continuation(frame.body, frame.pc, child)
+                                .and_then(|body| crate::cfg::capture(&body))
+                                .map_err(|error| Failure {
+                                    kind: FailureKind::InvalidModel(error.0),
+                                    trace: vec![],
+                                })?;
+                            let locals = capture
+                                .into_iter()
+                                .filter_map(|(symbol, live)| {
+                                    let ty = frame.types.get(&symbol)?.clone();
+                                    let value = if live {
+                                        frame.variables.get(&symbol).cloned()
+                                    } else {
+                                        None
+                                    }
+                                    .unwrap_or_else(|| Value::Uninitialized(ty.clone()));
+                                    Some(crate::stage::Local { symbol, ty, value })
                                 })
-                                .collect(),
-                        );
+                                .collect();
+                            suspended.push(crate::stage::Frame {
+                                function: frame
+                                    .name
+                                    .expect("instruction staging starts at a function"),
+                                pc: frame.pc,
+                                locals,
+                                destination: frame.destination.clone(),
+                            });
+                        }
+                        self.suspended = Some(suspended);
                     }
                     return Err(Failure {
                         kind,
@@ -503,21 +500,23 @@ impl<'a> Machine<'a> {
                 self.program.name(symbol)
             ))),
             Some(value) => Ok(value.clone()),
-            None => {
-                for (ty, members) in &self.program.enums {
-                    if members.contains(&symbol) {
-                        return Ok(Value::Enum {
-                            ty: *ty,
-                            member: symbol,
-                        });
-                    }
-                }
-                Err(FailureKind::InvalidModel(format!(
-                    "undefined variable {}",
-                    self.program.name(symbol)
-                )))
+            None => self.enum_member(symbol),
+        }
+    }
+
+    fn enum_member(&self, symbol: Symbol) -> Result<Value, FailureKind> {
+        for (ty, members) in &self.program.enums {
+            if members.contains(&symbol) {
+                return Ok(Value::Enum {
+                    ty: *ty,
+                    member: symbol,
+                });
             }
         }
+        Err(FailureKind::InvalidModel(format!(
+            "undefined variable {}",
+            self.program.name(symbol)
+        )))
     }
 
     fn read_global(&self, symbol: Symbol) -> Result<Value, FailureKind> {
@@ -552,9 +551,17 @@ impl<'a> Machine<'a> {
     }
 
     fn expression(&self, frame: &Frame<'_>, expression: &Expression) -> Result<Value, FailureKind> {
+        self.evaluate(expression, &|id| self.read(frame, id))
+    }
+
+    fn evaluate(
+        &self,
+        expression: &Expression,
+        read: &impl Fn(Symbol) -> Result<Value, FailureKind>,
+    ) -> Result<Value, FailureKind> {
         Ok(match expression {
             Expression::Constant(_, value) => value.clone(),
-            Expression::Read(symbol) => self.read(frame, *symbol)?,
+            Expression::Read(symbol) => read(*symbol)?,
             Expression::Reference(symbol) => Value::Reference(*symbol),
             Expression::Bool(value) => Value::Bool(*value),
             Expression::Bits { width, value } => Value::Bits(Bits::new(*width, (*value).into())),
@@ -578,15 +585,14 @@ impl<'a> Machine<'a> {
                         })?;
                         Ok((
                             *id,
-                            self.expression(frame, expression)?
-                                .coerce(ty, self.program)?,
+                            self.evaluate(expression, read)?.coerce(ty, self.program)?,
                         ))
                     })
                     .collect::<Result<_, FailureKind>>()?;
                 Value::Struct { ty: *ty, fields }
             }
             Expression::ConstructorMismatch(constructor, value) => {
-                match self.expression(frame, value)? {
+                match self.evaluate(value, read)? {
                     Value::Union {
                         constructor: actual,
                         ..
@@ -598,7 +604,7 @@ impl<'a> Machine<'a> {
                     }
                 }
             }
-            Expression::Unwrap(constructor, value) => match self.expression(frame, value)? {
+            Expression::Unwrap(constructor, value) => match self.evaluate(value, read)? {
                 Value::Union {
                     constructor: actual,
                     payload,
@@ -610,7 +616,7 @@ impl<'a> Machine<'a> {
                     ));
                 }
             },
-            Expression::Field(value, field) => match self.expression(frame, value)? {
+            Expression::Field(value, field) => match self.evaluate(value, read)? {
                 Value::Struct { fields, .. } => fields
                     .get(field)
                     .cloned()
@@ -624,7 +630,7 @@ impl<'a> Machine<'a> {
             Expression::Operation(operation, arguments) => {
                 let arguments = arguments
                     .iter()
-                    .map(|argument| self.expression(frame, argument))
+                    .map(|argument| self.evaluate(argument, read))
                     .collect::<Result<Vec<_>, _>>()?;
                 self.operation(*operation, &arguments)?
             }
