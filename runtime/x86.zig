@@ -8,10 +8,14 @@ pub const X86 = struct {
         context: *anyopaque,
         before: *const fn (*anyopaque, *model.Context, u64) rt.Error!Action,
         after: *const fn (*anyopaque, u64) void,
-        failure: ?*const fn (*anyopaque, *model.Context, rt.Error, u64) rt.Error!void = null,
+    };
+    pub const FaultHook = struct {
+        context: *anyopaque,
+        dispatch: *const fn (*anyopaque, *model.Context, rt.Error, u64) rt.Error!void,
     };
     machine: model.Context,
     imports: ?ImportHook = null,
+    faults: ?FaultHook = null,
     guest_instructions: u64 = 0,
 
     pub fn init(allocator: std.mem.Allocator) !X86 {
@@ -44,7 +48,7 @@ pub const X86 = struct {
 
     pub fn dispatchFailure(self: *X86, failure: rt.Error, address: u64) rt.Error!void {
         if (failure != error.MemoryFault and failure != error.ArchitecturalFault) return failure;
-        if (self.imports) |hook| if (hook.failure) |dispatch| return dispatch(hook.context, &self.machine, failure, address);
+        if (self.faults) |hook| return hook.dispatch(hook.context, &self.machine, failure, address);
         return failure;
     }
     pub fn stepKnown(self: *X86, comptime address: u64, comptime instruction: anytype) rt.Error!void {

@@ -10,6 +10,9 @@ for architecture in x86 x86_64; do
     zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector \
         -fno-builtin -O2 -nostdlib tests/pe/image.c -Wl,-e,entry \
         -Wl,--subsystem,console -o "build/fixtures/image$width.exe"
+    zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector \
+        -fno-builtin -O2 -nostdlib tests/pe/unhandled.c -Wl,-e,entry \
+        -Wl,--subsystem,console -o "build/fixtures/unhandled$width.exe"
     if [[ $architecture == x86 ]]; then machine=i386; else machine=i386:x86-64; fi
     zig dlltool -m "$machine" -d tests/pe/crt-alias.def -l "build/fixtures/crt-alias$width.lib"
     zig dlltool -k -m "$machine" -d "tests/pe/crt-alias-kernel32-$width.def" -l "build/fixtures/crt-alias-kernel32$width.lib"

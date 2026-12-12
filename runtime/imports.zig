@@ -215,7 +215,11 @@ pub const Bridge = struct {
         }
     }
     pub fn hook(self: *Bridge) X86.ImportHook {
-        return .{ .context = self, .before = before, .after = after, .failure = dispatchFailure };
+        return .{ .context = self, .before = before, .after = after };
+    }
+
+    pub fn faultHook(self: *Bridge) X86.FaultHook {
+        return .{ .context = self, .dispatch = dispatchFailure };
     }
     fn entryAt(self: *const Bridge, address: u64) ?Binding {
         var low: usize = 0;

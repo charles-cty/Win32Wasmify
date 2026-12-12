@@ -60,15 +60,12 @@ impl Hints {
         for region in &self.regions {
             let group: Vec<_> = region
                 .iter()
-                .map(|rva| {
-                    base.checked_add(u64::from(*rva))
-                        .ok_or_else(|| HintError("region address exceeds 64 bits".into()))
-                })
-                .collect::<Result<_, _>>()?;
-            for address in &group {
-                remaining.remove(address);
+                .filter_map(|rva| base.checked_add(u64::from(*rva)))
+                .filter(|address| remaining.remove(address))
+                .collect();
+            if !group.is_empty() {
+                result.push(group);
             }
-            result.push(group);
         }
         let remaining: Vec<_> = remaining.into_iter().collect();
         result.extend(remaining.chunks(32).map(<[u64]>::to_vec));

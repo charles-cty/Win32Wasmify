@@ -79,6 +79,7 @@ fn execute(config: Image, bytes: []const u8, thunks: []const u8, thread: []const
     defer crt.deinit(allocator);
     var bridge: imports.Bridge = .{ .allocator = allocator, .guest64 = config.guest64, .entries = config.imports, .registry = .{ .modules = config.lookup }, .last_error_address = config.thread.last_error, .thread_base = config.thread.base };
     bridge.exceptions = &exceptions;
+    cpu.faults = bridge.faultHook();
     defer bridge.deinit();
     bridge.crt = &crt;
     bridge.registry.aliases = config.api_sets;

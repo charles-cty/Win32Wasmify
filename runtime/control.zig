@@ -101,6 +101,7 @@ fn create(process: *Process) v.Error!*Thread {
     thread.bridge.last_error_address = base + 13 * width;
     thread.bridge.thread_base = base;
     thread.cpu.imports = thread.bridge.hook();
+    thread.cpu.faults = thread.bridge.faultHook();
     const manager = thread.bridge.loader.?;
     try manager.initializeThread(&thread.cpu.machine, base);
     manager.thread_base = base;

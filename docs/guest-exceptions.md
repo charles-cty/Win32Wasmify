@@ -32,8 +32,9 @@ adjusts base references, invokes copy constructors and destructors, and tracks
 catch funclet parent frames and rethrows.
 
 CONTEXT carries the model's integer registers, flags, segment selectors and
-x64 low XMM values. The current model does not expose mutable x87 or MXCSR
-control state; capture uses the Windows initial control values. Debug registers,
+x64 low XMM values. Capture and restore use the current guest thread's x87
+control and status words and MXCSR as specified in the execution profile.
+Fault dispatch also runs for images with no imported services. Debug registers,
 extended processor state and restoration of a different segment environment
 are outside this contract. Nested dispatch has a fixed depth limit. Unsupported
 unwind dispositions, metadata versions and language metadata return a capability

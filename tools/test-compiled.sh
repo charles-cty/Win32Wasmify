@@ -15,11 +15,15 @@ build_module() {
 # Compile both guest widths and both control-flow representations.
 for width in 64 32; do
     target/release/win32wasmify emit-pe build/model/x86.ir \
-        "build/fixtures/image$width.exe" "$output" standard32
+        "build/fixtures/image$width.exe" "$output" standard32 --hints tests/pe/image-hints.json
     for regions in true false; do
         build_module "-Dregions=$regions"
         node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 13 0 target/release/win32wasmify build/model/x86.ir "$output/code-cache"
     done
+    target/release/win32wasmify emit-pe build/model/x86.ir \
+        "build/fixtures/unhandled$width.exe" "$output" standard32
+    build_module
+    node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 0xc0000005 0 target/release/win32wasmify build/model/x86.ir "$output/code-cache" 0xc0000005
     target/release/win32wasmify emit-pe build/model/x86.ir \
         "build/fixtures/tls$width.exe" "$output" standard32
     build_module

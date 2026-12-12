@@ -3,7 +3,11 @@ import { instantiate } from "../../tools/run-standard.mjs";
 const runtime = instantiate(process.argv[2], { compiler: process.argv[5], model: process.argv[6], cache: process.argv[7] });
 const { exports } = runtime.instance;
 for (let iteration = 0; iteration < 2; iteration++) {
-    assert.equal(exports.wani_main(), Number(process.argv[3]));
+    assert.equal(exports.wani_main() >>> 0, Number(process.argv[3]) >>> 0);
+    if (process.argv[8]) {
+        assert.equal(exports.translation_exception_code(), BigInt(process.argv[8]));
+        assert.equal(exports.translation_imports(), 0n);
+    }
     assert.equal(exports.translation_failure(), 0);
     assert.equal(exports.translation_tls_callbacks(), BigInt(process.argv[4] ?? 0));
 }
