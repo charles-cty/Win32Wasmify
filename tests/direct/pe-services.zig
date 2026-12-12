@@ -1,0 +1,115 @@
+const std = @import("std");
+const testing = std.testing;
+const vm = @import("semantics.zig");
+const tls = @import("tls.zig");
+const matherr = @import("matherr.zig");
+const crt = @import("crt.zig");
+const mem = @import("unwind.zig");
+const pointer = @import("exceptions.zig").pointer;
+
+test "dynamic TLS spans both TEB layouts and clears every live thread on reuse" {
+    for ([_]bool{ false, true }) |guest64| {
+        var machine = vm.Context.init(testing.allocator);
+        defer machine.deinit();
+        var slots: tls.Process = .{ .guest64 = guest64 };
+        defer slots.threads.deinit(testing.allocator);
+        const first = 0x30000;
+        const second = 0x50000;
+        for ([_]u64{ first, second }) |base| {
+            try machine.memory.map(base, &@as([8192]u8, @splat(0)), .read_write);
+            try slots.attach(testing.allocator, base);
+        }
+        for (0..1088) |index| {
+            const allocated = try slots.allocate(&machine);
+            try testing.expectEqual(index, allocated.value);
+            try testing.expect(allocated.last_error == null);
+        }
+        const exhausted = try slots.allocate(&machine);
+        try testing.expectEqual(0xffffffff, exhausted.value);
+        try testing.expectEqual(8, exhausted.last_error.?);
+        const extension: u64 = if (guest64) 0x1780 else 0xf94;
+        try testing.expectEqual(0, try pointer(&machine, guest64, first + extension));
+        const value: u64 = if (guest64) 0x1234567887654321 else 0xfedcba98;
+        for ([_]usize{ 0, 63, 64, 1087 }) |index| {
+            try testing.expectEqual(1, (try slots.set(&machine, first, index, value)).value);
+            try testing.expectEqual(0, (try slots.get(&machine, second, index)).value);
+            try testing.expectEqual(1, (try slots.set(&machine, second, index, 19)).value);
+            try testing.expectEqual(value, (try slots.get(&machine, first, index)).value);
+            const base = if (index < 64) first + @as(u64, if (guest64) 0x1480 else 0xe10) else try pointer(&machine, guest64, first + extension);
+            const offset = if (index < 64) index else index - 64;
+            const address = base + offset * @as(u64, if (guest64) 8 else 4);
+            try testing.expectEqual(value, try pointer(&machine, guest64, address));
+            try testing.expectEqual(1, (try slots.free(&machine, index)).value);
+            try testing.expectEqual(0, try pointer(&machine, guest64, address));
+            try testing.expectEqual(0, (try slots.get(&machine, second, index)).value);
+            try testing.expectEqual(87, (try slots.free(&machine, index)).last_error.?);
+            try testing.expectEqual(1, (try slots.set(&machine, first, index, 23)).value);
+            try testing.expectEqual(23, (try slots.get(&machine, first, index)).value);
+            try testing.expectEqual(index, (try slots.allocate(&machine)).value);
+            try testing.expectEqual(0, (try slots.get(&machine, first, index)).value);
+        }
+        slots.detach(second);
+        try machine.memory.unmap(second, 8192);
+        try testing.expectEqual(1, (try slots.free(&machine, 63)).value);
+        try testing.expectEqual(87, (try slots.get(&machine, first, 1088)).last_error.?);
+    }
+}
+
+const Bridge = struct {
+    guest64: bool,
+    crt: ?*crt.Process,
+    crt_domain: u32 = 1,
+    active_machine: ?*vm.Context,
+    locked: bool = false,
+    pub fn lockLoader(self: *Bridge) vm.rt.Error!void {
+        std.debug.assert(!self.locked);
+        self.locked = true;
+    }
+    pub fn unlockLoader(self: *Bridge) void {
+        self.locked = false;
+    }
+    pub fn runCallbackConvention(self: *Bridge, target: u64, args: []const u64, widths: []const u8, cleanup: bool, _: ?u64) vm.rt.Error!u64 {
+        std.debug.assert(!self.locked and !cleanup);
+        const machine = self.active_machine.?;
+        var frame = try @import("callback.zig").Frame.beginConvention(machine, self.guest64, 0x1234, target, args, widths, cleanup);
+        defer frame.deinit();
+        const sp = machine.state.rsp;
+        const record = if (self.guest64) machine.state.rcx else try mem.read(u32, machine, sp + 4);
+        const fields: u64 = if (self.guest64) 16 else 8;
+        const name = try pointer(machine, self.guest64, record + fields / 2);
+        var text: [5]u8 = undefined;
+        try machine.memory.readInto(name, &text, false);
+        if (!std.mem.eql(u8, &text, "sqrt\x00") or try mem.read(u32, machine, record) != 1 or
+            try mem.read(u64, machine, record + fields) != 0xc012000000000000 or
+            try mem.read(u64, machine, record + fields + 8) != 0x8000000000000000 or
+            try mem.read(u64, machine, record + fields + 16) != 0xfff8000000000123) return error.InvalidModel;
+        try mem.write(u64, machine, record + fields + 16, 0x400e000000000000);
+        try matherr.register(self, 0);
+        machine.state.rax = machine.state.rip;
+        machine.state.rip = try pointer(machine, self.guest64, sp);
+        machine.state.rsp += if (self.guest64) @as(u64, 8) else 4;
+        return frame.complete(machine);
+    }
+};
+
+test "math error cdecl callback receives guest pointers and can replace retval and unregister" {
+    for ([_]bool{ false, true }) |guest64| {
+        var machine = vm.Context.init(testing.allocator);
+        defer machine.deinit();
+        machine.state = .{};
+        try machine.memory.map(0x20000, &@as([4096]u8, @splat(0)), .read_write);
+        var process: crt.Process = .{};
+        var bridge: Bridge = .{ .guest64 = guest64, .crt = &process, .active_machine = &machine };
+        try matherr.register(&bridge, 17);
+        bridge.crt_domain = 3;
+        try matherr.register(&bridge, 23);
+        for ([_]u32{ 1, 3 }, [_]i32{ 17, 23 }) |domain, expected| {
+            bridge.crt_domain = domain;
+            var record: matherr.Exception = .{ .kind = 1, .name = "sqrt", .arg1 = 0xc012000000000000, .arg2 = 0x8000000000000000, .retval = 0xfff8000000000123 };
+            try testing.expectEqual(expected, try matherr.dispatch(&bridge, &record));
+            try testing.expectEqual(0x400e000000000000, record.retval);
+            try testing.expectEqual(0x21000, machine.state.rsp);
+            try testing.expectEqual(0, try matherr.dispatch(&bridge, &record));
+        }
+    }
+}

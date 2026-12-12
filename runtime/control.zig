@@ -103,6 +103,8 @@ fn create(process: *Process) v.Error!*Thread {
     thread.cpu.imports = thread.bridge.hook();
     thread.cpu.faults = thread.bridge.faultHook();
     const manager = thread.bridge.loader.?;
+    try manager.dynamic_tls.attach(allocator, base);
+    errdefer manager.dynamic_tls.detach(base);
     try manager.initializeThread(&thread.cpu.machine, base);
     manager.thread_base = base;
     errdefer manager.thread_base = thread.previous_base;
@@ -139,6 +141,7 @@ fn leave(context: *anyopaque) callconv(.c) void {
     startup.threadNotify(&thread.execution, thread.process.config.guest64, thread.process.modules, thread.stack_top, 3, &thread.counts) catch ExitProcess(1);
     thread.bridge.loader.?.thread_base = thread.previous_base;
     _ = thread.bridge.selectLastError(thread.previous_error);
+    thread.bridge.loader.?.dynamic_tls.detach(thread.bridge.thread_base);
     thread.cpu.deinit();
     thread.bridge.deinit();
     allocator.destroy(thread);

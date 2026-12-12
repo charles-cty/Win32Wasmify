@@ -1,0 +1,8 @@
+LIBRARY kernel32.dll
+EXPORTS
+    TlsAlloc@0
+    TlsFree@4
+    TlsGetValue@4
+    TlsSetValue@8
+    GetLastError@0
+    SetLastError@4

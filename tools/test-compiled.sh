@@ -25,6 +25,10 @@ for width in 64 32; do
     build_module
     node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 0xc0000005 0 target/release/win32wasmify build/model/x86.ir "$output/code-cache" 0xc0000005
     target/release/win32wasmify emit-pe build/model/x86.ir \
+        "build/fixtures/dynamic-tls$width.exe" "$output" standard32
+    build_module
+    node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 13 0 target/release/win32wasmify build/model/x86.ir "$output/code-cache"
+    target/release/win32wasmify emit-pe build/model/x86.ir \
         "build/fixtures/tls$width.exe" "$output" standard32
     build_module
     node tests/runtime/run-pe.mjs "$output/zig-out/bin/program.wasm" 13 4 target/release/win32wasmify build/model/x86.ir "$output/code-cache"

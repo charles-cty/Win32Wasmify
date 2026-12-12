@@ -18,6 +18,7 @@ pub const Thread = struct {
 pub const State = struct {
     invalid_handler: u64 = 0,
     purecall_handler: u64 = 0,
+    matherr_handler: u64 = 0,
     signals: [23]u64 = @splat(0),
 };
 
@@ -178,28 +179,7 @@ fn allocateTable(bridge: anytype, count: usize) v.Error!Allocation {
     const memory = process.memory orelse return error.InvalidModel;
     try process.allocations.ensureUnusedCapacity(bridge.allocator, 1);
     const bytes = count * @as(usize, @intCast(width(bridge)));
-    const address = if (comptime mem.native64)
-        try memory.allocate(bytes, .read_write, !bridge.guest64)
-    else standard: {
-        // Standard execution keeps guest addresses separate from Wasm pointers.
-        // Search complete extents so a table cannot overlap an image or stack.
-        var candidate: u64 = 0x10000;
-        while (true) {
-            const end = std.math.add(u64, candidate, bytes) catch return error.OutOfMemory;
-            if (end > 0x1_0000_0000) return error.OutOfMemory;
-            var next = candidate;
-            for (memory.mappings.items) |mapping| {
-                if (mapping.start < end and candidate < mapping.end) next = @max(next, mapping.end);
-            }
-            if (next == candidate) break;
-            candidate = std.mem.alignForward(u64, next, 16);
-        }
-        const zero = try bridge.allocator.alloc(u8, bytes);
-        defer bridge.allocator.free(zero);
-        @memset(zero, 0);
-        try memory.map(candidate, zero, .read_write);
-        break :standard candidate;
-    };
+    const address = try memory.allocate(bytes, .read_write, !mem.native64 or !bridge.guest64);
     const allocation: Allocation = .{ .address = address, .bytes = bytes };
     process.allocations.appendAssumeCapacity(allocation);
     return allocation;

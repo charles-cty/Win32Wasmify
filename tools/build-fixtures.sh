@@ -7,6 +7,7 @@ mkdir -p build/fixtures
 
 for architecture in x86 x86_64; do
     if [[ $architecture == x86 ]]; then width=32; else width=64; fi
+    zig cc -target "$architecture-windows-gnu" -O2 tests/pe/crt-main.c -o "build/fixtures/crt-main$width.exe"
     zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector \
         -fno-builtin -O2 -nostdlib tests/pe/image.c -Wl,-e,entry \
         -Wl,--subsystem,console -o "build/fixtures/image$width.exe"
@@ -164,3 +165,4 @@ bash tools/build-crt-compare-fixtures.sh
 bash tools/build-crt-float-fixtures.sh
 bash tools/build-crt-format-fixtures.sh
 bash tools/build-crt-scan-fixtures.sh
+bash tools/build-dynamic-tls-fixtures.sh

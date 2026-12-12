@@ -4,6 +4,14 @@ const vm = @import("semantics.zig");
 const v = vm.rt;
 const abi = @import("abi.zig");
 
+// Reserve space above the callback arguments for a short-lived guest record.
+pub const scratch_bytes = 64;
+
+pub fn scratch(machine: *vm.Context) v.Error!u64 {
+    const aligned = (try abi.register(machine, "rsp")) & ~@as(u64, 15);
+    return std.math.sub(u64, aligned, scratch_bytes) catch return error.MemoryFault;
+}
+
 pub const Frame = struct {
     saved: vm.Context.Checkpoint,
     continuation: u64,
@@ -26,12 +34,11 @@ pub const Frame = struct {
         var temporary = std.heap.ArenaAllocator.init(machine.allocator);
         defer temporary.deinit();
         const allocator = temporary.allocator();
-        const caller_stack = try abi.register(machine, "rsp");
-        const aligned = caller_stack & ~@as(u64, 15);
+        const top = try scratch(machine);
         var argument_bytes: u64 = 0;
         for (widths) |width| argument_bytes += if (guest64 or width == 8) 8 else 4;
-        const reserved: u64 = if (guest64) 64 + std.mem.alignForward(u64, 40 + arguments.len * 8, 16) + 8 else 64 + argument_bytes + 4;
-        const stack = std.math.sub(u64, aligned, reserved) catch return error.MemoryFault;
+        const reserved: u64 = if (guest64) std.mem.alignForward(u64, 40 + arguments.len * 8, 16) + 8 else argument_bytes + 4;
+        const stack = std.math.sub(u64, top, reserved) catch return error.MemoryFault;
         if (!guest64 and (continuation > std.math.maxInt(u32) or target > std.math.maxInt(u32))) return error.Capability;
         try pointer(machine, guest64, stack, continuation);
         const registers = [_][]const u8{ "rcx", "rdx", "r8", "r9" };

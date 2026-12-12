@@ -77,9 +77,9 @@ test "CRT table storage grows during callbacks and preserves interrupted queues"
         try std.testing.expectEqual(@as(usize, 0), process.executing_tables.items.len);
         try std.testing.expectEqual(@as(usize, 0), process.allocations.items.len);
         var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
-        bridge.allocator = failing.allocator();
+        machine.memory.allocator = failing.allocator();
         try std.testing.expectEqual(@as(u64, std.math.maxInt(u32)), try crt.registerTable(&bridge, &machine, bridge.table, 1));
-        bridge.allocator = std.testing.allocator;
+        machine.memory.allocator = std.testing.allocator;
         try std.testing.expectEqual(@as(usize, 0), process.allocations.items.len);
         try std.testing.expectEqual(@as(usize, 1), machine.memory.mappings.items.len);
         _ = try crt.registerTable(&bridge, &machine, bridge.table, 1);

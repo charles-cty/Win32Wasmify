@@ -102,6 +102,17 @@ use `wani_pe_invoke`; WANI's Wasm SDK owns the typed Wine calls and structure
 conversions. Loader services retain the application's module registry.
 An unresolved import reports a translation error.
 
+Dynamic TLS uses a separate process index set. Each thread keeps its first
+64 values in the TEB and up to 1,024 more in a lazily allocated array.
+Allocation and release clear the slot in every live TEB under the loader lock.
+A successful `TlsGetValue` clears LastError even when the slot contains zero.
+
+`__setusermatherr` installs a cdecl callback in the current CRT domain.
+A null pointer removes it. When Wine reports a math error, the bridge copies
+the name and a guest-width `_exception` to the callback stack. It copies the
+result bits back and returns the handler status to Wine for errno processing.
+This requires a matching WANI SDK with the math error hook in `wani_pe_context`.
+
 Delayed imports use the existing loader when their helper requests resolution.
 The SDK catalog supplies API-set host aliases from the pinned schema. An
 explicitly supplied image takes precedence over a contract alias.

@@ -387,3 +387,26 @@ fn pe_import_binding_is_atomic_and_uses_machine_return_instructions() {
         None
     );
 }
+
+#[test]
+fn default_mingw_startup_loads_and_binds_at_both_guest_widths() {
+    for width in [32, 64] {
+        let path = root().join(format!("build/fixtures/crt-main{width}.exe"));
+        let image = Image::parse(fs::read(path).unwrap()).unwrap();
+        let base = image.preferred_base.max(0x4000_0000);
+        let mut process = win32wasmify::loader::Process::load(&image, base, &[], true).unwrap();
+        let bound = api::bind_registry(&mut process.modules, 0x2000_0000, true).unwrap();
+        for name in ["TlsGetValue", "__setusermatherr"] {
+            let entry = bound
+                .entries
+                .iter()
+                .find(|entry| entry.api.name() == name)
+                .unwrap();
+            assert!(entry.api.portable());
+            if name == "__setusermatherr" {
+                assert_eq!(entry.api.convention(), api::Convention::Cdecl);
+                assert_ne!(entry.crt_domain, 0);
+            }
+        }
+    }
+}

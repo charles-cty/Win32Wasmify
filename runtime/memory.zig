@@ -39,9 +39,34 @@ pub const Memory = struct {
         return end;
     }
 
+    pub fn allocate(self: *Memory, bytes: usize, permissions: Permissions, address32: bool) Error!u64 {
+        // Standard execution keeps guest addresses separate from Wasm pointers.
+        // Keep each allocation disjoint from complete image and stack extents.
+        var candidate: u64 = 0x10000;
+        while (true) {
+            const end = std.math.add(u64, candidate, bytes) catch return error.OutOfMemory;
+            if (address32 and end > 0x1_0000_0000) return error.OutOfMemory;
+            var next = candidate;
+            for (self.mappings.items) |entry| {
+                if (entry.start < end and candidate < entry.end) next = @max(next, entry.end);
+            }
+            if (next == candidate) break;
+            if (next > std.math.maxInt(u64) - 15) return error.OutOfMemory;
+            candidate = std.mem.alignForward(u64, next, 16);
+        }
+        const backing = try self.addMapping(candidate, bytes, permissions);
+        @memset(backing, 0);
+        return candidate;
+    }
+
     pub fn map(self: *Memory, address: u64, bytes: []const u8, permissions: Permissions) Error!void {
-        const end = try self.extent(address, bytes.len);
-        const copy = try self.allocator.dupe(u8, bytes);
+        const backing = try self.addMapping(address, bytes.len, permissions);
+        @memcpy(backing, bytes);
+    }
+
+    fn addMapping(self: *Memory, address: u64, length: usize, permissions: Permissions) Error![]u8 {
+        const end = try self.extent(address, length);
+        const copy = try self.allocator.alloc(u8, length);
         errdefer self.allocator.free(copy);
         try self.mappings.ensureUnusedCapacity(self.allocator, 1);
         var backing: ?usize = null;
@@ -57,6 +82,7 @@ pub const Memory = struct {
             backing = self.backings.items.len - 1;
         }
         self.mappings.appendAssumeCapacity(.{ .start = address, .end = end, .backing = backing.?, .offset = 0, .permissions = permissions });
+        return copy;
     }
 
     /// Release complete mappings in the requested range. Aliases outside it retain their bytes.

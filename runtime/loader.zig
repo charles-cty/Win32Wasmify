@@ -68,6 +68,7 @@ pub const Manager = struct {
     modules: std.ArrayList(Module) = .empty,
     views: std.ArrayList(lookup.Module) = .empty,
     transactions: std.ArrayList(Transaction) = .empty,
+    dynamic_tls: @import("tls.zig").Process,
     tls_slots: [1024]bool = @splat(false),
     sequence: u64 = 0,
     callbacks: u64 = 0,
@@ -75,8 +76,9 @@ pub const Manager = struct {
     aliases: []const lookup.Alias = &.{},
 
     pub fn init(allocator: v.Allocator, guest64: bool, thread_base: u64, continuation: u64, registered: []const lookup.Module, initial: []const Initial) v.Error!Manager {
-        var self: Manager = .{ .allocator = allocator, .guest64 = guest64, .thread_base = thread_base, .continuation = continuation };
+        var self: Manager = .{ .dynamic_tls = .{ .guest64 = guest64 }, .allocator = allocator, .guest64 = guest64, .thread_base = thread_base, .continuation = continuation };
         errdefer self.deinit();
+        try self.dynamic_tls.attach(allocator, thread_base);
         var slots: usize = 0;
         for (registered) |loaded| {
             var entry: ?u64 = null;
@@ -97,6 +99,7 @@ pub const Manager = struct {
     }
 
     pub fn deinit(self: *Manager) void {
+        self.dynamic_tls.threads.deinit(self.allocator);
         for (self.transactions.items) |*transaction| transaction.deinit(self.allocator);
         self.transactions.deinit(self.allocator);
         for (self.modules.items) |*module| {

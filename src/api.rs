@@ -143,6 +143,11 @@ impl Serialize for Api {
         let name = if self.portable() {
             match self.name() {
                 "GetLastError" => "get_last_error",
+                "TlsAlloc" => "tls_alloc",
+                "TlsFree" => "tls_free",
+                "TlsGetValue" => "tls_get_value",
+                "TlsSetValue" => "tls_set_value",
+                "__setusermatherr" => "set_user_matherr",
                 "SetLastError" => "set_last_error",
                 "ExitProcess" | "RtlExitUserProcess" | "_exit" => "exit_process",
                 "exit" => "crt_exit",

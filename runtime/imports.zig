@@ -8,10 +8,16 @@ const lookup = @import("lookup.zig");
 const profile = @import("profile.zig");
 const loader = @import("loader.zig");
 const exceptions = @import("exceptions.zig");
+const matherr = @import("matherr.zig");
 const Context = @import("context.zig").Context;
 const unwind = @import("unwind.zig");
 pub const Api = enum {
     get_last_error,
+    tls_alloc,
+    tls_free,
+    tls_get_value,
+    tls_set_value,
+    set_user_matherr,
     set_last_error,
     exit_process,
     get_module_handle_a,
@@ -103,6 +109,7 @@ const SdkContext = extern struct {
     crt_domain: u32,
     read_memory: ?*const fn (*anyopaque, u64, [*]u8, u32) callconv(.c) u32 = null,
     write_memory: ?*const fn (*anyopaque, u64, [*]const u8, u32) callconv(.c) u32 = null,
+    math_error: *const fn (*anyopaque, *matherr.Exception, *c_int) callconv(.c) u32,
 };
 extern fn wani_pe_select_context(?*SdkContext) ?*SdkContext;
 extern fn wani_crt_select_domain(u32) u32;
@@ -355,6 +362,24 @@ pub const Bridge = struct {
     fn invoke(self: *Bridge, machine: *vm.Context, binding: Binding, args: []const u64) v.Error!u64 {
         const api = binding.api;
         switch (api) {
+            .set_user_matherr => {
+                try matherr.register(self, args[0]);
+                return 0;
+            },
+            .tls_alloc, .tls_free, .tls_get_value, .tls_set_value => {
+                try self.lockLoader();
+                defer self.unlockLoader();
+                const slots = &self.loader.?.dynamic_tls;
+                const result = switch (api) {
+                    .tls_alloc => try slots.allocate(machine),
+                    .tls_free => try slots.free(machine, args[0]),
+                    .tls_get_value => try slots.get(machine, self.thread_base, args[0]),
+                    .tls_set_value => try slots.set(machine, self.thread_base, args[0], args[1]),
+                    else => unreachable,
+                };
+                if (result.last_error) |code| try self.setLastError(machine, code);
+                return result.value;
+            },
             .get_last_error => {
                 var bytes: [4]u8 = undefined;
                 try machine.memory.readInto(self.last_error_address, &bytes, false);
@@ -657,7 +682,7 @@ pub const Bridge = struct {
         const previous = self.active_machine;
         self.active_machine = machine;
         defer self.active_machine = previous;
-        var context: SdkContext = .{ .address_bits = if (self.guest64) 64 else 32, .context = self, .callback = sdkCallback, .invalid_parameter = sdkInvalidParameter, .crt_domain = self.crt_domain, .read_memory = sdkReadMemory, .write_memory = sdkWriteMemory };
+        var context: SdkContext = .{ .address_bits = if (self.guest64) 64 else 32, .context = self, .callback = sdkCallback, .invalid_parameter = sdkInvalidParameter, .crt_domain = self.crt_domain, .read_memory = sdkReadMemory, .write_memory = sdkWriteMemory, .math_error = sdkMathError };
         const previous_context = wani_pe_select_context(&context);
         defer _ = wani_pe_select_context(previous_context);
         var result: u64 = 0;
@@ -688,6 +713,12 @@ pub const Bridge = struct {
         const self: *Bridge = @ptrCast(@alignCast(user_context));
         const machine = self.active_machine orelse return v.modelStatus(error.InvalidModel);
         machine.memory.write(address, bytes[0..count]) catch |failure| return v.modelStatus(failure);
+        return 0;
+    }
+
+    fn sdkMathError(user_context: *anyopaque, record: *matherr.Exception, handled: *c_int) callconv(.c) u32 {
+        const self: *Bridge = @ptrCast(@alignCast(user_context));
+        handled.* = matherr.dispatch(self, record) catch |failure| return v.modelStatus(failure);
         return 0;
     }
 
