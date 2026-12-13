@@ -55,7 +55,7 @@ pub const X86 = struct {
         if (self.faults) |hook| return hook.dispatch(hook.context, &self.machine, failure, address);
         return failure;
     }
-    pub fn stepKnown(self: *X86, comptime address: u64, comptime instruction: anytype) rt.Error!void {
+    pub noinline fn stepKnown(self: *X86, address: u64, comptime instruction: anytype) rt.Error!void {
         if (try self.begin(address)) try self.complete(address, instruction(&self.machine));
     }
     fn complete(self: *X86, address: u64, result: rt.Error!bool) rt.Error!void {

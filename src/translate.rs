@@ -15,6 +15,7 @@ use crate::model::{
     Type,
 };
 use crate::primitive::Primitive;
+use crate::template::{Shape, Template};
 use crate::value::{Bits, Value};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -32,6 +33,8 @@ pub struct Translation {
 pub struct Entry {
     pub address: u64,
     pub function: Symbol,
+    pub operands: Vec<Value>,
+    pub(crate) template: Option<Template>,
     pub inputs: Facts,
     pub writes: Facts,
     pub fetches: BTreeMap<u64, u8>,
@@ -45,6 +48,8 @@ impl Translation {
         Entry {
             address: original.address,
             function: self.entry,
+            operands: vec![],
+            template: None,
             inputs,
             writes: original.writes.clone(),
             fetches: self.fetches.clone(),
@@ -55,6 +60,10 @@ impl Translation {
 
 pub(crate) struct Batch<'a> {
     code: HashMap<Symbol, Rc<Body<'a>>>,
+    templates: HashMap<Shape, Template>,
+    rip: Option<Symbol>,
+    pub unit: usize,
+    pub hits: usize,
     reference: Machine<'a>,
     effects: &'a Analysis,
     globals: BTreeSet<Symbol>,
@@ -88,6 +97,10 @@ impl<'a> Batch<'a> {
         };
         Ok(Self {
             code: HashMap::new(),
+            templates: HashMap::new(),
+            rip: source.find("rip"),
+            unit: 0,
+            hits: 0,
             reference,
             effects,
             globals: globals.into_keys().collect(),
@@ -103,7 +116,7 @@ impl<'a> Batch<'a> {
     }
 
     fn add(&mut self, entry: &crate::stage::Entry) -> Result<()> {
-        self.try_add(entry, usize::MAX, usize::MAX, usize::MAX)
+        self.try_add(entry, usize::MAX, usize::MAX, usize::MAX, false)
     }
 
     /// Publish only complete entries. A speculative limit must leave prior
@@ -114,9 +127,27 @@ impl<'a> Batch<'a> {
         slots: usize,
         functions: usize,
         steps: usize,
+        parameterize: bool,
     ) -> Result<()> {
+        let (shape, operands) = if parameterize {
+            let (shape, operands) = Shape::decode(entry, self.rip);
+            if let Some(&template) = self.templates.get(&shape) {
+                self.hits += 1;
+                self.publish(
+                    entry,
+                    template.function,
+                    Some(template),
+                    operands,
+                    BTreeMap::new(),
+                );
+                return Ok(());
+            }
+            (Some(shape), operands)
+        } else {
+            (None, Vec::new())
+        };
         let start = Symbol(self.program.symbols.len() as u32);
-        let result = self.specialize(entry, slots, functions, steps);
+        let result = self.specialize(entry, slots, functions, steps, shape.as_ref());
         let (root, fetches) = match result {
             Ok(result) => result,
             Err(error) => {
@@ -152,6 +183,36 @@ impl<'a> Batch<'a> {
             }
         }
         self.sharing_time += sharing.elapsed();
+        let template = shape.map(|key| {
+            let template = Template {
+                function: canonical,
+                unit: self.unit,
+                index: self.templates.len(),
+            };
+            self.templates.insert(key, template);
+            template
+        });
+        self.publish(entry, canonical, template, operands, fetches);
+        Ok(())
+    }
+
+    fn publish(
+        &mut self,
+        entry: &crate::stage::Entry,
+        canonical: Symbol,
+        template: Option<Template>,
+        operands: Vec<Value>,
+        mut fetches: BTreeMap<u64, u8>,
+    ) {
+        for fetch in &entry.fetches {
+            fetches.extend(
+                fetch
+                    .bytes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, byte)| (fetch.address + i as u64, *byte)),
+            );
+        }
         let mut inputs = entry.configuration.clone();
         inputs.extend(entry.inputs.clone());
         self.entries.insert(
@@ -159,6 +220,8 @@ impl<'a> Batch<'a> {
             Entry {
                 address: entry.address,
                 function: canonical,
+                template,
+                operands,
                 inputs,
                 writes: entry.writes.clone(),
                 fetches,
@@ -169,7 +232,13 @@ impl<'a> Batch<'a> {
                 },
             },
         );
-        Ok(())
+    }
+
+    pub fn finish_unit(&mut self) {
+        self.entries.clear();
+        self.bodies.clear();
+        self.rollback(Symbol(self.reference.program.symbols.len() as u32));
+        self.unit += 1;
     }
 
     fn rollback(&mut self, start: Symbol) {
@@ -269,7 +338,7 @@ pub(crate) fn batch_with_analysis(
 ) -> Result<(Program, BTreeMap<u64, Entry>)> {
     let mut batch = Batch::new(program, effects, trace)?;
     for entry in entries.values() {
-        batch.add(entry)?;
+        batch.try_add(entry, usize::MAX, usize::MAX, usize::MAX, true)?;
     }
     Ok((batch.program, batch.entries))
 }
@@ -779,10 +848,29 @@ impl Batch<'_> {
         slots: usize,
         functions: usize,
         steps: usize,
+        shape: Option<&Shape>,
     ) -> Result<(Symbol, BTreeMap<u64, u8>)> {
         let program = self.reference.program;
         let mut continuations = BTreeMap::new();
         let mut summaries = BTreeMap::new();
+        // Pass each decoded value down to the frame that uses it. Local
+        // identifiers can repeat across frames, so each slot gets its own ID.
+        let mut parameters = Vec::new();
+        if shape.is_some() {
+            for local in entry
+                .frames
+                .iter()
+                .flat_map(|frame| &frame.locals)
+                .filter(|local| crate::template::parameter(local))
+            {
+                let id = Symbol(self.program.symbols.len() as u32);
+                self.program
+                    .symbols
+                    .push(isla_lib::zencode::encode(&format!("operand_{}", id.0)));
+                parameters.push((id, local.ty.clone()));
+            }
+        }
+        let mut first = parameters.len();
         let mut child = None;
         for frame in entry.frames.iter().rev() {
             let original = &program.functions[&frame.function];
@@ -793,11 +881,30 @@ impl Batch<'_> {
                 result: original.result.clone(),
                 body: crate::cfg::continuation(&original.body, frame.pc, child)?,
             };
+            if child.is_some() {
+                let I::Call { arguments, .. } = &mut function.body[0].kind else {
+                    unreachable!()
+                };
+                arguments.extend(parameters[first..].iter().map(|(id, _)| E::Read(*id)));
+            }
             let mut header = Vec::new();
+            if shape.is_some() {
+                first -= frame
+                    .locals
+                    .iter()
+                    .filter(|local| crate::template::parameter(local))
+                    .count();
+                function.parameters.extend_from_slice(&parameters[first..]);
+            }
+            let mut operand = first;
             for local in &frame.locals {
                 header.push(crate::model::Instruction {
                     kind: if matches!(local.value, Value::Uninitialized(_)) {
                         I::Declare(local.symbol, local.ty.clone())
+                    } else if shape.is_some() && crate::template::parameter(local) {
+                        let id = parameters[operand].0;
+                        operand += 1;
+                        I::Initialize(local.symbol, local.ty.clone(), E::Read(id))
                     } else {
                         I::Initialize(
                             local.symbol,
@@ -828,6 +935,9 @@ impl Batch<'_> {
             continuations.insert(id, function);
             child = Some(id);
         }
+        // A template never folds a fetch outside the staged prefix.
+        // Residual fetches use the actual runtime address and permissions.
+        let dynamic_code = BTreeMap::new();
         let mut compiler = Compiler {
             source: program,
             result: &mut self.program,
@@ -840,7 +950,11 @@ impl Batch<'_> {
             instances: HashMap::new(),
             returns: BTreeMap::new(),
             outputs: BTreeMap::new(),
-            code: &entry.code,
+            code: if shape.is_some() {
+                &dynamic_code
+            } else {
+                &entry.code
+            },
             fetches: BTreeMap::new(),
             remaining_slots: slots,
             function_limit: functions,
@@ -853,7 +967,11 @@ impl Batch<'_> {
         known.extend(entry.inputs.clone());
         known.extend(entry.writes.clone());
         let root = if let Some(root) = child {
-            compiler.function(root, vec![], &known)?
+            compiler.function(
+                root,
+                vec![None; parameters.len()],
+                shape.map_or(&known, |key| &key.known),
+            )?
         } else {
             if functions == 0 {
                 return Err(Limit("functions").into());
@@ -887,15 +1005,6 @@ impl Batch<'_> {
             );
             id
         };
-        for fetch in &entry.fetches {
-            compiler.fetches.extend(
-                fetch
-                    .bytes
-                    .iter()
-                    .enumerate()
-                    .map(|(offset, byte)| (fetch.address + offset as u64, *byte)),
-            );
-        }
         Ok((root, compiler.fetches))
     }
 }

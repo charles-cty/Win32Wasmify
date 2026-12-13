@@ -22,6 +22,8 @@ pub struct Budget {
     pub slots: usize,
     pub functions: usize,
     pub steps: usize,
+    pub unit_entries: usize,
+    pub unit_slots: usize,
 }
 
 impl Default for Budget {
@@ -31,8 +33,19 @@ impl Default for Budget {
             slots: 131_072,
             functions: 4096,
             steps: 2_000_000,
+            unit_entries: 32,
+            unit_slots: 65536,
         }
     }
+}
+
+#[derive(Serialize)]
+pub(crate) struct Unit {
+    entries: usize,
+    slots_before_sharing: usize,
+    slots: usize,
+    functions: usize,
+    zig_bytes: u64,
 }
 
 #[derive(Default, Serialize)]
@@ -47,6 +60,7 @@ pub(crate) struct Metrics {
     frames: usize,
     frame_locals: usize,
     dataflow_steps: usize,
+    template_hits: usize,
     functions_before_sharing: usize,
     slots_before_sharing: usize,
     functions: usize,
@@ -65,7 +79,9 @@ pub(crate) struct Metrics {
     pub lowering_us: u128,
     pub printing_us: u128,
     pub zig_bytes: u64,
+    pub units: Vec<Unit>,
     pub dag_functions: usize,
+    pub effect_dag_functions: usize,
     pub dag_steps: u64,
     pub peak_rss_kib: Option<u64>,
 }
@@ -136,15 +152,77 @@ fn plan<'a>(
         .filter(move |(pc, _)| seen.insert(*pc))
 }
 
+struct Output<'a> {
+    directory: &'a std::path::Path,
+    trace: bool,
+    root: crate::zig::Module,
+    addresses: Vec<u64>,
+    flushed_slots: usize,
+}
+
+impl Output<'_> {
+    fn flush(&mut self, batch: &mut Batch<'_>, metrics: &mut Metrics) -> Result<()> {
+        if batch.entries.is_empty() {
+            return Ok(());
+        }
+        let functions = &batch.program.functions;
+        let slots = functions.values().map(|f| f.body.len()).sum();
+        metrics.functions += functions.len();
+        metrics.slots += slots;
+        metrics.exit_slots += functions
+            .values()
+            .flat_map(|f| &f.body)
+            .filter(|i| matches!(i.kind, crate::model::InstructionKind::Exit(_)))
+            .count();
+        for function in functions.values() {
+            metrics.largest_function_slots =
+                metrics.largest_function_slots.max(function.body.len());
+        }
+        metrics.specialization_peak_rss_kib = peak_rss_kib();
+        let start = Instant::now();
+        let module = crate::direct::generate(
+            &batch.program,
+            &batch.entries,
+            self.trace,
+            metrics,
+            Some(batch.unit),
+        )?;
+        metrics.lowering_us += start.elapsed().as_micros();
+        metrics.lowering_peak_rss_kib = peak_rss_kib();
+        let start = Instant::now();
+        let path = self.directory.join(format!("unit_{}.zig", batch.unit));
+        crate::zig::write_module(&path, &module)?;
+        let bytes = std::fs::metadata(path)?.len();
+        metrics.printing_us += start.elapsed().as_micros();
+        metrics.zig_bytes += bytes;
+        metrics.units.push(Unit {
+            entries: batch.entries.len(),
+            slots_before_sharing: batch.slots - self.flushed_slots,
+            functions: functions.len(),
+            slots,
+            zig_bytes: bytes,
+        });
+        let first = self.addresses.len();
+        self.addresses.extend(batch.entries.keys().copied());
+        crate::unit::import(&mut self.root, batch.unit, &self.addresses[first..]);
+        self.flushed_slots = batch.slots;
+        batch.finish_unit();
+        Ok(())
+    }
+}
+
 pub(crate) fn compile(
     program: &Program,
     images: &[LoadedImage],
     bound: &Bound,
-    hints: &Hints,
     thread_base: u64,
-    trace: bool,
-    budget: Budget,
+    directory: &std::path::Path,
+    options: &crate::backend::EmitOptions<'_>,
 ) -> Result<(crate::zig::Module, Vec<u64>, Metrics)> {
+    let (trace, hints, budget) = (options.trace, options.hints, options.budget);
+    if budget.unit_entries == 0 || budget.unit_slots == 0 {
+        return Err("Unit limits must be positive".into());
+    }
     let start = Instant::now();
     let guest64 = images[0].architecture == Architecture::X64;
     let mut cpu = if guest64 {
@@ -176,6 +254,13 @@ pub(crate) fn compile(
     let environment = crate::stage::Environment::for_translation(cpu, &effects, trace);
     metrics.analysis_us = start.elapsed().as_micros();
     metrics.analysis_peak_rss_kib = peak_rss_kib();
+    let mut output = Output {
+        directory,
+        trace,
+        root: crate::direct::compile_with_entries(&batch.program, &batch.entries, trace)?,
+        addresses: Vec::new(),
+        flushed_slots: 0,
+    };
     let mut specialization = std::time::Duration::ZERO;
     let start = Instant::now();
     let mut candidates = plan(images, bound, hints, budget.entries);
@@ -217,52 +302,49 @@ pub(crate) fn compile(
             .iter()
             .map(|frame| frame.locals.len())
             .sum::<usize>();
-        let start = Instant::now();
-        let result = batch.try_add(
-            &entry,
-            budget.slots - batch.slots,
-            budget.functions - batch.functions,
-            budget.steps,
-        );
-        specialization += start.elapsed();
-        if let Err(error) = result {
-            if let Some(limit) = error.downcast_ref::<Limit>() {
+        if batch.entries.len() >= budget.unit_entries {
+            output.flush(&mut batch, &mut metrics)?;
+        }
+        loop {
+            let available = budget.slots - batch.slots;
+            let unit_free = budget.unit_slots - (batch.slots - output.flushed_slots);
+            let start = Instant::now();
+            let result = batch.try_add(
+                &entry,
+                available.min(unit_free),
+                budget.functions - batch.functions,
+                budget.steps,
+                true,
+            );
+            specialization += start.elapsed();
+            let Err(error) = result else { break };
+            let Some(limit) = error.downcast_ref::<Limit>() else {
+                return Err(error);
+            };
+            if limit.0 == "slots" && unit_free < available {
+                if !batch.entries.is_empty() {
+                    output.flush(&mut batch, &mut metrics)?;
+                    continue;
+                }
+                metrics.stop = Some("unit_slots");
+            } else {
                 metrics.stop = Some(limit.0);
-                break;
             }
-            return Err(error);
+            break;
+        }
+        if metrics.stop.is_some() {
+            break;
         }
         metrics.imports += usize::from(import);
     }
-    metrics.accepted = batch.entries.len();
+    output.flush(&mut batch, &mut metrics)?;
+    metrics.accepted = output.addresses.len();
+    metrics.template_hits = batch.hits;
     metrics.discovery_us = discovery.as_micros();
     metrics.functions_before_sharing = batch.functions;
     metrics.slots_before_sharing = batch.slots;
     metrics.dataflow_steps = batch.steps;
-    metrics.functions = batch.program.functions.len();
-    metrics.slots = batch.program.functions.values().map(|f| f.body.len()).sum();
-    metrics.exit_slots = batch
-        .program
-        .functions
-        .values()
-        .flat_map(|f| &f.body)
-        .filter(|i| matches!(i.kind, crate::model::InstructionKind::Exit(_)))
-        .count();
-    let addresses = batch.entries.keys().copied().collect();
-    metrics.largest_function_slots = batch
-        .program
-        .functions
-        .values()
-        .map(|f| f.body.len())
-        .max()
-        .unwrap_or(0);
     metrics.sharing_us = batch.sharing_time.as_micros();
     metrics.specialization_us = (specialization - batch.sharing_time).as_micros();
-    metrics.specialization_peak_rss_kib = peak_rss_kib();
-    drop(environment);
-    let start = Instant::now();
-    let module = crate::direct::generate(&batch.program, &batch.entries, trace, &mut metrics)?;
-    metrics.lowering_us = start.elapsed().as_micros();
-    metrics.lowering_peak_rss_kib = peak_rss_kib();
-    Ok((module, addresses, metrics))
+    Ok((output.root, output.addresses, metrics))
 }

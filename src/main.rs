@@ -73,8 +73,8 @@ fn run() -> Result<(), Box<dyn Error>> {
             while index < options.len() {
                 match options[index].as_str() {
                     "--trace" => trace = true,
-                    flag
-                    @ ("--aot-entries" | "--aot-slots" | "--aot-functions" | "--aot-steps") => {
+                    flag @ ("--aot-entries" | "--aot-slots" | "--aot-functions" | "--aot-steps"
+                    | "--unit-entries" | "--unit-slots") => {
                         index += 1;
                         let value = options
                             .get(index)
@@ -85,6 +85,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                             "--aot-slots" => budget.slots = value,
                             "--aot-functions" => budget.functions = value,
                             "--aot-steps" => budget.steps = value,
+                            "--unit-entries" => budget.unit_entries = value,
+                            "--unit-slots" => budget.unit_slots = value,
                             _ => unreachable!(),
                         }
                     }
@@ -134,7 +136,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             let options = positional.as_slice();
             if options.len() > 2 {
                 return Err(
-                    "expected [PROFILE] [LOAD_BASE] [--trace] [--aot-entries N] [--aot-slots N] [--aot-functions N] [--aot-steps N] [--hints FILE] [--dll NAME=PATH ...] [--runtime-dll NAME=PATH ...]".into(),
+                    "expected [PROFILE] [LOAD_BASE] [--trace] [--aot-entries N] [--aot-slots N] [--aot-functions N] [--aot-steps N] [--unit-entries N] [--unit-slots N] [--hints FILE] [--dll NAME=PATH ...] [--runtime-dll NAME=PATH ...]".into(),
                 );
             }
             let program = Program::parse(&fs::read_to_string(model)?)?;
@@ -304,7 +306,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 "       win32wasmify emit-function MODEL.ir FUNCTION OUTPUT.zig [ARGUMENT ...]\n",
                 "       win32wasmify serve MODEL.ir CACHE_DIRECTORY PROFILE\n",
                 "       win32wasmify serve-binary MODEL.ir CACHE_DIRECTORY PROFILE\n",
-                "       win32wasmify emit-pe MODEL.ir IMAGE.exe OUTPUT_DIRECTORY [PROFILE] [LOAD_BASE] [--trace] [--aot-entries N] [--aot-slots N] [--aot-functions N] [--aot-steps N] [--hints FILE] [--dll NAME=PATH ...] [--runtime-dll NAME=PATH ...]\n",
+                "       win32wasmify emit-pe MODEL.ir IMAGE.exe OUTPUT_DIRECTORY [PROFILE] [LOAD_BASE] [--trace] [--aot-entries N] [--aot-slots N] [--aot-functions N] [--aot-steps N] [--unit-entries N] [--unit-slots N] [--hints FILE] [--dll NAME=PATH ...] [--runtime-dll NAME=PATH ...]\n",
                 "values: (), true, false, 0xHEX, decimal integer, flags:0xHEX\n",
                 "specialization arguments: ? for dynamic input, a value for static input\n",
                 "profiles: wani-native64 (default for emit-pe), standard32",

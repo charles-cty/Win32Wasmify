@@ -792,7 +792,7 @@ pub fn compile_with_entries(
     entries: &BTreeMap<u64, crate::translate::Entry>,
     trace: bool,
 ) -> Result<Module> {
-    generate(program, entries, trace, &mut Default::default())
+    generate(program, entries, trace, &mut Default::default(), None)
 }
 
 pub(crate) fn generate(
@@ -800,6 +800,7 @@ pub(crate) fn generate(
     entries: &BTreeMap<u64, crate::translate::Entry>,
     trace: bool,
     metrics: &mut crate::aot::Metrics,
+    unit: Option<usize>,
 ) -> Result<Module> {
     let mut compiler = Compiler {
         program,
@@ -923,6 +924,14 @@ pub(crate) fn generate(
         );
         let generated = if let Ok(body) = lowered {
             metrics.dag_functions += 1;
+            let effect = &analysis.effects[&function.name];
+            if !effect.reads_state.is_empty()
+                || !effect.writes_state.is_empty()
+                || effect.reads_memory
+                || effect.writes_memory
+            {
+                metrics.effect_dag_functions += 1;
+            }
             let mut parameters = vec![(
                 "ctx".into(),
                 T::Pointer(Box::new(T::Named(vec!["Context".into()]))),
@@ -949,7 +958,7 @@ pub(crate) fn generate(
         };
         module.functions.push(generated);
     }
-    metrics.dag_steps = specialization_steps;
+    metrics.dag_steps += specialization_steps;
     module.bindings.push(Binding {
         name: "entry_addresses".into(),
         public: true,
@@ -965,37 +974,99 @@ pub(crate) fn generate(
     });
     let mut dispatch = vec![S::Discard(E::AddressOf(Box::new(context())))];
     let mut dispatch_arms = Vec::new();
+    let mut emitted = std::collections::BTreeSet::new();
+    let mut guards = std::collections::HashMap::<_, String>::new();
+    let rip = program.find("rip");
     for entry in entries.values() {
         let wrapper_name = format!("instruction_{:x}", entry.address);
         let mut body = Vec::new();
         compiler.locals.clear();
-        for (symbol, literal) in &entry.inputs {
-            let ty = &compiler.globals[symbol];
-            if let (Type::FixedVector(_, element), Value::Vector(values)) = (ty, literal) {
-                for (index, value) in values.iter().enumerate() {
-                    if !crate::abstract_domain::fully_known(value) {
-                        continue;
+        let inputs: Vec<_> = entry
+            .inputs
+            .iter()
+            .filter(|(symbol, _)| Some(**symbol) != rip)
+            .collect();
+        if !inputs.is_empty() {
+            let next = guards.len();
+            let guard = match guards.entry(inputs) {
+                std::collections::hash_map::Entry::Occupied(slot) => slot.get().clone(),
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    let inputs = slot.key();
+                    let mut body = Vec::new();
+                    for &(symbol, literal) in inputs {
+                        let ty = &compiler.globals[symbol];
+                        if let (Type::FixedVector(_, element), Value::Vector(values)) =
+                            (ty, literal)
+                        {
+                            for (index, value) in values.iter().enumerate() {
+                                if !crate::abstract_domain::fully_known(value) {
+                                    continue;
+                                }
+                                body.push(S::If {
+                                    condition: E::BoolNot(Box::new(rt(
+                                        "equal",
+                                        vec![
+                                            E::Index(
+                                                Box::new(compiler.variable(*symbol)),
+                                                Box::new(natural(index)),
+                                            ),
+                                            compiler.literal(element, value)?,
+                                        ],
+                                    ))),
+                                    body: vec![S::Return(E::Bool(false))],
+                                });
+                            }
+                            continue;
+                        }
+                        body.push(S::If {
+                            condition: E::BoolNot(Box::new(rt(
+                                "equal",
+                                vec![compiler.variable(*symbol), compiler.literal(ty, literal)?],
+                            ))),
+                            body: vec![S::Return(E::Bool(false))],
+                        });
                     }
-                    body.push(S::If {
-                        condition: E::BoolNot(Box::new(rt(
-                            "equal",
-                            vec![
-                                E::Index(
-                                    Box::new(compiler.variable(*symbol)),
-                                    Box::new(natural(index)),
-                                ),
-                                compiler.literal(element, value)?,
-                            ],
-                        ))),
-                        body: vec![S::Return(E::Bool(false))],
+
+                    body.push(S::Return(E::Bool(true)));
+                    let guard = format!("configuration_{next}");
+                    module.functions.push(Function {
+                        name: guard.clone(),
+                        exported: false,
+                        c_calling_convention: false,
+                        parameters: vec![(
+                            "ctx".into(),
+                            T::Pointer(Box::new(T::Named(vec!["Context".into()]))),
+                        )],
+                        result: T::ErrorUnion(
+                            Box::new(T::Named(vec!["rt".into(), "Error".into()])),
+                            Box::new(T::Bool),
+                        ),
+                        body,
                     });
+                    slot.insert(guard.clone());
+                    guard
                 }
-                continue;
-            }
+            };
+            body.push(S::If {
+                condition: E::BoolNot(Box::new(attempt(E::Builtin(
+                    "call",
+                    vec![
+                        E::EnumLiteral("never_inline".into()),
+                        id(&guard),
+                        E::Tuple(vec![context()]),
+                    ],
+                )))),
+                body: vec![S::Return(E::Bool(false))],
+            });
+        }
+        if let Some(pc) = rip.filter(|pc| entry.inputs.contains_key(pc)) {
             body.push(S::If {
                 condition: E::BoolNot(Box::new(rt(
                     "equal",
-                    vec![compiler.variable(*symbol), compiler.literal(ty, literal)?],
+                    vec![
+                        compiler.variable(pc),
+                        compiler.literal(&compiler.globals[&pc], &entry.inputs[&pc])?,
+                    ],
                 ))),
                 body: vec![S::Return(E::Bool(false))],
             });
@@ -1024,10 +1095,30 @@ pub(crate) fn generate(
                 vec![E::String(event.clone())],
             ))));
         }
-        body.push(S::Evaluate(attempt(call(
-            id(&name("f", entry.function)),
-            vec![context()],
-        ))));
+        let mut arguments = vec![context()];
+        for value in &entry.operands {
+            arguments.push(compiler.literal(&Type::Bits(value.bits()?.width), value)?);
+        }
+        let local = name("f", entry.function);
+        if let Some(unit) = unit {
+            body.push(crate::unit::invoke(
+                &mut module,
+                &mut emitted,
+                unit,
+                entry,
+                local,
+                arguments,
+            ));
+        } else {
+            body.push(S::Evaluate(attempt(E::Builtin(
+                "call",
+                vec![
+                    E::EnumLiteral("never_inline".into()),
+                    id(&local),
+                    E::Tuple(arguments),
+                ],
+            ))));
+        }
         body.push(S::Return(E::Bool(true)));
         module.bindings.push(Binding {
             name: format!("entry_{:x}", entry.address),
@@ -1112,6 +1203,9 @@ pub(crate) fn generate(
         public: true,
         value: id("initializeState"),
     });
+    if let Some(unit) = unit {
+        crate::unit::export(&mut module, unit);
+    }
     module.bindings.extend(compiler.extra_bindings);
     module.functions.extend(compiler.extra_functions);
     Ok(module)

@@ -23,6 +23,8 @@ pub mod service;
 pub mod specialize;
 pub mod stage;
 pub mod startup;
+mod template;
 pub mod translate;
+mod unit;
 pub mod value;
 pub mod zig;

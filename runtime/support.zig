@@ -775,3 +775,23 @@ pub fn operation(comptime kind: Operation, comptime T: type, ctx: anytype, args:
         },
     }
 }
+
+// Error tags are local to each independently compiled Zig object.
+pub fn entryStatus(result: Error!bool) u32 {
+    const accepted = result catch |failure| return modelStatus(failure) + 2;
+    return if (accepted) 0 else 1;
+}
+
+pub fn entryResult(status: u32) Error!bool {
+    if (status < 2) return status == 0;
+    return statusError(status - 2);
+}
+
+pub fn templateStatus(result: Error!void) u32 {
+    result catch |failure| return modelStatus(failure);
+    return 0;
+}
+
+pub fn templateResult(status: u32) Error!void {
+    if (status != 0) return statusError(status);
+}

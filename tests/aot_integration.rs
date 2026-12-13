@@ -46,6 +46,11 @@ fn aot_admits_whole_entries_at_each_work_limit() {
         assert_eq!(
             metrics["zig_bytes"],
             fs::metadata(directory.join("semantics.zig")).unwrap().len()
+                + (0..metrics["units"].as_array().unwrap().len())
+                    .map(|i| fs::metadata(directory.join(format!("unit_{i}.zig")))
+                        .unwrap()
+                        .len())
+                    .sum::<u64>()
         );
         metrics
     };

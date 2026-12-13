@@ -205,12 +205,7 @@ pub fn emit_process(
     directory: &Path,
     options: EmitOptions<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let EmitOptions {
-        profile,
-        hints,
-        trace,
-        budget,
-    } = options;
+    let EmitOptions { profile, hints, .. } = options;
     hints.validate()?;
     use crate::pe::{Architecture, PeError};
     let mut resource_bytes = 0;
@@ -390,22 +385,21 @@ pub fn emit_process(
             }
         })
         .collect();
+    fs::create_dir_all(directory)?;
     let (semantics, addresses, mut metrics) = crate::aot::compile(
         program,
         &images,
         &bound,
-        hints,
         environment_base,
-        trace,
-        budget,
+        directory,
+        &options,
     )?;
     let groups = hints.groups(base, addresses.into_iter())?;
-    fs::create_dir_all(directory)?;
     let start = std::time::Instant::now();
     let output = directory.join("semantics.zig");
     crate::zig::write_module(&output, &semantics)?;
-    metrics.printing_us = start.elapsed().as_micros();
-    metrics.zig_bytes = fs::metadata(&output)?.len();
+    metrics.printing_us += start.elapsed().as_micros();
+    metrics.zig_bytes += fs::metadata(&output)?.len();
     drop(semantics);
     emit_runtime(directory, profile)?;
     let manifest = ImageManifest {
@@ -452,6 +446,11 @@ pub fn emit_process(
         resources.write_all(&resource.bytes)?;
     }
     let mut configuration = Module::default();
+    configuration.bindings.push(Binding {
+        name: "unit_count".into(),
+        public: true,
+        value: Expression::Integer(metrics.units.len().into()),
+    });
     configuration.bindings.push(Binding {
         name: "native64".into(),
         public: true,
