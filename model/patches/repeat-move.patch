@@ -1,0 +1,54 @@
+--- a/model/string.sail
++++ b/model/string.sail
+@@ -16,6 +16,11 @@
+         rflags_var[df]
+     };
+     let counter_addr_size : address_size = select_address_size(proc_mode, Some(prefixes));
++    let repeated = group_1_prefix == 0xf3 | group_1_prefix == 0xf2;
++    if repeated & rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, rex_byte) == 0x0000000000000000 then {
++        write_iptr(proc_mode, temp_rip);
++        return ()
++    };
+     let select_byte_operand : bool = 0xa4 == opcode;
+     let operand_size : {|1, 2, 4, 8|} = select_operand_size(proc_mode, select_byte_operand, rex_byte, false, prefixes, false, false, false);
+     let counter_addr_size_2_4? : bool = counter_addr_size == 2 | counter_addr_size == 4;
+@@ -74,33 +79,12 @@
+     let src_addr : sbits(49) = bits_of_int(src_addr, 49);
+     let dst_addr : sbits(49) = bits_of_int(dst_addr, 49);
+     wme_size(proc_mode, select_address_size(proc_mode, Some(prefixes)), operand_size, sail_sign_extend(original_dst_addr, 64), None(), 0, src, inst_ac?, false);
+-    (match group_1_prefix {
+-      243 => {
+-          let counter : bits(64) = rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, rex_byte);
+-          let counter : bits(64) = sail_mask(64, trunc(counter_addr_size, bits_of_int(unsigned(counter) - 1, 64)));
+-          if counter == 0x0000000000000000 | (let rflags_var : rflagsbits = rflags in rflags_var[zf]) == 0b0 then {
+-              write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte)
+-          } else {
+-              {
+-                  write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte);
+-                  write_iptr(proc_mode, temp_rip)
+-              }
+-          }
+-      },
+-      242 => {
+-          let counter : bits(64) = rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, rex_byte);
+-          let counter : bits(64) = sail_mask(64, trunc(counter_addr_size, bits_of_int(unsigned(counter) - 1, 64)));
+-          if counter == 0x0000000000000000 | (let rflags_var : rflagsbits = rflags in rflags_var[zf]) == 0b1 then {
+-              {
+-                  write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte);
+-                  write_iptr(proc_mode, temp_rip)
+-              }
+-          } else {
+-              write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte)
+-          }
+-      },
+-      _ => write_iptr(proc_mode, temp_rip)
+-    }) : unit;
++    if repeated then {
++        let counter = rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, rex_byte);
++        let remaining = sail_mask(64, trunc(counter_addr_size, bits_of_int(unsigned(counter) - 1, 64)));
++        write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, remaining, rex_byte);
++        write_iptr(proc_mode, if remaining == 0x0000000000000000 then temp_rip else start_rip)
++    } else write_iptr(proc_mode, temp_rip);
+     (match counter_addr_size {
+       2 => write_rgfi_size(0x2, 0x6, sail_zero_extend(truncate(src_addr, 16), 64), rex_byte),
+       4 => write_rgfi_size(0x4, 0x6, sail_zero_extend(truncate(src_addr, 32), 64), rex_byte),

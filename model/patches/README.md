@@ -49,3 +49,11 @@ linear alignment for memory sources. LOCK and REP prefixes remain invalid.
 selectors read the original 128-bit source. The model fetches the immediate
 with execute permission and includes it in RIP-relative addressing and the
 instruction-length check. Upper vector bits and integer flags are preserved.
+
+`repeat-move.patch` fixes MOVS repetition: zero initial count does not access
+memory, each completed element decrements the selected address-size counter,
+and zero count advances RIP independently of ZF. Element faults retain the
+progress from preceding completed elements. Ordinary MOVS remains a single move.
+
+`packed-add.patch` adds legacy PADDD with independent wrapping 32-bit lanes,
+unchanged upper vector state and flags, and aligned 128-bit memory operands.

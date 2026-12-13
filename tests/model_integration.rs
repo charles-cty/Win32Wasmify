@@ -680,6 +680,227 @@ fn packed_shuffle_selects_all_four_source_lanes_before_writing() {
 }
 
 #[test]
+fn repeated_moves_stop_at_zero_independently_of_flags_and_preserve_fault_progress() {
+    for guest64 in [false, true] {
+        for prefix in [0xf2, 0xf3] {
+            for size in [1usize, 2, 4, 8] {
+                if size == 8 && !guest64 {
+                    continue;
+                }
+                let mut code = vec![prefix];
+                if size == 2 {
+                    code.push(0x66);
+                }
+                if size == 8 {
+                    code.push(0x48);
+                }
+                code.push(if size == 1 { 0xa4 } else { 0xa5 });
+                for count in [0u64, 1, 3] {
+                    for backwards in [false, true] {
+                        for zf in [false, true] {
+                            let mut cpu = instruction(guest64, code.clone());
+                            let initial_flags = (0x8d7 & !0x440)
+                                | if backwards { 0x400 } else { 0 }
+                                | if zf { 0x40 } else { 0 };
+                            cpu.configure("rflags", initial_flags.into()).unwrap();
+                            let offset = if backwards { 2 * size } else { 0 };
+                            for (name, value) in [
+                                ("rcx", count),
+                                ("rsi", 0x20000 + offset as u64),
+                                ("rdi", 0x30000 + offset as u64),
+                            ] {
+                                cpu.configure(name, value.into()).unwrap();
+                            }
+                            let input: Vec<u8> =
+                                (0..3 * size).map(|n| (n * 37 + 0x13) as u8).collect();
+                            if count != 0 {
+                                cpu.machine
+                                    .memory
+                                    .map(0x20000, input.clone(), Permissions::READ_WRITE)
+                                    .unwrap();
+                                cpu.machine
+                                    .memory
+                                    .map(0x30000, vec![0xa5; input.len()], Permissions::READ_WRITE)
+                                    .unwrap();
+                            }
+                            for iteration in 0..count.max(1) {
+                                cpu.step().unwrap();
+                                let finished = iteration + 1 >= count;
+                                assert_eq!(
+                                    cpu.pc().unwrap(),
+                                    0x10000 + if finished { code.len() as u64 } else { 0 }
+                                );
+                            }
+                            let distance = count * size as u64;
+                            let advance = |base: u64| {
+                                if backwards {
+                                    base - distance
+                                } else {
+                                    base + distance
+                                }
+                            };
+                            assert_eq!(cpu.register("rcx").unwrap(), &bits(0, 64));
+                            assert_eq!(
+                                cpu.register("rsi").unwrap(),
+                                &bits(advance(0x20000 + offset as u64), 64)
+                            );
+                            assert_eq!(
+                                cpu.register("rdi").unwrap(),
+                                &bits(advance(0x30000 + offset as u64), 64)
+                            );
+                            assert_eq!(flags(&cpu), initial_flags);
+                            if count == 3 {
+                                assert_eq!(
+                                    cpu.machine.memory.read(0x30000, input.len()).unwrap(),
+                                    input
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Address-size override selects CX in PE32 and ECX in PE64. High count
+        // bits must not turn a zero-count move into a memory access.
+        let mut cpu = instruction(guest64, vec![0x67, 0xf3, 0xa5]);
+        let high = if guest64 { 1u64 << 32 } else { 1u64 << 16 };
+        cpu.configure("rcx", high.into()).unwrap();
+        cpu.step().unwrap();
+        assert_eq!(cpu.pc().unwrap(), 0x10003);
+        assert_eq!(cpu.register("rcx").unwrap(), &bits(high, 64));
+        let mut cpu = instruction(guest64, vec![0xf3, 0xa5]);
+        for (name, value) in [("rcx", 2u64), ("rsi", 0x20000), ("rdi", 0x30000)] {
+            cpu.configure(name, value.into()).unwrap();
+        }
+        cpu.machine
+            .memory
+            .map(0x20000, vec![0x13; 8], Permissions::READ_WRITE)
+            .unwrap();
+        cpu.machine
+            .memory
+            .map(0x30000, vec![0; 4], Permissions::READ_WRITE)
+            .unwrap();
+        cpu.step().unwrap();
+        assert!(matches!(
+            cpu.step().unwrap_err().kind,
+            FailureKind::Memory(_)
+        ));
+        assert_eq!(cpu.pc().unwrap(), 0x10000);
+        assert_eq!(cpu.register("rcx").unwrap(), &bits(1, 64));
+        assert_eq!(cpu.register("rsi").unwrap(), &bits(0x20004, 64));
+        assert_eq!(cpu.register("rdi").unwrap(), &bits(0x30004, 64));
+        // Ordinary MOVS ignores RCX and executes once.
+        let mut cpu = instruction(guest64, vec![0xa5]);
+        cpu.configure("rsi", 0x20000.into()).unwrap();
+        cpu.configure("rdi", 0x30000.into()).unwrap();
+        cpu.machine
+            .memory
+            .map(0x20000, vec![0x71; 4], Permissions::READ_WRITE)
+            .unwrap();
+        cpu.machine
+            .memory
+            .map(0x30000, vec![0; 4], Permissions::READ_WRITE)
+            .unwrap();
+        cpu.step().unwrap();
+        assert_eq!(cpu.pc().unwrap(), 0x10001);
+        assert_eq!(cpu.machine.memory.read(0x30000, 4).unwrap(), vec![0x71; 4]);
+    }
+}
+
+#[test]
+fn packed_dword_add_wraps_each_lane_without_carry_or_flag_changes() {
+    let left = [u32::MAX, 0x7fff_ffff, 0x8000_0000, 0x9137_0123];
+    let right = [1, 1, 0x8000_0000, 0x7139_fedc];
+    let pack = |lanes: [u32; 4]| {
+        lanes
+            .iter()
+            .enumerate()
+            .fold(0u128, |v, (i, l)| v | (u128::from(*l) << (32 * i)))
+    };
+    let upper = BigInt::from(0x3197u32) << 400;
+    for guest64 in [false, true] {
+        for (code, destination, source, address) in [
+            (vec![0x66, 0x0f, 0xfe, 0xc1], 0, 1, None),
+            (vec![0x66, 0x0f, 0xfe, 0xc0], 0, 0, None),
+            (vec![0x66, 0x45, 0x0f, 0xfe, 0xc1], 8, 9, None),
+            (vec![0x66, 0x41, 0x0f, 0xfe, 0xc1], 0, 9, None),
+            (vec![0x66, 0x44, 0x0f, 0xfe, 0xc1], 8, 1, None),
+            (vec![0x66, 0x0f, 0xfe, 0x00], 0, 1, Some(0x20000u64)),
+        ] {
+            if !guest64 && (destination >= 8 || source >= 8) {
+                continue;
+            }
+            let mut cpu = instruction(guest64, code.clone());
+            if let Some(address) = address {
+                cpu.configure("rax", address.into()).unwrap();
+                cpu.machine
+                    .memory
+                    .map(
+                        address,
+                        pack(right).to_le_bytes().to_vec(),
+                        Permissions::READ_WRITE,
+                    )
+                    .unwrap();
+            }
+            let symbol = model().find("zmms").unwrap();
+            let mut vectors = vec![Value::Bits(Bits::from_integer(512, &upper)); 32];
+            vectors[source] = Value::Bits(Bits::from_integer(512, &(&upper + pack(right))));
+            vectors[destination] = Value::Bits(Bits::from_integer(512, &(&upper + pack(left))));
+            cpu.machine
+                .globals
+                .insert(symbol, Value::Vector(vectors.clone()));
+            cpu.step().unwrap();
+            let input = if source == destination { left } else { right };
+            let expected = std::array::from_fn(|i| left[i].wrapping_add(input[i]));
+            vectors[destination] = Value::Bits(Bits::from_integer(512, &(&upper + pack(expected))));
+            assert_eq!(cpu.machine.globals[&symbol], Value::Vector(vectors));
+            assert_eq!(cpu.pc().unwrap(), 0x10000 + code.len() as u64);
+            assert_eq!(flags(&cpu), 0x8d7);
+        }
+        for (address, bytes, permissions, memory_fault) in [
+            (0x20001u64, 16, Permissions::READ_WRITE, false),
+            (0x20000, 8, Permissions::READ_WRITE, true),
+            (0x20000, 16, Permissions::NONE, true),
+        ] {
+            let mut cpu = instruction(guest64, vec![0x66, 0x0f, 0xfe, 0x00]);
+            cpu.configure("rax", address.into()).unwrap();
+            cpu.machine
+                .memory
+                .map(address, vec![0; bytes], permissions)
+                .unwrap();
+            let failure = cpu.step().unwrap_err();
+            assert!(if memory_fault {
+                matches!(failure.kind, FailureKind::Memory(_))
+            } else {
+                matches!(failure.kind, FailureKind::ArchitecturalFault(_))
+            });
+            assert_eq!(cpu.pc().unwrap(), 0x10000);
+        }
+        for prefix in [0xf0, 0xf2, 0xf3] {
+            let mut cpu = instruction(guest64, vec![prefix, 0x66, 0x0f, 0xfe, 0xc1]);
+            assert!(matches!(
+                cpu.step().unwrap_err().kind,
+                FailureKind::ArchitecturalFault(_)
+            ));
+        }
+        for count in [12, 13] {
+            let mut code = vec![0x66; count];
+            code.extend([0x0f, 0xfe, 0xc0]);
+            let mut cpu = instruction(guest64, code);
+            if count == 12 {
+                cpu.step().unwrap();
+                assert_eq!(cpu.pc().unwrap(), 0x1000f);
+            } else {
+                assert!(matches!(
+                    cpu.step().unwrap_err().kind,
+                    FailureKind::ArchitecturalFault(_)
+                ));
+            }
+        }
+    }
+}
+
+#[test]
 fn model_gap_and_architectural_fault_are_distinct() {
     let mut runtime = X86::user64(model()).unwrap();
     runtime
