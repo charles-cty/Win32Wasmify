@@ -45,8 +45,10 @@ fn dispatcher(unit: usize) -> Function {
         format!("w32w_unit_{unit}"),
         vec![
             context(),
-            ("address".into(), T::Unsigned(64)),
-            ("offset".into(), T::Unsigned(32)),
+            (
+                "site".into(),
+                T::ConstPointer(Box::new(T::Named(vec!["rt".into(), "Site".into()]))),
+            ),
         ],
     )
 }
@@ -58,20 +60,7 @@ pub(crate) fn export(module: &mut Module, unit: usize) {
         "entryStatus",
         call(
             "execute",
-            vec![
-                id("ctx"),
-                E::Call(
-                    Box::new(E::Member(
-                        Box::new(E::Member(Box::new(id("rt")), "Site".into())),
-                        "init".into(),
-                    )),
-                    vec![
-                        id("address"),
-                        E::Builtin("embedFile", vec![E::String(format!("unit_{unit}.bin"))]),
-                        id("offset"),
-                    ],
-                ),
-            ],
+            vec![id("ctx"), E::Dereference(Box::new(id("site")))],
         ),
     )));
     module.functions.push(function);
@@ -154,26 +143,33 @@ pub(crate) struct Handler {
     pub packed: bool,
 }
 
-/// A unit emits one wrapper per compatible guard and write layout. The
-/// dispatch record supplies a byte offset into this unit's payload.
+/// A staging batch emits only the handlers that earlier units cannot supply.
 pub(crate) struct Layout {
     pub unit: usize,
     pub handlers: BTreeMap<u64, Handler>,
-    pub offsets: BTreeMap<u64, u32>,
+    pub owners: Vec<(u64, u32, u32)>,
     pub bytes: Vec<u8>,
 }
 
 #[derive(PartialEq, Eq, Hash)]
-struct Key<'a> {
+struct Key {
     template: usize,
-    inputs: Vec<(Symbol, &'a Value)>,
+    inputs: usize,
     writes: Vec<Symbol>,
     register: Option<Symbol>,
     length: usize,
 }
 
-impl<'a> Key<'a> {
-    fn packed(entry: &'a Entry, program: &Program, rip: Option<Symbol>) -> Option<Self> {
+/// Intern configuration facts separately. Most handlers use the same
+/// guarded state even when their templates and registers differ.
+#[derive(Default)]
+pub(crate) struct Index {
+    configurations: HashMap<Vec<(Symbol, Value)>, usize>,
+    handlers: HashMap<Key, (u32, u32)>,
+}
+
+impl Index {
+    fn packed(&mut self, entry: &Entry, program: &Program, rip: Option<Symbol>) -> Option<Key> {
         let rip = rip?;
         if !entry.events.is_empty()
             || entry.inputs.get(&rip)?.bits().ok()?.value.to_u64()? != entry.address
@@ -190,41 +186,42 @@ impl<'a> Key<'a> {
         {
             return None;
         }
-        Some(Self {
+        let inputs = entry
+            .inputs
+            .iter()
+            .filter(|(symbol, _)| **symbol != rip)
+            .map(|(&id, value)| (id, value.clone()))
+            .collect();
+        let index = self.configurations.len();
+        Some(Key {
             template: entry.template?.index,
-            inputs: entry
-                .inputs
-                .iter()
-                .filter(|(symbol, _)| **symbol != rip)
-                .map(|(&id, value)| (id, value))
-                .collect(),
+            inputs: *self.configurations.entry(inputs).or_insert(index),
             writes: entry.writes.keys().copied().collect(),
             register: entry.register,
             length: entry.fetches.len(),
         })
     }
-}
 
-impl Layout {
-    pub fn new(
+    pub fn layout(
+        &mut self,
         unit: usize,
         program: &Program,
         entries: &BTreeMap<u64, Entry>,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    ) -> Result<Layout, Box<dyn std::error::Error>> {
         let mut handlers = BTreeMap::new();
-        let mut offsets = BTreeMap::new();
+        let mut owners = Vec::with_capacity(entries.len());
         let mut bytes = Vec::new();
-        let mut tags = HashMap::new();
         let rip = program.find("rip");
+        let current = u32::try_from(unit)?;
         for (&pc, entry) in entries {
-            let next = u32::try_from(handlers.len())?;
-            let key = Key::packed(entry, program, rip);
+            let next = (current, u32::try_from(handlers.len())?);
+            let key = self.packed(entry, program, rip);
             let packed = key.is_some();
-            let tag = key.map_or(next, |key| *tags.entry(key).or_insert(next));
-            if tag == next {
+            let (owner, tag) = key.map_or(next, |key| *self.handlers.entry(key).or_insert(next));
+            if (owner, tag) == next {
                 handlers.insert(pc, Handler { tag, packed });
             }
-            offsets.insert(pc, u32::try_from(bytes.len())?);
+            owners.push((pc, owner, u32::try_from(bytes.len())?));
             bytes.extend_from_slice(&tag.to_le_bytes());
             if packed {
                 for word in entry.writes.values().chain(&entry.operands) {
@@ -238,10 +235,10 @@ impl Layout {
                 bytes.extend(entry.fetches.values().copied());
             }
         }
-        Ok(Self {
+        Ok(Layout {
             unit,
             handlers,
-            offsets,
+            owners,
             bytes,
         })
     }

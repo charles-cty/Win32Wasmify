@@ -1,4 +1,4 @@
-//! Shared execution state for the dispatcher loop and its returning regions.
+//! Dispatch one guest instruction at a time through a checked address index.
 const X86 = @import("x86.zig").X86;
 const Error = @import("support.zig").Error;
 pub const Context = struct {

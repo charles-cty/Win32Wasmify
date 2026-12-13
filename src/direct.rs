@@ -1232,40 +1232,41 @@ pub(crate) fn generate(
         public: true,
         value: id("executeKnown"),
     });
-    compiler.locals.clear();
-    let mut body = vec![];
-    for (symbol, ty) in &compiler.globals {
-        body.push(S::Store {
-            target: member(member(context(), "state"), &name("g", *symbol)),
-            value: compiler.literal(ty, &reference.globals[symbol])?,
-        });
-    }
-    body.push(S::Evaluate(attempt(rt(
-        "commit",
-        vec![context(), E::Bool(true)],
-    ))));
-    body.push(S::ReturnVoid);
-    module.functions.push(Function {
-        name: "initializeState".into(),
-        exported: false,
-        c_calling_convention: false,
-        parameters: vec![(
-            "ctx".into(),
-            T::Pointer(Box::new(T::Named(vec!["Context".into()]))),
-        )],
-        result: T::ErrorUnion(
-            Box::new(T::Named(vec!["rt".into(), "Error".into()])),
-            Box::new(T::Void),
-        ),
-        body,
-    });
-    module.bindings.push(Binding {
-        name: "initialize".into(),
-        public: true,
-        value: id("initializeState"),
-    });
     if let Some(layout) = layout {
         crate::unit::export(&mut module, layout.unit);
+    } else {
+        compiler.locals.clear();
+        let mut body = vec![];
+        for (symbol, ty) in &compiler.globals {
+            body.push(S::Store {
+                target: member(member(context(), "state"), &name("g", *symbol)),
+                value: compiler.literal(ty, &reference.globals[symbol])?,
+            });
+        }
+        body.push(S::Evaluate(attempt(rt(
+            "commit",
+            vec![context(), E::Bool(true)],
+        ))));
+        body.push(S::ReturnVoid);
+        module.functions.push(Function {
+            name: "initializeState".into(),
+            exported: false,
+            c_calling_convention: false,
+            parameters: vec![(
+                "ctx".into(),
+                T::Pointer(Box::new(T::Named(vec!["Context".into()]))),
+            )],
+            result: T::ErrorUnion(
+                Box::new(T::Named(vec!["rt".into(), "Error".into()])),
+                Box::new(T::Void),
+            ),
+            body,
+        });
+        module.bindings.push(Binding {
+            name: "initialize".into(),
+            public: true,
+            value: id("initializeState"),
+        });
     }
     module.bindings.extend(compiler.extra_bindings);
     module.functions.extend(compiler.extra_functions);

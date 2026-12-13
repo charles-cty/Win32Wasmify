@@ -1,5 +1,6 @@
 //! A single admission budget covers the executable, supplied DLLs and thunks.
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufWriter, Write};
 use std::time::Instant;
 
 use serde::Serialize;
@@ -43,7 +44,7 @@ impl Default for Budget {
 pub(crate) struct Unit {
     entries: usize,
     handlers: usize,
-    payload_bytes: usize,
+    batch_entries: usize,
     slots_before_sharing: usize,
     slots: usize,
     functions: usize,
@@ -58,6 +59,9 @@ pub(crate) struct Metrics {
     accepted: usize,
     imports: usize,
     model_steps: u64,
+    data_only_batches: usize,
+    payload_bytes: u32,
+    dispatch_bytes: u64,
     suspended: usize,
     frames: usize,
     frame_locals: usize,
@@ -160,6 +164,8 @@ struct Output<'a> {
     trace: bool,
     owners: BTreeMap<u64, (u32, u32)>,
     flushed_slots: usize,
+    index: crate::unit::Index,
+    sites: BufWriter<std::fs::File>,
 }
 
 impl Output<'_> {
@@ -167,6 +173,40 @@ impl Output<'_> {
         if batch.entries.is_empty() {
             return Ok(());
         }
+        let start = Instant::now();
+        let layout = self
+            .index
+            .layout(batch.unit, &batch.program, &batch.entries)?;
+        metrics.lowering_us += start.elapsed().as_micros();
+        let start = Instant::now();
+        let base = metrics.payload_bytes;
+        metrics.payload_bytes = base
+            .checked_add(u32::try_from(layout.bytes.len())?)
+            .ok_or("AOT site data exceeds 32-bit offsets")?;
+        self.sites.write_all(&layout.bytes)?;
+        metrics.printing_us += start.elapsed().as_micros();
+
+        if layout.handlers.is_empty() {
+            // No new template or adapter. The next batch can use this unit number.
+            debug_assert!(batch.program.functions.is_empty());
+            metrics.data_only_batches += 1;
+            batch.entries.clear();
+        } else {
+            self.write_unit(batch, metrics, &layout)?;
+        }
+        for (pc, owner, offset) in layout.owners {
+            metrics.units[owner as usize].entries += 1;
+            self.owners.insert(pc, (owner, base + offset));
+        }
+        Ok(())
+    }
+
+    fn write_unit(
+        &mut self,
+        batch: &mut Batch<'_>,
+        metrics: &mut Metrics,
+        layout: &crate::unit::Layout,
+    ) -> Result<()> {
         let functions = &batch.program.functions;
         let slots = functions.values().map(|f| f.body.len()).sum();
         metrics.functions += functions.len();
@@ -182,39 +222,30 @@ impl Output<'_> {
         }
         metrics.specialization_peak_rss_kib = peak_rss_kib();
         let start = Instant::now();
-        let layout = crate::unit::Layout::new(batch.unit, &batch.program, &batch.entries)?;
         let module = crate::direct::generate(
             &batch.program,
             &batch.entries,
             self.trace,
             metrics,
-            Some(&layout),
+            Some(layout),
         )?;
         metrics.lowering_us += start.elapsed().as_micros();
         metrics.lowering_peak_rss_kib = peak_rss_kib();
         let start = Instant::now();
         let path = self.directory.join(format!("unit_{}.zig", batch.unit));
         crate::zig::write_module(&path, &module)?;
-        std::fs::write(path.with_extension("bin"), &layout.bytes)?;
         let bytes = std::fs::metadata(path)?.len();
         metrics.printing_us += start.elapsed().as_micros();
         metrics.zig_bytes += bytes;
         metrics.units.push(Unit {
-            entries: batch.entries.len(),
+            entries: 0,
             handlers: layout.handlers.len(),
-            payload_bytes: layout.bytes.len(),
+            batch_entries: batch.entries.len(),
             slots_before_sharing: batch.slots - self.flushed_slots,
             functions: functions.len(),
             slots,
             zig_bytes: bytes,
         });
-        let unit = u32::try_from(batch.unit)?;
-        self.owners.extend(
-            layout
-                .offsets
-                .into_iter()
-                .map(|(pc, offset)| (pc, (unit, offset))),
-        );
         self.flushed_slots = batch.slots;
         batch.finish_unit();
         Ok(())
@@ -270,6 +301,8 @@ pub(crate) fn compile(
         trace,
         owners: BTreeMap::new(),
         flushed_slots: 0,
+        index: Default::default(),
+        sites: BufWriter::new(std::fs::File::create(directory.join("sites.bin"))?),
     };
     let mut specialization = std::time::Duration::ZERO;
     let start = Instant::now();
@@ -348,6 +381,7 @@ pub(crate) fn compile(
         metrics.imports += usize::from(import);
     }
     output.flush(&mut batch, &mut metrics)?;
+    output.sites.flush()?;
     metrics.accepted = output.owners.len();
     metrics.template_hits = batch.hits;
     metrics.replay_hits = environment.replay_hits;
@@ -362,6 +396,7 @@ pub(crate) fn compile(
     let file = std::fs::File::create(directory.join("dispatch.bin"))?;
     let mut writer = std::io::BufWriter::new(file);
     crate::flow::write_index(&mut writer, &output.owners, &groups)?;
-    std::io::Write::flush(&mut writer)?;
+    writer.flush()?;
+    metrics.dispatch_bytes = writer.get_ref().metadata()?.len();
     Ok((root, metrics))
 }

@@ -182,3 +182,69 @@ fn dlls_and_thunks_share_the_process_budget_and_keep_the_registry() {
     assert_eq!(warm["imports"], cold["imports"]);
     fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn shared_site_guards_check_code_before_committing_staged_writes() {
+    let directory = PathBuf::from(format!("build/integration/sites-{}", std::process::id()));
+    let model = Program::parse(&fs::read_to_string("build/model/x86.ir").unwrap()).unwrap();
+    let mut bytes = fs::read("build/fixtures/image32.exe").unwrap();
+    let image = Image::parse(bytes.clone()).unwrap();
+    let text = image.sections.iter().find(|s| s.name == ".text").unwrap();
+    let start = (text.file_offset + image.entry_rva - text.rva) as usize;
+    // Each MOV EAX, imm32 has a distinct PC and payload. Only the first
+    // batch needs an object. The final immediate crosses a mapping boundary.
+    let values = [0x11u32, 0x8000_0012, 0xf021_3498];
+    for (instruction, value) in bytes[start..].chunks_exact_mut(5).zip(values) {
+        instruction[0] = 0xb8;
+        instruction[1..].copy_from_slice(&value.to_le_bytes());
+    }
+    emit_process(
+        &model,
+        &Image::parse(bytes).unwrap(),
+        image.preferred_base,
+        Inputs {
+            executable_name: "image32.exe",
+            libraries: &[],
+            resources: &[],
+        },
+        &directory,
+        EmitOptions {
+            profile: Profile::Standard32,
+            hints: &Hints::default(),
+            trace: false,
+            budget: Budget {
+                entries: values.len(),
+                unit_entries: 1,
+                ..Budget::default()
+            },
+        },
+    )
+    .unwrap();
+    let report = json(directory.join("translation.json"));
+    assert_eq!(report["accepted"], values.len());
+    assert_eq!(report["units"].as_array().unwrap().len(), 1);
+    assert_eq!(report["units"][0]["handlers"], 1);
+    assert_eq!(report["data_only_batches"], values.len() - 1);
+    for (field, file) in [
+        ("dispatch_bytes", "dispatch.bin"),
+        ("payload_bytes", "sites.bin"),
+    ] {
+        assert_eq!(
+            report[field],
+            fs::metadata(directory.join(file)).unwrap().len()
+        );
+    }
+
+    fs::copy("tests/direct/aot-sites.zig", directory.join("check.zig")).unwrap();
+    let output = Command::new("zig")
+        .current_dir(&directory)
+        .args(["test", "check.zig"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::remove_dir_all(directory).unwrap();
+}
