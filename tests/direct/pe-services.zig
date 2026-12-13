@@ -7,6 +7,42 @@ const crt = @import("crt.zig");
 const mem = @import("unwind.zig");
 const pointer = @import("exceptions.zig").pointer;
 
+test "FLS spans its full index range and keeps values written before allocation" {
+    const fls = @import("fls.zig");
+    var process: fls.Process = .{};
+    defer process.deinit(testing.allocator);
+    try testing.expectEqual(0, process.get(17, 1).value);
+    try testing.expectEqual(0, process.get(17, 1).last_error.?);
+    try testing.expectEqual(87, process.get(17, 0).last_error.?);
+    var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    const denied = try process.allocate(failing.allocator(), 17, 0);
+    try testing.expectEqual(0xffffffff, denied.value);
+    try testing.expectEqual(8, denied.last_error.?);
+    try testing.expectEqual(0, process.threads.items.len);
+    for ([_]u64{ 1, 127, 128, 4079 }) |index| {
+        try testing.expectEqual(1, (try process.set(testing.allocator, 17, index, 0xfedcba9876543210)).value);
+        try testing.expectEqual(0xfedcba9876543210, process.get(17, index).value);
+        try testing.expectEqual(0, process.get(23, index).value);
+    }
+    for (1..fls.limit) |index| try testing.expectEqual(index, (try process.allocate(testing.allocator, 17, 0)).value);
+    const exhausted = try process.allocate(testing.allocator, 17, 0);
+    try testing.expectEqual(0xffffffff, exhausted.value);
+    try testing.expectEqual(8, exhausted.last_error.?);
+    try testing.expectEqual(0xfedcba9876543210, process.get(17, 1).value);
+    try testing.expectEqual(87, (try process.set(testing.allocator, 17, fls.limit, 11)).last_error.?);
+    try testing.expectEqual(1, (try process.set(testing.allocator, 23, 1, 0x1234567887654321)).value);
+    var no_callbacks = struct {
+        pub fn runCallback(_: *@This(), _: u64, _: []const u64, _: []const u8) vm.rt.Error!u64 {
+            @panic("A null FLS destructor must not be called");
+        }
+    }{};
+    try testing.expectEqual(1, (try process.free(&no_callbacks, 1)).value);
+    try testing.expectEqual(0, process.get(17, 1).value);
+    try testing.expectEqual(0, process.get(23, 1).value);
+    try testing.expectEqual(87, (try process.free(&no_callbacks, 1)).last_error.?);
+    try testing.expectEqual(1, (try process.allocate(testing.allocator, 17, 0)).value);
+}
+
 test "module file names preserve UTF-16 boundaries and leave trailing memory unchanged" {
     const lookup = @import("lookup.zig");
     var machine = vm.Context.init(testing.allocator);

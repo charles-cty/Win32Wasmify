@@ -12,12 +12,28 @@ IMPORT void WINAPI SetLastError(DWORD);
 IMPORT HANDLE WINAPI GetStdHandle(DWORD);
 IMPORT BOOL WINAPI WriteFile(HANDLE, const void*, DWORD, DWORD*, void*);
 IMPORT BOOL WINAPI SetConsoleCtrlHandler(BOOL (WINAPI*)(DWORD), BOOL);
+IMPORT DWORD WINAPI FlsAlloc(void (WINAPI*)(void*));
+IMPORT BOOL WINAPI FlsFree(DWORD);
+IMPORT void* WINAPI FlsGetValue(DWORD);
+IMPORT BOOL WINAPI FlsSetValue(DWORD, void*);
 
 static volatile DWORD received, failure, order;
 static DWORD main_thread;
 static DWORD main_process;
 static DWORD previous_thread;
 static ULONG64 main_teb;
+static DWORD fls_index;
+static volatile DWORD cleaned;
+
+static void WINAPI cleanup(void* value)
+{
+    if (GetCurrentThreadId() == main_thread) {
+        if (value != (void*)0x1234 || FlsGetValue(fls_index)) failure = 10;
+    } else {
+        if (value != (void*)0x4567 || FlsGetValue(fls_index) != value) failure = 11;
+        ++cleaned;
+    }
+}
 
 static ULONG64 current_teb(void)
 {
@@ -57,6 +73,7 @@ __declspec(dllexport) BOOL WINAPI second(DWORD event)
     if (((volatile DWORD*)(__UINTPTR_TYPE__)teb)[8] != main_process) failure = 9;
 #endif
     previous_thread = thread;
+    if (FlsGetValue(fls_index) || GetLastError() || !FlsSetValue(fls_index, (void*)0x4567)) failure = 12;
     SetLastError(0x456u);
     order = 1;
     return 0;
@@ -67,16 +84,20 @@ int entry(void)
     main_thread = GetCurrentThreadId();
     main_process = GetCurrentProcessId();
     main_teb = current_teb();
+    fls_index = FlsAlloc(cleanup);
+    if (fls_index == (DWORD)-1 || !FlsSetValue(fls_index, (void*)0x1234)) return 13;
     if (!SetConsoleCtrlHandler(first, 1) || !SetConsoleCtrlHandler(second, 1)) return 4;
     SetLastError(0x123u);
     emit("WANI-CONTROL-READY\r\n", 20);
-    while (!received) {}
+    while (!received || !cleaned) {}
     if (order != 2 || GetLastError() != 0x123u || current_teb() != main_teb) return 5;
+    if (FlsGetValue(fls_index) != (void*)0x1234) return 14;
     order = 0;
     emit("WANI-CONTROL-AGAIN\r\n", 20);
-    while (received != 2) {}
+    while (received != 2 || cleaned != 2) {}
     if (failure || order != 2) return 6;
     if (!SetConsoleCtrlHandler(second, 0) || !SetConsoleCtrlHandler(first, 0)) return 7;
+    if (!FlsFree(fls_index)) return 15;
     emit("WANI-CONTROL-PASSED\r\n", 21);
     return failure ? 8 : 0;
 }

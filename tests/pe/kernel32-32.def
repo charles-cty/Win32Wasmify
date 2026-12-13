@@ -29,3 +29,6 @@ EXPORTS
     LoadLibraryExW@12
     FreeLibrary@4
     SetUnhandledExceptionFilter@4
+    FlsAlloc@4
+    FlsSetValue@8
+    FlsGetValue@4

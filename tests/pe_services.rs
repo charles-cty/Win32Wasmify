@@ -7,6 +7,7 @@ fn guest_tls_and_math_error_records_use_the_guest_layout() {
     fs::create_dir_all(&directory).unwrap();
     for name in [
         "tls.zig",
+        "fls.zig",
         "matherr.zig",
         "callback.zig",
         "abi.zig",

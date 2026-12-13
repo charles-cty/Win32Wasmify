@@ -18,6 +18,10 @@ pub const Api = enum {
     tls_free,
     tls_get_value,
     tls_set_value,
+    fls_alloc,
+    fls_free,
+    fls_get_value,
+    fls_set_value,
     set_user_matherr,
     set_last_error,
     exit_process,
@@ -397,6 +401,20 @@ pub const Bridge = struct {
                 var bytes: [4]u8 = undefined;
                 try machine.memory.readInto(self.last_error_address, &bytes, false);
                 return std.mem.readInt(u32, &bytes, .little);
+            },
+            .fls_alloc, .fls_free, .fls_get_value, .fls_set_value => {
+                try self.lockLoader();
+                defer self.unlockLoader();
+                const slots = &self.loader.?.fls;
+                const result = switch (api) {
+                    .fls_alloc => try slots.allocate(self.allocator, self.thread_base, args[0]),
+                    .fls_free => try slots.free(self, args[0]),
+                    .fls_get_value => slots.get(self.thread_base, args[0]),
+                    .fls_set_value => try slots.set(self.allocator, self.thread_base, args[0], args[1]),
+                    else => unreachable,
+                };
+                if (result.last_error) |code| try self.setLastError(machine, code);
+                return result.value;
             },
             .set_last_error => {
                 try self.setLastError(machine, @intCast(args[0]));

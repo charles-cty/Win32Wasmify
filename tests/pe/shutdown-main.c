@@ -1,5 +1,15 @@
 #include "dynamic.h"
 API void __stdcall ExitProcess(u32);
+API u32 __stdcall FlsAlloc(void (__stdcall *)(void*));
+API int __stdcall FlsSetValue(u32, void*);
+API void* __stdcall FlsGetValue(u32);
+static u32 fls_index;
+static volatile u32 cleaned;
+static void __stdcall cleanup(void* value) {
+    require(value == (void*)(uptr)0x9137 && FlsGetValue(fls_index) == value && !cleaned);
+    require(FlsSetValue(fls_index, (void*)(uptr)0x99));
+    ++cleaned;
+}
 #ifdef WITH_LOG
 API void* __stdcall GetStdHandle(u32);
 #endif
@@ -13,6 +23,7 @@ API int __stdcall CloseHandle(void*);
 
 static volatile u32 count;
 __declspec(dllexport) void record(u32 tag, u32 reason, void* reserved) {
+    if (reason != 1) require(cleaned == 1);
     static const u32 expected[] = {
         1110, 1210, 2110, 2210,
 #ifdef WITH_EXIT
@@ -48,6 +59,8 @@ __declspec(dllexport) void record(u32 tag, u32 reason, void* reserved) {
 }
 
 int entry(void) {
+    fls_index = FlsAlloc(cleanup);
+    require(fls_index != ~0u && FlsSetValue(fls_index, (void*)(uptr)0x9137));
     typedef u32 (*Value)(void);
     void* module = LoadLibraryA("shutdown-plugin.dll");
     require(module != 0 && count == 4);

@@ -107,6 +107,7 @@ pub fn process(context: *flow.Context, guest64: bool, modules: []const Module, s
         break :exit exit_code.* orelse return error.InvalidModel;
     };
     if (comptime profile.uses_sdk) wani_pe_shutdown_controls();
+    if (bridge) |imports| try cleanupFls(context, imports, stack_top);
     if (bridge) |imports| try imports.lockLoader();
     defer if (bridge) |imports| imports.unlockLoader();
     if (!explicit_exit) {
@@ -127,6 +128,20 @@ pub fn threadNotify(context: *flow.Context, guest64: bool, modules: []const Modu
         counts.callbacks += try callbacks(context, guest64, modules[0], stack_top, reason);
         try detach(context, guest64, modules[1..], stack_top, reason, 0, true, counts);
     }
+}
+
+pub fn cleanupFls(context: *flow.Context, bridge: *@import("imports.zig").Bridge, stack_top: u64) v.Error!void {
+    try bridge.lockLoader();
+    defer bridge.unlockLoader();
+    const Caller = struct {
+        context: *flow.Context,
+        guest64: bool,
+        stack_top: u64,
+        pub fn invoke(self: @This(), address: u64, value: u64) v.Error!void {
+            _ = try @import("startup.zig").invoke(self.context, self.guest64, address, self.stack_top, &.{value});
+        }
+    };
+    try bridge.loader.?.fls.cleanup(bridge.allocator, bridge.thread_base, Caller{ .context = context, .guest64 = bridge.guest64, .stack_top = stack_top });
 }
 
 fn readPointer(cpu: *X86, guest64: bool, address: u64) v.Error!u64 {

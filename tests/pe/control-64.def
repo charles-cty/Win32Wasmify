@@ -7,3 +7,7 @@ SetLastError
 GetStdHandle
 WriteFile
 SetConsoleCtrlHandler
+FlsAlloc
+FlsFree
+FlsGetValue
+FlsSetValue

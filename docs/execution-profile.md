@@ -111,6 +111,14 @@ Dynamic TLS uses a separate process index set. Each thread keeps its first
 Allocation and release clear the slot in every live TEB under the loader lock.
 A successful `TlsGetValue` clears LastError even when the slot contains zero.
 
+FLS uses process indices 1 through 4,079 and values owned by each executor
+thread. Freeing an index clears values before running its callbacks on the
+calling thread, including values from other live threads. A callback that
+restores a value causes another free callback. Thread-exit callbacks can read
+their current value; it is cleared after that invocation. Cleanup runs before
+DLL thread or process detach notifications. Fiber switching is outside this
+execution profile.
+
 `__setusermatherr` installs a cdecl callback in the current CRT domain.
 A null pointer removes it. When Wine reports a math error, the bridge copies
 the name and a guest-width `_exception` to the callback stack. It copies the

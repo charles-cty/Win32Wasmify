@@ -68,6 +68,7 @@ fn emit_runtime(directory: &Path, profile: Profile) -> Result<(), Box<dyn std::e
     for (name, source) in [
         ("support.zig", include_str!("../runtime/support.zig")),
         ("allocation.zig", include_str!("../runtime/allocation.zig")),
+        ("fls.zig", include_str!("../runtime/fls.zig")),
         ("control.zig", include_str!("../runtime/control.zig")),
         ("number.zig", include_str!("../runtime/number.zig")),
         (

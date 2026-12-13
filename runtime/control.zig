@@ -113,6 +113,10 @@ fn create(process: *Process) v.Error!*Thread {
     errdefer _ = thread.bridge.selectLastError(thread.previous_error);
     try startup.threadNotify(&thread.execution, guest64, process.modules, thread.stack_top, 2, &thread.counts);
     try thread.bridge.notifyLoaded(&thread.execution, 2, 0, true);
+    // External callbacks need a readable caller return slot after notifications.
+    const caller_stack = thread.stack_top - @as(u64, if (guest64) 40 else 4);
+    try pointer(&thread.cpu, guest64, caller_stack, process.config.stop);
+    try thread.cpu.configure("rsp", caller_stack);
     manager.thread_base = thread.previous_base;
     if (LdrUnlockLoaderLock(0, cookie) != 0) @trap();
     return thread;
@@ -137,6 +141,7 @@ fn leave(context: *anyopaque) callconv(.c) void {
     const thread: *Thread = @ptrCast(@alignCast(context));
     var cookie: usize = 0;
     if (LdrLockLoaderLock(0, null, &cookie) != 0) @trap();
+    startup.cleanupFls(&thread.execution, &thread.bridge, thread.stack_top) catch ExitProcess(1);
     thread.bridge.notifyLoaded(&thread.execution, 3, 0, true) catch ExitProcess(1);
     startup.threadNotify(&thread.execution, thread.process.config.guest64, thread.process.modules, thread.stack_top, 3, &thread.counts) catch ExitProcess(1);
     thread.bridge.loader.?.thread_base = thread.previous_base;

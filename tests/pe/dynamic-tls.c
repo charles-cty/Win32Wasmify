@@ -8,9 +8,47 @@ IMPORT int __stdcall TlsSetValue(DWORD, void*);
 IMPORT DWORD __stdcall GetLastError(void);
 IMPORT void __stdcall SetLastError(DWORD);
 IMPORT int __stdcall IsDebuggerPresent(void);
+typedef void (__stdcall *Destructor)(void*);
+IMPORT DWORD __stdcall FlsAlloc(Destructor);
+IMPORT int __stdcall FlsFree(DWORD);
+IMPORT void* __stdcall FlsGetValue(DWORD);
+IMPORT int __stdcall FlsSetValue(DWORD, void*);
 typedef int (__cdecl *Handler)(void*);
 IMPORT void __cdecl __setusermatherr(Handler);
 static volatile int called;
+static DWORD fls_index;
+static volatile int cleaned;
+static volatile int bad_cleanup;
+
+static void __stdcall destructor(void* value)
+{
+    ++cleaned;
+    if (FlsGetValue(fls_index) || GetLastError() || (word)value != (cleaned == 1 ? 17u : 99u)) bad_cleanup = 1;
+    if (cleaned == 1 && !FlsSetValue(fls_index, (void*)(word)99)) bad_cleanup = 1;
+}
+
+static int check_fls(void)
+{
+    if (FlsGetValue(0) || GetLastError() != 87 || FlsSetValue(4080, 0) || GetLastError() != 87) return 31;
+    SetLastError(555);
+    fls_index = FlsAlloc(destructor);
+    if (!fls_index || fls_index == ~0u || GetLastError() != 555) return 32;
+    if (FlsGetValue(fls_index) || GetLastError()) return 33;
+    SetLastError(555);
+    if (!FlsSetValue(fls_index, (void*)(word)17) || GetLastError() != 555 ||
+        !FlsFree(fls_index) || cleaned != 2 || bad_cleanup) return 34;
+    if (FlsFree(fls_index) || GetLastError() != 87) return 35;
+    const unsigned long long pattern = 0xfedcba9876543210ULL;
+    word value = (word)pattern;
+    if (!FlsSetValue(fls_index, (void*)value) || (word)FlsGetValue(fls_index) != value || GetLastError()) return 36;
+    DWORD reused = FlsAlloc(0);
+    if (reused != fls_index || (word)FlsGetValue(reused) != value) return 37;
+    if (!FlsFree(reused) || FlsGetValue(reused) || GetLastError()) return 38;
+    SetLastError(555);
+    if (!FlsSetValue(4079, (void*)value) || GetLastError() != 555 ||
+        (word)FlsGetValue(4079) != value || GetLastError()) return 39;
+    return FlsSetValue(4079, 0) ? 0 : 40;
+}
 
 static int __cdecl handler(void* record)
 {
@@ -50,5 +88,7 @@ int entry(void)
     if (next != index || TlsGetValue(next) || GetLastError()) return 27;
     if (TlsGetValue(1088) || GetLastError() != 87) return 28;
     if (TlsSetValue(~0u, (void*)value) || GetLastError() != 87) return 29;
-    return TlsFree(next) ? 13 : 30;
+    if (!TlsFree(next)) return 30;
+    int fls = check_fls();
+    return fls ? fls : 13;
 }

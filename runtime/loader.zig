@@ -80,6 +80,7 @@ pub const Manager = struct {
     views: std.ArrayList(lookup.Module) = .empty,
     transactions: std.ArrayList(Transaction) = .empty,
     dynamic_tls: @import("tls.zig").Process,
+    fls: @import("fls.zig").Process = .{},
     tls_slots: [1024]bool = @splat(false),
     sequence: u64 = 0,
     callbacks: u64 = 0,
@@ -110,6 +111,7 @@ pub const Manager = struct {
     }
 
     pub fn deinit(self: *Manager) void {
+        self.fls.deinit(self.allocator);
         self.dynamic_tls.threads.deinit(self.allocator);
         for (self.transactions.items) |*transaction| transaction.deinit(self.allocator);
         self.transactions.deinit(self.allocator);

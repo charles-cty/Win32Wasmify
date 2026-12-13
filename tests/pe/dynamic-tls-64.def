@@ -5,5 +5,9 @@ EXPORTS
     TlsFree
     TlsGetValue
     TlsSetValue
+    FlsAlloc
+    FlsFree
+    FlsGetValue
+    FlsSetValue
     GetLastError
     SetLastError
