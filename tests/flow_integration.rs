@@ -29,7 +29,9 @@ fn generated_dispatch_preserves_execution_boundaries_without_tail_calls() {
     fs::copy(root.join("runtime/flow.zig"), directory.join("flow.zig")).unwrap();
     // Interleaved owners force the runtime to route each exact address,
     // including across a predicted edge and after a nested call.
-    let owners = [(16, 0), (17, 1), (32, 0), (33, 1)].into_iter().collect();
+    let owners = [(16, (0, 5)), (17, (1, 0)), (32, (0, 0)), (33, (1, 13))]
+        .into_iter()
+        .collect();
     win32wasmify::flow::write_index(
         fs::File::create(directory.join("dispatch.bin")).unwrap(),
         &owners,

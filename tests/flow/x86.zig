@@ -15,8 +15,14 @@ pub const X86 = struct {
         _ = try model.advance(&self.machine);
     }
 
-    pub fn stepKnown(self: *X86, address: u64, instruction: model.Unit) Error!void {
-        if (self.machine.pc != address) return error.Capability;
+    pub fn stepKnown(self: *X86, address: u64, instruction: model.Unit, offset: u32) Error!void {
+        const expected: u32 = switch (address) {
+            16 => 5,
+            17, 32 => 0,
+            33 => 13,
+            else => return error.Capability,
+        };
+        if (offset != expected or self.machine.pc != address) return error.Capability;
         if (!try instruction(&self.machine)) try self.step();
     }
 

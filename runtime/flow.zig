@@ -36,10 +36,10 @@ const std = @import("std");
 const model = @import("semantics.zig");
 
 // Keep the binary index as data, including in debug builds. Only the unit
-// table contains function references. Unit-local switches check the exact PC.
+// table contains function references. Each unit selects a handler by its local tag.
 const Index = struct {
     bytes: []const u8,
-    const stride = 16;
+    const stride = 20;
 
     fn address(self: Index, i: usize) u64 {
         return std.mem.readInt(u64, self.bytes[i * stride ..][0..8], .little);
@@ -79,8 +79,9 @@ pub fn dispatch(context: *Context, bytes: []const u8, comptime regions: bool) vo
         const record = bytes[i * Index.stride ..][0..Index.stride];
         const unit = std.mem.readInt(u32, record[8..12], .little);
         if (regions) predicted = std.mem.readInt(u32, record[12..16], .little);
+        const offset = std.mem.readInt(u32, record[16..20], .little);
         context.remaining -= 1;
-        context.cpu.stepKnown(context.pc, model.units[unit]) catch |failure| {
+        context.cpu.stepKnown(context.pc, model.units[unit], offset) catch |failure| {
             context.cpu.dispatchFailure(failure, context.pc) catch |unhandled| {
                 context.failure = unhandled;
                 return;

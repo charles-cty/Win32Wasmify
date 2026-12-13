@@ -55,8 +55,8 @@ pub const X86 = struct {
         if (self.faults) |hook| return hook.dispatch(hook.context, &self.machine, failure, address);
         return failure;
     }
-    pub noinline fn stepKnown(self: *X86, address: u64, unit: *const fn (*model.Context, u64) callconv(.c) u32) rt.Error!void {
-        if (try self.begin(address)) try self.complete(address, rt.entryResult(unit(&self.machine, address)));
+    pub noinline fn stepKnown(self: *X86, address: u64, unit: *const fn (*model.Context, u64, u32) callconv(.c) u32, offset: u32) rt.Error!void {
+        if (try self.begin(address)) try self.complete(address, rt.entryResult(unit(&self.machine, address, offset)));
     }
     fn complete(self: *X86, address: u64, result: rt.Error!bool) rt.Error!void {
         const known = result catch |failure| {

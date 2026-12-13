@@ -795,3 +795,28 @@ pub fn templateStatus(result: Error!void) u32 {
 pub fn templateResult(status: u32) Error!void {
     if (status != 0) return statusError(status);
 }
+
+/// Address-specific data for an AOT entry. Scalar words appear in state
+/// write order followed by continuation argument order and the byte guard.
+pub const Site = struct {
+    address: u64,
+    bytes: []const u8,
+
+    pub fn init(address: u64, data: []const u8, offset: u32) Site {
+        return .{ .address = address, .bytes = data[offset..] };
+    }
+
+    pub fn tag(self: Site) u32 {
+        return std.mem.readInt(u32, self.bytes[0..4], .little);
+    }
+
+    pub fn word(self: Site, comptime index: usize) u64 {
+        const start = 4 + index * 8;
+        return std.mem.readInt(u64, self.bytes[start..][0..8], .little);
+    }
+
+    pub fn matches(self: Site, ctx: anytype, comptime words: usize, comptime length: usize) bool {
+        const start = 4 + words * 8;
+        return ctx.memory.matches(self.address, self.bytes[start..][0..length]);
+    }
+};

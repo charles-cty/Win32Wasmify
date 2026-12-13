@@ -42,6 +42,8 @@ impl Default for Budget {
 #[derive(Serialize)]
 pub(crate) struct Unit {
     entries: usize,
+    handlers: usize,
+    payload_bytes: usize,
     slots_before_sharing: usize,
     slots: usize,
     functions: usize,
@@ -156,7 +158,7 @@ fn plan<'a>(
 struct Output<'a> {
     directory: &'a std::path::Path,
     trace: bool,
-    owners: BTreeMap<u64, u32>,
+    owners: BTreeMap<u64, (u32, u32)>,
     flushed_slots: usize,
 }
 
@@ -180,31 +182,39 @@ impl Output<'_> {
         }
         metrics.specialization_peak_rss_kib = peak_rss_kib();
         let start = Instant::now();
+        let layout = crate::unit::Layout::new(batch.unit, &batch.program, &batch.entries)?;
         let module = crate::direct::generate(
             &batch.program,
             &batch.entries,
             self.trace,
             metrics,
-            Some(batch.unit),
+            Some(&layout),
         )?;
         metrics.lowering_us += start.elapsed().as_micros();
         metrics.lowering_peak_rss_kib = peak_rss_kib();
         let start = Instant::now();
         let path = self.directory.join(format!("unit_{}.zig", batch.unit));
         crate::zig::write_module(&path, &module)?;
+        std::fs::write(path.with_extension("bin"), &layout.bytes)?;
         let bytes = std::fs::metadata(path)?.len();
         metrics.printing_us += start.elapsed().as_micros();
         metrics.zig_bytes += bytes;
         metrics.units.push(Unit {
             entries: batch.entries.len(),
+            handlers: layout.handlers.len(),
+            payload_bytes: layout.bytes.len(),
             slots_before_sharing: batch.slots - self.flushed_slots,
             functions: functions.len(),
             slots,
             zig_bytes: bytes,
         });
         let unit = u32::try_from(batch.unit)?;
-        self.owners
-            .extend(batch.entries.keys().map(|&pc| (pc, unit)));
+        self.owners.extend(
+            layout
+                .offsets
+                .into_iter()
+                .map(|(pc, offset)| (pc, (unit, offset))),
+        );
         self.flushed_slots = batch.slots;
         batch.finish_unit();
         Ok(())

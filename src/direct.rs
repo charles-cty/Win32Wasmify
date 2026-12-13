@@ -800,7 +800,7 @@ pub(crate) fn generate(
     entries: &BTreeMap<u64, crate::translate::Entry>,
     trace: bool,
     metrics: &mut crate::aot::Metrics,
-    unit: Option<usize>,
+    layout: Option<&crate::unit::Layout>,
 ) -> Result<Module> {
     let mut compiler = Compiler {
         program,
@@ -959,25 +959,38 @@ pub(crate) fn generate(
         module.functions.push(generated);
     }
     metrics.dag_steps += specialization_steps;
-    module.bindings.push(Binding {
-        name: "entry_addresses".into(),
-        public: true,
-        value: E::AddressOf(Box::new(
-            E::Tuple(
-                entries
-                    .keys()
-                    .map(|address| E::Integer((*address).into()))
-                    .collect(),
-            )
-            .as_type(T::Array(entries.len(), Box::new(T::Unsigned(64)))),
-        )),
-    });
+    if layout.is_none() {
+        module.bindings.push(Binding {
+            name: "entry_addresses".into(),
+            public: true,
+            value: E::AddressOf(Box::new(
+                E::Tuple(
+                    entries
+                        .keys()
+                        .map(|address| E::Integer((*address).into()))
+                        .collect(),
+                )
+                .as_type(T::Array(entries.len(), Box::new(T::Unsigned(64)))),
+            )),
+        });
+    }
+    let site = || ("site".into(), T::Named(vec!["rt".into(), "Site".into()]));
     let mut dispatch = vec![S::Discard(E::AddressOf(Box::new(context())))];
     let mut dispatch_arms = Vec::new();
     let mut emitted = std::collections::BTreeSet::new();
     let mut guards = std::collections::HashMap::<_, String>::new();
     let rip = program.find("rip");
     for entry in entries.values() {
+        let handler = match layout {
+            Some(layout) => {
+                let Some(handler) = layout.handlers.get(&entry.address) else {
+                    continue;
+                };
+                Some(handler)
+            }
+            None => None,
+        };
+        let packed = handler.is_some_and(|handler| handler.packed);
         let wrapper_name = format!("instruction_{:x}", entry.address);
         let mut body = Vec::new();
         compiler.locals.clear();
@@ -1065,38 +1078,58 @@ pub(crate) fn generate(
                     "equal",
                     vec![
                         compiler.variable(pc),
-                        compiler.literal(&compiler.globals[&pc], &entry.inputs[&pc])?,
+                        if packed {
+                            member(id("site"), "address")
+                        } else {
+                            compiler.literal(&compiler.globals[&pc], &entry.inputs[&pc])?
+                        },
                     ],
                 ))),
                 body: vec![S::Return(E::Bool(false))],
             });
         }
-        let mut fetches = entry.fetches.iter().peekable();
-        while let Some((&address, &byte)) = fetches.next() {
-            let mut bytes = vec![E::Integer(byte.into())];
-            while let Some((&next, &value)) = fetches.peek().copied() {
-                if address.checked_add(bytes.len() as u64) != Some(next) {
-                    break;
-                }
-                bytes.push(E::Integer(value.into()));
-                fetches.next();
-            }
+        if packed {
+            let words = entry.writes.len() + entry.operands.len();
             body.push(S::If {
                 condition: E::BoolNot(Box::new(call(
-                    member(member(context(), "memory"), "matches"),
-                    vec![
-                        E::Integer(address.into()),
-                        E::AddressOf(Box::new(E::Tuple(bytes))),
-                    ],
+                    member(id("site"), "matches"),
+                    vec![context(), natural(words), natural(entry.fetches.len())],
                 ))),
                 body: vec![S::Return(E::Bool(false))],
             });
+        } else {
+            let mut fetches = entry.fetches.iter().peekable();
+            while let Some((&address, &byte)) = fetches.next() {
+                let mut bytes = vec![E::Integer(byte.into())];
+                while let Some((&next, &value)) = fetches.peek().copied() {
+                    if address.checked_add(bytes.len() as u64) != Some(next) {
+                        break;
+                    }
+                    bytes.push(E::Integer(value.into()));
+                    fetches.next();
+                }
+                body.push(S::If {
+                    condition: E::BoolNot(Box::new(call(
+                        member(member(context(), "memory"), "matches"),
+                        vec![
+                            E::Integer(address.into()),
+                            E::AddressOf(Box::new(E::Tuple(bytes))),
+                        ],
+                    ))),
+                    body: vec![S::Return(E::Bool(false))],
+                });
+            }
         }
-        for (symbol, literal) in &entry.writes {
-            body.extend(compiler.store(
-                &Location::Variable(*symbol),
-                compiler.literal(&compiler.globals[symbol], literal)?,
-            )?);
+        let payload = |index: usize, ty: &Type, value: &Value| -> Result<E> {
+            if packed {
+                Ok(call(member(id("site"), "word"), vec![natural(index)]).cast(typed(ty)))
+            } else {
+                compiler.literal(ty, value)
+            }
+        };
+        for (index, (symbol, literal)) in entry.writes.iter().enumerate() {
+            let value = payload(index, &compiler.globals[symbol], literal)?;
+            body.extend(compiler.store(&Location::Variable(*symbol), value)?);
         }
         for event in entry.events.iter().filter(|_| trace) {
             body.push(S::Evaluate(attempt(call(
@@ -1105,18 +1138,22 @@ pub(crate) fn generate(
             ))));
         }
         let mut arguments = vec![context()];
-        for value in &entry.operands {
-            arguments.push(compiler.literal(&Type::Bits(value.bits()?.width), value)?);
+        for (index, value) in entry.operands.iter().enumerate() {
+            arguments.push(payload(
+                entry.writes.len() + index,
+                &Type::Bits(value.bits()?.width),
+                value,
+            )?);
         }
         if let Some(source) = entry.register {
             arguments.push(compiler.variable(source));
         }
         let local = name("f", entry.function);
-        if let Some(unit) = unit {
+        if let Some(layout) = layout {
             body.push(crate::unit::invoke(
                 &mut module,
                 &mut emitted,
-                unit,
+                layout.unit,
                 entry,
                 entry.register.map(|source| &compiler.globals[&source]),
                 local,
@@ -1133,19 +1170,20 @@ pub(crate) fn generate(
             ))));
         }
         body.push(S::Return(E::Bool(true)));
-        module.bindings.push(Binding {
-            name: format!("entry_{:x}", entry.address),
-            public: true,
-            value: id(&wrapper_name),
-        });
+        let mut parameters = vec![(
+            "ctx".into(),
+            T::Pointer(Box::new(T::Named(vec!["Context".into()]))),
+        )];
+        let mut arguments = vec![context()];
+        if packed {
+            parameters.push(site());
+            arguments.push(id("site"));
+        }
         module.functions.push(Function {
             name: wrapper_name.clone(),
             exported: false,
             c_calling_convention: false,
-            parameters: vec![(
-                "ctx".into(),
-                T::Pointer(Box::new(T::Named(vec!["Context".into()]))),
-            )],
+            parameters,
             result: T::ErrorUnion(
                 Box::new(T::Named(vec!["rt".into(), "Error".into()])),
                 Box::new(T::Bool),
@@ -1153,13 +1191,19 @@ pub(crate) fn generate(
             body,
         });
         dispatch_arms.push((
-            Some(E::Integer(entry.address.into())),
-            vec![S::Return(attempt(call(id(&wrapper_name), vec![context()])))],
+            Some(E::Integer(
+                handler.map_or(entry.address, |h| u64::from(h.tag)).into(),
+            )),
+            vec![S::Return(attempt(call(id(&wrapper_name), arguments)))],
         ));
     }
     dispatch_arms.push((None, vec![S::Return(E::Bool(false))]));
     dispatch.push(S::Switch {
-        value: id("address"),
+        value: if layout.is_some() {
+            call(member(id("site"), "tag"), vec![])
+        } else {
+            id("address")
+        },
         arms: dispatch_arms,
     });
     module.functions.push(Function {
@@ -1171,7 +1215,11 @@ pub(crate) fn generate(
                 "ctx".into(),
                 T::Pointer(Box::new(T::Named(vec!["Context".into()]))),
             ),
-            ("address".into(), T::Unsigned(64)),
+            if layout.is_some() {
+                site()
+            } else {
+                ("address".into(), T::Unsigned(64))
+            },
         ],
         result: T::ErrorUnion(
             Box::new(T::Named(vec!["rt".into(), "Error".into()])),
@@ -1216,8 +1264,8 @@ pub(crate) fn generate(
         public: true,
         value: id("initializeState"),
     });
-    if let Some(unit) = unit {
-        crate::unit::export(&mut module, unit);
+    if let Some(layout) = layout {
+        crate::unit::export(&mut module, layout.unit);
     }
     module.bindings.extend(compiler.extra_bindings);
     module.functions.extend(compiler.extra_functions);
