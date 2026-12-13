@@ -13,6 +13,18 @@ API int __stdcall DuplicateHandle(void*, void*, void*, void**, u32, int, u32);
 API u32 __stdcall FlsAlloc(void (__stdcall *)(void*));
 API int __stdcall FlsSetValue(u32, void*);
 API void* __stdcall FlsGetValue(u32);
+API void* __stdcall FlsGetValue2(u32);
+API void __stdcall SetLastError(u32);
+API u32 __stdcall GetLastError(void);
+struct Critical { void* debug; int lock, recursion; void* owner; void* semaphore; uptr spin; };
+API int __stdcall InitializeCriticalSectionEx(struct Critical*, u32, u32);
+API void __stdcall EnterCriticalSection(struct Critical*);
+API int __stdcall TryEnterCriticalSection(struct Critical*);
+API void __stdcall LeaveCriticalSection(struct Critical*);
+API void __stdcall DeleteCriticalSection(struct Critical*);
+API u32 __stdcall SetCriticalSectionSpinCount(struct Critical*, u32);
+API void* __stdcall CreateEventA(void*, int, int, const char*);
+API int __stdcall SetEvent(void*);
 API void* __stdcall LoadLibraryA(const char*);
 API void* __stdcall GetModuleHandleA(const char*);
 API void* __stdcall GetProcAddress(void*, const char*);
@@ -40,6 +52,8 @@ static u32 primary, slot;
 static void* primary_handle;
 static volatile u32 cleaned, dll_attached, dll_detached;
 static volatile u32 primary_detached;
+static struct {u32 before; struct Critical value; u32 after;} critical;
+static void* attempted;
 u32 _tls_index = ~0u;
 __attribute__((section(".tls$AAA"), used)) static unsigned char template[4] = {0x91, 0x37};
 
@@ -80,6 +94,17 @@ __declspec(dllexport) u32 __stdcall worker(void* argument)
 {
     require(argument == (void*)(uptr)0x9137 && GetCurrentThreadId() != primary && local_tls()[2] == 29);
     require(!FlsGetValue(slot) && FlsSetValue(slot, (void*)(uptr)23));
+    SetLastError(0x7139);
+    require(FlsGetValue2(slot) == (void*)(uptr)23 && GetLastError() == 0x7139);
+#if THREAD_MODE == 6
+    require(!TryEnterCriticalSection(&critical.value));
+    require(SetEvent(attempted));
+    EnterCriticalSection(&critical.value);
+    require(critical.value.recursion == 1 && critical.value.owner == (void*)(uptr)GetCurrentThreadId());
+    require(TryEnterCriticalSection(&critical.value) && critical.value.recursion == 2);
+    LeaveCriticalSection(&critical.value);
+    LeaveCriticalSection(&critical.value);
+#endif
 #if THREAD_MODE == 2
     u32 code;
     require(WaitForSingleObject(primary_handle, ~0u) == 0);
@@ -102,6 +127,25 @@ int entry(void)
     require(local_tls()[2] == 63);
     slot = FlsAlloc(cleanup);
     require(slot != ~0u && FlsSetValue(slot, (void*)(uptr)11));
+    SetLastError(0x7139);
+    require(FlsGetValue2(slot) == (void*)(uptr)11 && GetLastError() == 0x7139);
+    require(!FlsGetValue2(0) && GetLastError() == 0x7139);
+    require(!FlsGetValue2(4080) && GetLastError() == 0x7139);
+    require(!FlsGetValue2(~0u) && GetLastError() == 0x7139);
+#if THREAD_MODE == 6
+    critical.before = 0x9137;
+    critical.after = 0x7139;
+    attempted = CreateEventA(0, 0, 0, 0);
+    require(attempted != 0);
+    require(!InitializeCriticalSectionEx(&critical.value, 4000, 0x11000000) && GetLastError() == 87);
+    SetLastError(0x7139);
+    require(InitializeCriticalSectionEx(&critical.value, 4000, 0x01000000) && GetLastError() == 0x7139);
+    require(critical.value.lock == -1 && critical.value.recursion == 0 && !critical.value.owner);
+    require(SetCriticalSectionSpinCount(&critical.value, 29) == 4000);
+    require(critical.value.spin == 0x0100001d);
+    EnterCriticalSection(&critical.value);
+    require(TryEnterCriticalSection(&critical.value) && critical.value.recursion == 2);
+#endif
     typedef u32 (__stdcall *Worker)(void*);
     Worker target = worker;
 #if THREAD_MODE == 2
@@ -121,6 +165,12 @@ int entry(void)
     void* thread = CreateThread(0, 0, target, (void*)(uptr)0x9137, 4, &id);
     require(thread && id != primary && WaitForSingleObject(thread, 0) == 258);
     require(GetExitCodeThread(thread, &code) && code == 259 && ResumeThread(thread) == 1);
+#if THREAD_MODE == 6
+    require(WaitForSingleObject(attempted, ~0u) == 0);
+    LeaveCriticalSection(&critical.value);
+    require(critical.value.recursion == 1 && WaitForSingleObject(thread, 0) == 258);
+    LeaveCriticalSection(&critical.value);
+#endif
 #if THREAD_MODE == 2
     ExitThread(17);
 #endif
@@ -135,6 +185,15 @@ int entry(void)
     require(code == 37 && cleaned == 1);
 #endif
     require(FlsGetValue(slot) == (void*)(uptr)11 && CloseHandle(thread));
+#if THREAD_MODE == 6
+    require(critical.before == 0x9137 && critical.after == 0x7139 && CloseHandle(attempted));
+    DeleteCriticalSection(&critical.value);
+    require(InitializeCriticalSectionEx(&critical.value, 0, 0x10000000));
+    require(critical.value.debug != 0 && critical.value.debug != (void*)(uptr)~(uptr)0);
+    require(*(uptr*)((unsigned char*)critical.value.debug + sizeof(uptr)) == (uptr)&critical.value);
+    DeleteCriticalSection(&critical.value);
+    require(critical.before == 0x9137 && critical.after == 0x7139);
+#endif
     return 13;
 }
 #endif

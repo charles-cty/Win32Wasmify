@@ -7,7 +7,7 @@ for width in 32 64; do
     library="build/fixtures/thread-kernel$width.lib"
     zig dlltool -k -m "$machine" -d "tests/pe/kernel32-$width.def" -l "$library"
     flags=(-target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -mno-sse -mno-sse2 -O1 -nostdlib)
-    for mode in 0 1 2 3 4 5; do
+    for mode in 0 1 2 3 4 5 6; do
         zig cc "${flags[@]}" -DTHREAD_MODE="$mode" tests/pe/thread.c "$library" \
             -Wl,-e,entry -o "build/fixtures/thread-$mode-$width.exe"
     done

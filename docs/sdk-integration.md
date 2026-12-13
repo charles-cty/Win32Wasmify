@@ -72,6 +72,9 @@ Synthetic PE images grow with their code and export data. Name and ordinal
 lookup use the same bindings as static imports. Static imports and local
 services receive AOT entries; other targets use host translation. Import entry
 lookup uses a binary search over guest addresses.
+`FlsGetValue2` reads the executor's FLS values and preserves LastError, including
+for invalid indices. The SDK critical-section adapter supports the PE32 record
+layout and native SDK layout through the same public API contracts.
 
 Floating control/status belongs to the machine's thread and is shared across
 CRT domains. SDK calls select the same raw record that Windows CONTEXT capture

@@ -21,6 +21,9 @@ pub const Api = enum {
     fls_alloc,
     fls_free,
     fls_get_value,
+    fls_get_value2,
+    initialize_critical_section,
+    rtl_initialize_critical_section,
     fls_set_value,
     exit_thread,
     free_library_and_exit_thread,
@@ -387,6 +390,19 @@ pub const Bridge = struct {
     fn invoke(self: *Bridge, machine: *vm.Context, binding: Binding, args: []const u64) v.Error!u64 {
         const api = binding.api;
         switch (api) {
+            .initialize_critical_section, .rtl_initialize_critical_section => {
+                const result = if (comptime profile.uses_sdk) try self.invokeSdk(machine, binding.sdk_id, args) else return error.Capability;
+                // SDK debug records have a guest-width layout and can be read
+                // by the application, including below reserved linear memory.
+                const success = if (api == .rtl_initialize_critical_section) @as(i32, @bitCast(@as(u32, @truncate(result)))) >= 0 else binding.result == .void or result != 0;
+                if (!success) return result;
+                const debug = try exceptions.pointer(machine, self.guest64, args[0]);
+                const absent: u64 = if (self.guest64) std.math.maxInt(u64) else std.math.maxInt(u32);
+                if (debug != 0 and debug != absent) {
+                    if (comptime @import("memory.zig").native64) try machine.memory.borrow(debug, if (self.guest64) 48 else 32);
+                }
+                return result;
+            },
             .is_debugger_present => {
                 const peb = try exceptions.pointer(machine, self.guest64, self.thread_base + @as(u64, if (self.guest64) 0x60 else 0x30));
                 var present: [1]u8 = undefined;
@@ -416,18 +432,18 @@ pub const Bridge = struct {
                 try machine.memory.readInto(self.last_error_address, &bytes, false);
                 return std.mem.readInt(u32, &bytes, .little);
             },
-            .fls_alloc, .fls_free, .fls_get_value, .fls_set_value => {
+            .fls_alloc, .fls_free, .fls_get_value, .fls_get_value2, .fls_set_value => {
                 try self.lockLoader();
                 defer self.unlockLoader();
                 const slots = &self.loader.?.fls;
                 const result = switch (api) {
                     .fls_alloc => try slots.allocate(self.allocator, self.thread_base, args[0]),
                     .fls_free => try slots.free(self, args[0]),
-                    .fls_get_value => slots.get(self.thread_base, args[0]),
+                    .fls_get_value, .fls_get_value2 => slots.get(self.thread_base, args[0]),
                     .fls_set_value => try slots.set(self.allocator, self.thread_base, args[0], args[1]),
                     else => unreachable,
                 };
-                if (result.last_error) |code| try self.setLastError(machine, code);
+                if (api != .fls_get_value2) if (result.last_error) |code| try self.setLastError(machine, code);
                 return result.value;
             },
             .set_last_error => {

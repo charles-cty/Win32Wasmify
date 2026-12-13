@@ -140,7 +140,21 @@ pub struct Api(u32);
 
 impl Serialize for Api {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let name = if self.portable() {
+        let name = if matches!(
+            self.name(),
+            "InitializeCriticalSection"
+                | "InitializeCriticalSectionAndSpinCount"
+                | "InitializeCriticalSectionEx"
+        ) {
+            "initialize_critical_section"
+        } else if matches!(
+            self.name(),
+            "RtlInitializeCriticalSection"
+                | "RtlInitializeCriticalSectionAndSpinCount"
+                | "RtlInitializeCriticalSectionEx"
+        ) {
+            "rtl_initialize_critical_section"
+        } else if self.portable() {
             match self.name() {
                 "GetLastError" => "get_last_error",
                 "TlsAlloc" => "tls_alloc",
@@ -150,6 +164,7 @@ impl Serialize for Api {
                 "FlsAlloc" => "fls_alloc",
                 "FlsFree" => "fls_free",
                 "FlsGetValue" => "fls_get_value",
+                "FlsGetValue2" => "fls_get_value2",
                 "FlsSetValue" => "fls_set_value",
                 "ExitThread" | "RtlExitUserThread" => "exit_thread",
                 "FreeLibraryAndExitThread" => "free_library_and_exit_thread",

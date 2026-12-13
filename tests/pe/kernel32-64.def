@@ -41,3 +41,12 @@ EXPORTS
     GetCurrentThread
     DuplicateHandle
     FreeLibraryAndExitThread
+    FlsGetValue2
+    InitializeCriticalSectionEx
+    EnterCriticalSection
+    TryEnterCriticalSection
+    LeaveCriticalSection
+    DeleteCriticalSection
+    SetCriticalSectionSpinCount
+    CreateEventA
+    SetEvent
