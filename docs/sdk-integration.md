@@ -191,8 +191,8 @@ Configure the matching native translator, model and Zig version for this path.
 
 Loader transactions and thread attach/detach notifications hold the guest loader
 lock. New threads copy each live module's TLS template. Mapped images register
-their range and guest path with WANI for manifest and message resources. Shutdown
-joins control handlers before process detach notifications or image cleanup.
+their range and guest path with WANI for manifest and message resources. Process
+exit stops other guest execution before process detach notifications.
 Module queries use those image ranges. `GetModuleHandleEx` supports address
 lookup, reference retention and process-lifetime pins; pinned dynamic DLLs still
 receive thread and process notifications. Module file names use `C:\app` for
@@ -202,9 +202,15 @@ output uses UTF-16; ANSI file-name output currently requires ASCII.
 `LoadLibraryEx` reuses loaded images and applies application/system search flags
 to the available providers. New resource-only mappings, signature checks and
 extended search modes stop with a model capability error.
-The primary and control machines share application memory; application code must
-synchronize shared data. General x86 thread creation, locked instruction semantics,
-SEH and floating-point callback signatures require separate implementation.
+Primary, control, and application worker machines share application memory;
+application code must synchronize shared data. `CreateThread` enters the same
+machine setup path as console callbacks. `ExitThread` unwinds guest execution
+before FLS and DLL thread cleanup. `FreeLibraryAndExitThread` completes the
+loader transaction before exit and never resumes the unloaded caller.
+The process owns loader, image, CRT, and exception state independently of the
+primary launcher's stack. Process-exit preparation stops other machines while
+the caller performs final callbacks and SDK calls. Locked instruction semantics
+and floating-point callback signatures require separate implementation.
 
 ## Windows application package
 

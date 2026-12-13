@@ -257,10 +257,25 @@ fn ordinary_sdk_imports_preserve_cdecl_and_dll_identity() {
             )
             .is_some()
         );
+        let thread = Api::find(
+            image.architecture,
+            "kernel32.dll",
+            &ImportSymbol::Name("CreateThread".into()),
+        )
+        .expect("CreateThread requires the SDK machine adapter");
+        assert!(!thread.portable());
+        for name in ["ExitThread", "FreeLibraryAndExitThread"] {
+            assert!(
+                Api::find(
+                    image.architecture,
+                    "kernel32.dll",
+                    &ImportSymbol::Name(name.into())
+                )
+                .unwrap()
+                .portable()
+            );
+        }
     }
-    let error = api::missing("kernel32.dll", &ImportSymbol::Name("CreateThread".into()));
-    assert!(matches!(error, PeError::Unsupported(_)));
-    assert!(error.to_string().contains("kernel32.dll!CreateThread"));
 }
 
 #[test]

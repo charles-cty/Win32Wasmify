@@ -6,7 +6,11 @@ const flow = @import("flow.zig");
 const memory = @import("memory.zig");
 const v = @import("support.zig");
 const profile = @import("profile.zig");
-extern fn wani_pe_shutdown_controls() void;
+extern fn wani_pe_complete_thread() u32;
+extern fn LdrLockLoaderLock(u32, ?*u32, *usize) u32;
+extern fn LdrUnlockLoaderLock(u32, usize) u32;
+extern fn ExitThread(u32) noreturn;
+extern "wani_v6" fn process_exit_prepare() u32;
 
 pub const Thread = struct { base: u64, last_error: u64 };
 pub const Module = @import("loader.zig").Initial;
@@ -100,24 +104,47 @@ pub fn process(context: *flow.Context, guest64: bool, modules: []const Module, s
     }
     const entry = modules[0].entry orelse return error.InvalidModel;
     var explicit_exit = false;
+    var thread_exit = false;
     const result = invoke(context, guest64, entry, stack_top, &.{}) catch |failure| exit: {
-        if (failure != error.ProcessExit) return failure;
+        if (failure != error.ProcessExit and failure != error.ThreadExit) return failure;
         context.failure = null;
-        explicit_exit = true;
+        explicit_exit = failure == error.ProcessExit;
+        thread_exit = failure == error.ThreadExit;
         break :exit exit_code.* orelse return error.InvalidModel;
     };
-    if (comptime profile.uses_sdk) wani_pe_shutdown_controls();
+    if (!explicit_exit) {
+        var cookie: usize = 0;
+        if (comptime profile.uses_sdk) if (LdrLockLoaderLock(0, null, &cookie) != 0) return error.Capability;
+        try finishThread(context, guest64, modules, stack_top, counts, bridge, !thread_exit);
+        if (comptime profile.uses_sdk) {
+            const remaining = wani_pe_complete_thread();
+            if (LdrUnlockLoaderLock(0, cookie) != 0) @trap();
+            if (remaining != 0) ExitThread(@truncate(result));
+        }
+    }
+    try finishProcess(context, guest64, modules, stack_top, counts, bridge, explicit_exit);
+    return result;
+}
+
+pub fn finishThread(context: *flow.Context, guest64: bool, modules: []const Module, stack_top: u64, counts: *Counts, bridge: ?*@import("imports.zig").Bridge, primary: bool) v.Error!void {
     if (bridge) |imports| try cleanupFls(context, imports, stack_top);
     if (bridge) |imports| try imports.lockLoader();
     defer if (bridge) |imports| imports.unlockLoader();
-    if (!explicit_exit) {
-        if (bridge) |imports| try imports.notifyLoaded(context, 3, 0, true);
-        try detach(context, guest64, modules[1..], stack_top, 3, 0, true, counts);
+    if (!primary) counts.callbacks += try callbacks(context, guest64, modules[0], stack_top, 3);
+    if (bridge) |imports| try imports.notifyLoaded(context, 3, 0, true);
+    try detach(context, guest64, modules[1..], stack_top, 3, 0, true, counts);
+}
+
+pub fn finishProcess(context: *flow.Context, guest64: bool, modules: []const Module, stack_top: u64, counts: *Counts, bridge: ?*@import("imports.zig").Bridge, explicit_exit: bool) v.Error!void {
+    if (comptime profile.uses_sdk) {
+        if (process_exit_prepare() != 0) return error.Capability;
     }
+    if (explicit_exit) if (bridge) |imports| try cleanupFls(context, imports, stack_top);
+    if (bridge) |imports| try imports.lockLoader();
+    defer if (bridge) |imports| imports.unlockLoader();
     counts.callbacks += try callbacks(context, guest64, modules[0], stack_top, 0);
     if (bridge) |imports| try imports.notifyLoaded(context, 0, 1, explicit_exit);
     try detach(context, guest64, modules[1..], stack_top, 0, 1, explicit_exit, counts);
-    return result;
 }
 
 pub fn threadNotify(context: *flow.Context, guest64: bool, modules: []const Module, stack_top: u64, reason: u32, counts: *Counts) v.Error!void {

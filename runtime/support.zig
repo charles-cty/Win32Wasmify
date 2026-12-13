@@ -5,7 +5,7 @@ pub const Integer = number.Integer;
 pub const Allocator = std.mem.Allocator;
 pub const Bits = number.Bits;
 pub const literal = number.literal;
-pub const Error = error{ InvalidModel, Capability, Limit, Assertion, ModelExit, ArchitecturalFault, MemoryFault, OutOfMemory, ProcessExit, DllInitFailed, ContextTransfer };
+pub const Error = error{ InvalidModel, Capability, Limit, Assertion, ModelExit, ArchitecturalFault, MemoryFault, OutOfMemory, ProcessExit, DllInitFailed, ContextTransfer, ThreadExit };
 pub const Unsupported = struct {};
 pub const unit: void = {};
 
@@ -17,7 +17,7 @@ pub const FloatState = extern struct {
     address_bits: u32 = 64,
 };
 
-const model_errors = [_]Error{ error.InvalidModel, error.Capability, error.Limit, error.Assertion, error.ModelExit, error.ArchitecturalFault, error.MemoryFault, error.OutOfMemory, error.ProcessExit, error.DllInitFailed, error.ContextTransfer };
+const model_errors = [_]Error{ error.InvalidModel, error.Capability, error.Limit, error.Assertion, error.ModelExit, error.ArchitecturalFault, error.MemoryFault, error.OutOfMemory, error.ProcessExit, error.DllInitFailed, error.ContextTransfer, error.ThreadExit };
 
 pub fn modelStatus(failure: Error) u32 {
     inline for (model_errors, 0..) |candidate, offset| if (failure == candidate) return offset + 1;

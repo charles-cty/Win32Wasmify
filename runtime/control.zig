@@ -14,12 +14,14 @@ const Executor = extern struct {
     invoke: *const fn (*anyopaque, u64, [*]const u64, [*]const u8, u32, *u64) callconv(.c) u32,
     leave: *const fn (*anyopaque) callconv(.c) void,
     signal: *const fn (*anyopaque, u32, *u32) callconv(.c) u32,
+    worker: *const fn (*anyopaque, u64, u64) callconv(.c) u32,
 };
 extern fn wani_pe_register_control_executor(*const Executor) u32;
 extern fn wani_pe_shutdown_controls() void;
 extern fn LdrLockLoaderLock(u32, ?*u32, *usize) u32;
 extern fn LdrUnlockLoaderLock(u32, usize) u32;
 extern fn ExitProcess(u32) noreturn;
+extern fn wani_pe_complete_thread() u32;
 extern "wani_v6" fn thread_id(*u32) u32;
 extern "wani_v6" fn process_id(*u32) u32;
 
@@ -34,7 +36,7 @@ pub const Process = struct {
     pub fn initialize(self: *Process, config: @import("launcher.zig").Image, template: []const u8, cpu: *X86, bridge: *imports.Bridge, modules: []const startup.Module) v.Error!void {
         self.* = .{ .config = config, .template = template, .checkpoint = try cpu.machine.checkpoint(), .bridge = bridge, .cpu = cpu, .modules = modules };
         errdefer self.checkpoint.deinit();
-        const executor: Executor = .{ .address_bits = if (config.guest64) 64 else 32, .context = self, .enter = enter, .invoke = invoke, .leave = leave, .signal = signal };
+        const executor: Executor = .{ .address_bits = if (config.guest64) 64 else 32, .context = self, .enter = enter, .invoke = invoke, .leave = leave, .signal = signal, .worker = worker };
         if (wani_pe_register_control_executor(&executor) != 0) return error.Capability;
     }
 
@@ -131,19 +133,32 @@ fn enter(context: *anyopaque, output: *?*anyopaque) callconv(.c) u32 {
 fn invoke(context: *anyopaque, address: u64, arguments: [*]const u64, widths: [*]const u8, count: u32, result: *u64) callconv(.c) u32 {
     const thread: *Thread = @ptrCast(@alignCast(context));
     result.* = thread.bridge.runCallback(address, arguments[0..count], widths[0..count]) catch |failure| {
-        if (failure == error.ProcessExit) ExitProcess(thread.bridge.exit_code orelse 1);
+        if (failure == error.ProcessExit) exitProcess(thread);
+        if (failure == error.ThreadExit) {
+            result.* = 1;
+            return 0;
+        }
         return v.modelStatus(failure);
     };
     return 0;
 }
 
+fn exitProcess(thread: *Thread) noreturn {
+    thread.execution.failure = null;
+    startup.finishProcess(&thread.execution, thread.process.config.guest64, thread.process.modules, thread.stack_top, &thread.counts, &thread.bridge, true) catch ExitProcess(1);
+    @import("crt.zig").detach();
+    ExitProcess(thread.bridge.exit_code orelse 1);
+}
+
 fn leave(context: *anyopaque) callconv(.c) void {
     const thread: *Thread = @ptrCast(@alignCast(context));
+    startup.finishThread(&thread.execution, thread.process.config.guest64, thread.process.modules, thread.stack_top, &thread.counts, &thread.bridge, false) catch ExitProcess(1);
+    release(thread);
+}
+
+fn release(thread: *Thread) void {
     var cookie: usize = 0;
     if (LdrLockLoaderLock(0, null, &cookie) != 0) @trap();
-    startup.cleanupFls(&thread.execution, &thread.bridge, thread.stack_top) catch ExitProcess(1);
-    thread.bridge.notifyLoaded(&thread.execution, 3, 0, true) catch ExitProcess(1);
-    startup.threadNotify(&thread.execution, thread.process.config.guest64, thread.process.modules, thread.stack_top, 3, &thread.counts) catch ExitProcess(1);
     thread.bridge.loader.?.thread_base = thread.previous_base;
     _ = thread.bridge.selectLastError(thread.previous_error);
     thread.bridge.loader.?.dynamic_tls.detach(thread.bridge.thread_base);
@@ -153,10 +168,39 @@ fn leave(context: *anyopaque) callconv(.c) void {
     if (LdrUnlockLoaderLock(0, cookie) != 0) @trap();
 }
 
+fn worker(context: *anyopaque, address: u64, argument: u64) callconv(.c) u32 {
+    const process: *Process = @ptrCast(@alignCast(context));
+    const thread = create(process) catch ExitProcess(1);
+    const result = startup.invoke(&thread.execution, process.config.guest64, address, thread.stack_top, &.{argument}) catch |failure| exit: {
+        thread.execution.failure = null;
+        if (failure == error.ProcessExit) exitProcess(thread);
+        if (failure != error.ThreadExit) ExitProcess(v.modelStatus(failure));
+        break :exit thread.bridge.exit_code orelse 1;
+    };
+    // Publish completion only after other finished machines released their
+    // process references under this same loader lock.
+    var cookie: usize = 0;
+    if (LdrLockLoaderLock(0, null, &cookie) != 0) @trap();
+    startup.finishThread(&thread.execution, process.config.guest64, process.modules, thread.stack_top, &thread.counts, &thread.bridge, false) catch ExitProcess(1);
+    if (wani_pe_complete_thread() == 0) {
+        if (LdrUnlockLoaderLock(0, cookie) != 0) @trap();
+        startup.finishProcess(&thread.execution, process.config.guest64, process.modules, thread.stack_top, &thread.counts, &thread.bridge, false) catch ExitProcess(1);
+        @import("crt.zig").detach();
+        ExitProcess(@truncate(result));
+    }
+    release(thread);
+    if (LdrUnlockLoaderLock(0, cookie) != 0) @trap();
+    return @truncate(result);
+}
+
 fn signal(context: *anyopaque, number: u32, handled: *u32) callconv(.c) u32 {
     const thread: *Thread = @ptrCast(@alignCast(context));
     const result = @import("signals.zig").raise(&thread.bridge, &thread.cpu.machine, number, true) catch |failure| {
-        if (failure == error.ProcessExit) ExitProcess(thread.bridge.exit_code orelse 1);
+        if (failure == error.ProcessExit) exitProcess(thread);
+        if (failure == error.ThreadExit) {
+            handled.* = 1;
+            return 0;
+        }
         return v.modelStatus(failure);
     };
     handled.* = @intCast(result);

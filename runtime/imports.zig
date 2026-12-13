@@ -22,6 +22,8 @@ pub const Api = enum {
     fls_free,
     fls_get_value,
     fls_set_value,
+    exit_thread,
+    free_library_and_exit_thread,
     set_user_matherr,
     set_last_error,
     exit_process,
@@ -146,6 +148,7 @@ pub const Bridge = struct {
     pending_return: ?u64 = null,
     calls: u64 = 0,
     exit_code: ?u32 = null,
+    unload_exit: ?struct { entry: u64, code: u32 } = null,
     execution: ?*@import("flow.zig").Context = null,
     active_machine: ?*vm.Context = null,
     thread_base: u64 = 0,
@@ -268,12 +271,14 @@ pub const Bridge = struct {
             var arena = std.heap.ArenaAllocator.init(self.allocator);
             defer arena.deinit();
             const arguments = try abi.arguments(arena.allocator(), machine, self.guest64, entry.parameters);
-            if (entry.api == .load_library_a or entry.api == .load_library_w or entry.api == .load_library_ex_a or entry.api == .load_library_ex_w or entry.api == .free_library) {
+            if (entry.api == .load_library_a or entry.api == .load_library_w or entry.api == .load_library_ex_a or entry.api == .load_library_ex_w or entry.api == .free_library or entry.api == .free_library_and_exit_thread) {
                 try self.lockLoader();
-                errdefer self.unlockLoader();
+                var completed = false;
+                errdefer if (!completed) self.unlockLoader();
                 const manager = self.loader orelse return error.Capability;
                 self.calls = std.math.add(u64, self.calls, 1) catch return error.Limit;
-                if (entry.api == .free_library) {
+                if (entry.api == .free_library or entry.api == .free_library_and_exit_thread) {
+                    if (entry.api == .free_library_and_exit_thread) self.unload_exit = .{ .entry = address, .code = @intCast(arguments[1]) };
                     try manager.free(address, arguments[0]);
                 } else {
                     const name = if (arguments[0] == 0) null else if (entry.api == .load_library_w or entry.api == .load_library_ex_w)
@@ -287,7 +292,10 @@ pub const Bridge = struct {
                     // own LastError writes after this internal preparation.
                     try self.setLastError(machine, saved_error);
                 }
-                return self.advanceLoader(machine);
+                return self.advanceLoader(machine) catch |failure| {
+                    completed = failure == error.ThreadExit;
+                    return failure;
+                };
             }
             const queries_loader = switch (entry.api) {
                 .get_module_handle_a, .get_module_handle_w, .get_module_handle_ex_a, .get_module_handle_ex_w, .get_module_file_name_a, .get_module_file_name_w, .pc_to_file_header, .get_proc_address => true,
@@ -332,6 +340,12 @@ pub const Bridge = struct {
             return .redirect;
         }
         if (completed.failure) |failure| try self.setLastError(machine, failure);
+        if (self.unload_exit) |exit| if (completed.kind == .free and completed.entry == exit.entry) {
+            self.unload_exit = null;
+            self.unlockLoader();
+            self.exit_code = exit.code;
+            return error.ThreadExit;
+        };
         var arena = std.heap.ArenaAllocator.init(self.allocator);
         defer arena.deinit();
         try abi.result(arena.allocator(), machine, self.guest64, if (completed.kind == .load) .handle else .u32, completed.value);
@@ -482,6 +496,11 @@ pub const Bridge = struct {
                 self.exit_code = @intCast(args[0]);
                 return error.ProcessExit;
             },
+            .exit_thread => {
+                self.exit_code = @intCast(args[0]);
+                return error.ThreadExit;
+            },
+            .free_library_and_exit_thread => unreachable,
             .resolve_delay_loaded_api => return self.resolveDelay(machine, args),
             .delay_load_failure_hook => {
                 const original = try exceptions.captureCaller(machine, self.guest64, 8);

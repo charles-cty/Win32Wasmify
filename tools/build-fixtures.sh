@@ -166,3 +166,4 @@ bash tools/build-crt-float-fixtures.sh
 bash tools/build-crt-format-fixtures.sh
 bash tools/build-crt-scan-fixtures.sh
 bash tools/build-dynamic-tls-fixtures.sh
+bash tools/build-thread-fixtures.sh

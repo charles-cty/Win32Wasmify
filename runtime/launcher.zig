@@ -8,6 +8,7 @@ const profile = @import("profile.zig");
 const startup = @import("startup.zig");
 extern "wani_v6" fn sdk_abi(*u64) u32;
 extern fn wani_initialize_guest() u32;
+extern fn ExitProcess(u32) noreturn;
 pub var last_error: u32 = 0;
 pub var last_imports: u64 = 0;
 pub var last_callbacks: u64 = 0;
@@ -33,6 +34,19 @@ pub const Image = struct {
     imports: []const imports.Binding,
     thread: startup.Thread,
     files: []const @import("library.zig").File,
+};
+
+// Shared state has a stable address even after the primary thread exits.
+pub const Process = struct {
+    cpu: X86,
+    exceptions: @import("exceptions.zig").Process,
+    crt: @import("crt.zig").Process,
+    bridge: imports.Bridge,
+    execution: @import("flow.zig").Context,
+    modules: []startup.Module,
+    manager: @import("loader.zig").Manager,
+    controls: @import("control.zig").Process,
+    counts: startup.Counts,
 };
 
 pub fn run(config: Image, bytes: []const u8, thunks: []const u8, thread: []const u8, files: []const u8) i32 {
@@ -67,21 +81,27 @@ fn execute(config: Image, bytes: []const u8, thunks: []const u8, thread: []const
         var expected: u64 = 0;
         if (sdk_abi(&expected) != 0 or (expected != 0 and expected != profile.sdk_abi)) return error.InvalidModel;
     }
-    var cpu = try X86.init(allocator);
+    const owner = try allocator.create(Process);
+    defer allocator.destroy(owner);
+    owner.cpu = try X86.init(allocator);
+    const cpu = &owner.cpu;
     defer cpu.deinit();
     defer {
         last_pc = cpu.pc() catch 0;
         last_fault = if (cpu.machine.memory.fault) |fault| fault.address else 0;
     }
-    var exceptions: @import("exceptions.zig").Process = .{};
+    owner.exceptions = .{};
+    const exceptions = &owner.exceptions;
     defer exceptions.deinit(allocator);
-    var crt: @import("crt.zig").Process = .{ .memory = &cpu.machine.memory };
+    owner.crt = .{ .memory = &cpu.machine.memory };
+    const crt = &owner.crt;
     defer crt.deinit(allocator);
-    var bridge: imports.Bridge = .{ .allocator = allocator, .guest64 = config.guest64, .entries = config.imports, .registry = .{ .modules = config.lookup }, .last_error_address = config.thread.last_error, .thread_base = config.thread.base };
-    bridge.exceptions = &exceptions;
+    owner.bridge = .{ .allocator = allocator, .guest64 = config.guest64, .entries = config.imports, .registry = .{ .modules = config.lookup }, .last_error_address = config.thread.last_error, .thread_base = config.thread.base };
+    const bridge = &owner.bridge;
+    bridge.exceptions = exceptions;
     cpu.faults = bridge.faultHook();
     defer bridge.deinit();
-    bridge.crt = &crt;
+    bridge.crt = crt;
     bridge.registry.aliases = config.api_sets;
     defer {
         last_imports = bridge.calls;
@@ -108,31 +128,36 @@ fn execute(config: Image, bytes: []const u8, thunks: []const u8, thread: []const
     defer allocator.free(stack);
     @memset(stack, 0);
     try cpu.machine.memory.map(config.stack_base, stack, .read_write);
-    try startup.initialize(&cpu, config.guest64, config.thread, thread);
+    try startup.initialize(cpu, config.guest64, config.thread, thread);
     const previous_error = if (profile.has_imports) bridge.selectLastError(config.thread.last_error) else 0;
     defer {
         if (profile.has_imports) _ = bridge.selectLastError(previous_error);
     }
-    var context: @import("flow.zig").Context = .{ .cpu = &cpu, .stop = config.stop, .remaining = if (profile.uses_sdk) std.math.maxInt(u64) else 10_000_000 };
-    bridge.execution = &context;
+    owner.execution = .{ .cpu = cpu, .stop = config.stop, .remaining = if (profile.uses_sdk) std.math.maxInt(u64) else 10_000_000 };
+    const context = &owner.execution;
+    bridge.execution = context;
     const stack_top = config.stack_base + config.stack_bytes;
-    const modules = try allocator.alloc(startup.Module, config.modules.len);
+    owner.modules = try allocator.alloc(startup.Module, config.modules.len);
+    const modules = owner.modules;
     defer allocator.free(modules);
     for (config.modules, modules) |module, *state| state.* = module.state;
-    var manager = try @import("loader.zig").Manager.init(allocator, config.guest64, config.thread.base, config.stop + 0x100, config.lookup, modules);
+    owner.manager = try @import("loader.zig").Manager.init(allocator, config.guest64, config.thread.base, config.stop + 0x100, config.lookup, modules);
+    const manager = &owner.manager;
     defer manager.deinit();
     manager.source = .{ .files = config.files, .bytes = files };
-    bridge.loader = &manager;
+    bridge.loader = manager;
     manager.aliases = config.api_sets;
-    var controls: @import("control.zig").Process = undefined;
-    if (comptime profile.uses_sdk) try controls.initialize(config, thread, &cpu, &bridge, modules);
+    const controls = &owner.controls;
+    if (comptime profile.uses_sdk) try controls.initialize(config, thread, cpu, bridge, modules);
     defer if (comptime profile.uses_sdk) controls.deinitialize();
-    var counts: startup.Counts = .{};
+    owner.counts = .{};
+    const counts = &owner.counts;
     defer {
         last_callbacks = counts.callbacks + manager.callbacks;
         last_dll_calls = counts.dll_calls + manager.dll_calls;
     }
-    const result = try startup.process(&context, config.guest64, modules, stack_top, &bridge.exit_code, &counts, if (profile.has_imports) &bridge else null);
+    const result = try startup.process(context, config.guest64, modules, stack_top, &bridge.exit_code, counts, if (profile.has_imports) bridge else null);
     @import("crt.zig").detach();
+    if (comptime profile.uses_sdk) ExitProcess(@truncate(result));
     return @bitCast(@as(u32, @truncate(result)));
 }

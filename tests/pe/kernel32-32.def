@@ -32,3 +32,12 @@ EXPORTS
     FlsAlloc@4
     FlsSetValue@8
     FlsGetValue@4
+    CreateThread@24
+    ExitThread@4
+    WaitForSingleObject@8
+    ResumeThread@4
+    GetExitCodeThread@8
+    GetCurrentProcess@0
+    GetCurrentThread@0
+    DuplicateHandle@28
+    FreeLibraryAndExitThread@8

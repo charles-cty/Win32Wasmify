@@ -32,3 +32,12 @@ EXPORTS
     FlsAlloc
     FlsSetValue
     FlsGetValue
+    CreateThread
+    ExitThread
+    WaitForSingleObject
+    ResumeThread
+    GetExitCodeThread
+    GetCurrentProcess
+    GetCurrentThread
+    DuplicateHandle
+    FreeLibraryAndExitThread

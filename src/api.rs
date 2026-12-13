@@ -151,6 +151,8 @@ impl Serialize for Api {
                 "FlsFree" => "fls_free",
                 "FlsGetValue" => "fls_get_value",
                 "FlsSetValue" => "fls_set_value",
+                "ExitThread" | "RtlExitUserThread" => "exit_thread",
+                "FreeLibraryAndExitThread" => "free_library_and_exit_thread",
                 "__setusermatherr" => "set_user_matherr",
                 "SetLastError" => "set_last_error",
                 "IsDebuggerPresent" => "is_debugger_present",

@@ -128,9 +128,14 @@ This requires a matching WANI SDK with the math error hook in `wani_pe_context`.
 Delayed imports use the existing loader when their helper requests resolution.
 The SDK catalog supplies API-set host aliases from the pinned schema. An
 explicitly supplied image takes precedence over a contract alias.
-Arbitrary system DLLs, general asynchronous API
-callbacks and application-created secondary threads need
-separate profile extensions. Synchronous SDK callbacks use an execution
+The native profile supports `CreateThread`, `ExitThread`, and
+`FreeLibraryAndExitThread` through the shared independent-machine executor.
+The SDK owns thread handles, suspended starts, and wait operations. Each guest
+machine owns its TEB, stack, CPU, and TLS values. Process state remains live
+after primary-thread exit. The last application thread performs process detach.
+Process exit stops other guest execution before the calling machine runs its
+FLS and DLL cleanup. Arbitrary system DLLs and general asynchronous API
+callbacks need separate profile extensions. Synchronous SDK callbacks use an execution
 context. `CopyFileExW` progress callbacks support nine integer arguments, nested
 SDK calls and recursive guest callbacks for PE32 and PE32+. Each API needs an
 SDK adapter for its callback signature and nested structures.
