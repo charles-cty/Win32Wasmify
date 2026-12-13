@@ -5,7 +5,9 @@ Both build-time entries and runtime misses use the same Sail partial evaluator.
 
 ## Compiler
 
-`src/stage.rs` evaluates decode paths until a dynamic state read.
+`src/stage.rs` evaluates decode paths until a dynamic input or effect.
+`src/replay.rs` partially evaluates repeated staging paths. Each reuse
+checks folded bytes and branch outcomes and recomputes PC-dependent values.
 `src/template.rs` separates the suspended continuation from its operands and
 looks up a reusable body before specialization. `src/compact.rs` indexes the
 operations and operands that `src/translate.rs` uses for constant propagation.
@@ -28,11 +30,13 @@ followed by Binaryen `wasm-opt -Oz`. Dynamic modules retain `dylink.0` and
 their imported memory/table contracts. Cache identities include the optimizer
 version. Packages include the optimizer executable.
 See [optimization.md](optimization.md) for the optimization contract.
-The application dispatcher loops over returning regions or blocks. Each static
-entry selects a unit dispatcher through a comptime function parameter.
-Region-local targets stay in the labelled switch. Other targets
-return to the outer loop. Unknown targets request host compilation and return
-after one instruction. Cross-region transfers do not depend on tail-call support.
+The application dispatcher checks the architectural PC at each instruction
+boundary. A sorted index supplies the unit number and the data offset. A
+region predicts the next record. A wrong prediction falls back to exact
+lookup. The loop calls one unit through a function table and checks the
+result before continuing. Unknown and stale entries use the host service.
+This keeps the dispatch stack bounded without tail calls.
+
 `src/abstract_domain.rs` shares concrete primitive evaluation, constant-effect
 policy, constant facts and integer bounds between compiler passes. Translation
 still uses context-sensitive specialization; range analysis uses a symbolic DAG.
@@ -43,8 +47,9 @@ modules contain specialized instructions, architectural state, memory services,
 PE loading, dispatch and API adapters. The general decoder, model IR and staging
 frames remain compiler inputs. `emit-pe` uses `aot::compile` to stage one
 entry at a time and write bounded units. The root object contains the runtime
-and dispatch table. Each unit provides entry guards and the templates first
-used in that unit. `src/unit.rs` defines calls between objects. LLD links
+and dispatch tables. Each unit provides guards and templates first used
+in that unit. `src/unit.rs` assigns recurring handlers to their first unit
+and defines calls between objects. LLD links
 all objects before Wasm optimization. Reference tests can compile typed model
 IR through the library API.
 

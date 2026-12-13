@@ -195,10 +195,11 @@ cargo run --locked -- emit-pe build/model/x86.ir build/fixtures/image64.exe buil
 zig build --build-file build/generated/build.zig
 ```
 
-The PE output contains specialized typed instruction functions, structured
-dispatch, PE bytes and the process environment.
-No model archive or runtime IR interpreter is linked. Build with `-Dregions=true`
-for labelled switches or `-Dregions=false` for individual returning blocks.
+The PE output contains specialized typed instruction functions, PE bytes
+and the process environment. Keep `dispatch.bin` and `sites.bin` with the
+generated sources. Zig embeds both files in the application. By default,
+the dispatcher checks the predicted next PC in a region before a binary
+search. Build with `-Dregions=false` to use binary search on every lookup.
 `emit-pe` defaults to `wani-native64`. Select `standard32` explicitly for
 standard Wasm execution checks.
 `--trace` retains model diagnostic events during translation. It is disabled by

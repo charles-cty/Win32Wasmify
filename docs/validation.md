@@ -38,13 +38,19 @@ wider than machine registers and test trace-enabled and trace-disabled code.
 Large-CFG checks cover branches, backward group transfers, failure exits and
 state committed before failure under both Safe and Fast optimization.
 
-`tests/flow_integration.rs` compiles the generated block, region and generic-only
-dispatchers with the production execution-boundary code. A million-instruction
-cycle crosses regions and unknown entries. Exact values, instruction budgets,
+`tests/flow_integration.rs` exercises the production dispatcher with prediction
+enabled, prediction disabled and an empty index. A million-instruction
+cycle crosses units and unknown entries. Exact values, instruction budgets,
 stop addresses, stale-entry fallback, fault propagation, handler redirects and
 nested callback reentry are checked in native Debug and Wasm without enabling
-tail calls. The Wasm run
-uses a 256 KiB host stack.
+tail calls. The Wasm run uses a 256 KiB host stack.
+
+The staging tests compare replay with full Sail evaluation in both x86
+modes. They vary displacements, immediates, branch directions, mapping
+boundaries and execute permissions. The AOT integration test calls a
+generated handler shared across batches. It checks distinct payloads and
+verifies that a wrong PC, stale byte or lost execute permission leaves
+the instruction pointer and destination register unchanged.
 
 `tests/fixed_state.rs` compares 271 boundary and structured pseudorandom cases
 with the original model, plus mixed scalar/BigInt comparisons. Cases cover
@@ -56,7 +62,7 @@ under both Safe and Fast modes, before and after Binaryen `-Oz`.
 
 ## Application and DLL execution
 
-The standard application regression covers PE width, dispatch representation,
+The standard application regression covers PE width, region prediction,
 TLS, export lookup, host-only execution and mixed execution. Each application
 runs twice.
 The DLL regression covers six cases: static lifecycle, dynamic loading and

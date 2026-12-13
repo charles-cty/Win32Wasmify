@@ -11,8 +11,9 @@ request compilation from a shared host service. The host loads the new Wasm code
 into the application memory and function table. CFG recovery improves structure
 without restricting valid execution.
 
-The backend emits specialized typed functions with entry guards. Static regions
-call those entries directly. Runtime misses use a persistent host compiler, which
+The backend shares guarded instruction handlers across compilation units.
+A sorted PC index selects the handler and its address-specific data. Region
+hints predict the next index. Runtime misses use a persistent host compiler, which
 can register up to 16 entries in one Wasm module. Release output removes model
 trace operations and function names. Use `emit-pe --trace` for model diagnostics.
 The current validation status is recorded in [implementation.md](docs/implementation.md).
@@ -53,9 +54,10 @@ width alone does not establish equivalent behavior.
 The executable, DLLs and import thunks share one [AOT budget](docs/optimization.md#process-wide-aot-budget).
 Use `--aot-entries 0` to compile guest instructions on demand. Use
 `--unit-entries` and `--unit-slots` to control the size of each Zig object.
-Entries can share a specialized body across objects. The generated
-`translation.json` records unit sizes, template hits, limits and the stop
-reason. Keep the host compiler available for all execution profiles.
+When all entries in a batch reuse existing handlers, the compiler writes
+only their data. The generated `translation.json` records staging reuse,
+template hits, data sizes, object counts, limits and the stop reason.
+Keep the host compiler available for all execution profiles.
 
 Build the WANI SDK before building the Rust translator. `WANI_SDK` selects its
 directory; the WSL default is `$HOME/.local/share/wani/sdk64`. The SDK supplies

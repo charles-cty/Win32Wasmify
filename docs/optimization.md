@@ -38,6 +38,19 @@ write. A second pass discovers instruction bytes only if dynamic thread
 state stopped the first pass before fetch. Release staging skips unit calls
 with diagnostic-only effects after evaluation of their arguments.
 
+When tracing is off, the environment keeps up to 64 recently used instruction
+prefixes. The host decoder suggests a key that excludes immediates and
+displacements. On the second occurrence the compiler records the Sail path
+up to the suspension point or return. It folds constant computations and
+keeps the operations that depend on the PC and fetched bytes.
+
+On reuse, the plan performs the model's fetches with execute checks, verifies
+all folded bytes and checks every dynamic branch on the recorded path.
+It recomputes live frame values and staged writes. A failed check discards
+the tentative result and runs Sail from the original state. Unsupported
+effects and trace-enabled translation use ordinary staging. AOT can reuse
+plans across batches. Host compilation can reuse them within a request.
+
 Suspended frames keep a value only if a path can read it before a full
 assignment. A partial write keeps the base value. The compiler remaps
 branches in the reachable continuation and resumes each child once.
@@ -70,9 +83,9 @@ units of the process. A host request shares templates within its batch.
 
 ### Compilation units
 
-Two positive limits determine when the compiler writes a unit.
+Two positive limits determine when the compiler flushes a batch.
 
-| Option | Default | Limit per unit |
+| Option | Default | Limit per batch |
 |---|---:|---|
 | `--unit-entries` | 32 | Accepted addresses, including template hits |
 | `--unit-slots` | 65536 | Reached residual slots before function sharing |
@@ -82,12 +95,28 @@ partial result, writes the current unit and retries in an empty unit. Both
 attempts consume dataflow steps. An entry too large for an empty unit stops
 AOT admission. The host can supply it at execution time.
 
-Each `unit_N.zig` owns the templates first used there. The compiler releases
-the unit's residual functions, local sharing index and Zig AST after writing
-it. Later units import the owner symbol. The interface passes a context
-pointer and unsigned payload words. Explicit status codes preserve faults
-across objects with different Zig error numbers. The root object contains
-the runtime and dispatch tables. A region can call entries in several units.
+Each `unit_N.zig` owns the templates and entry handlers first used there.
+Handlers can share a template when their guards or register layouts differ.
+The compiler shares an entire handler when the template, configuration
+guards, write destinations, source register and fetch length agree. This
+requires a matching PC input, contiguous instruction bytes at that PC,
+scalar bitvector writes up to 64 bits and no staged trace events. Other
+entries retain individual handlers with their full guards.
+
+The compiler streams records into `sites.bin`. Each record starts with a
+unit-local handler tag. Shared handlers also receive the staged writes and
+operand words in little-endian order, followed by the exact guard bytes.
+When earlier units supply every handler, the batch adds data only.
+After writing a new unit, the compiler releases the residual functions,
+local sharing index and Zig AST. Later units can import a template through
+its owner symbol. Explicit status codes preserve faults across objects
+with different Zig error numbers.
+
+The root object embeds the site data and the sorted `dispatch.bin` index.
+Each 20-byte record contains a 64-bit guest PC and three 32-bit fields
+for the unit, predicted successor and site offset. Zero indicates no
+prediction. Other successor values are one-based record indices. Each
+unit contributes one function pointer to the root table.
 
 The Zig build compiles objects in sequence, including under `-j`. LLD links
 them once and Binaryen optimizes the linked module. The unit limits bound
@@ -103,11 +132,18 @@ attempt. Counts before sharing include all instances constructed for accepted
 entries, including variants superseded at joins. Final counts include only
 reachable shared functions. `exit_slots` counts real model exits. The
 `stop` field is null when the candidate stream runs out before a limit.
-`template_hits` counts entries that reuse a prior specialization.
+`model_steps` counts executed Sail IR instructions. `replay_hits` counts
+successful staging replays. `template_hits` counts entries that reuse
+a prior specialization.
 `effect_dag_functions` counts scalar DAG functions with ordered effects.
-`units` lists entry counts, slots before and after sharing, final function
-counts and source bytes per object. The top-level `zig_bytes` includes
-`semantics.zig` and all current `unit_N.zig` files.
+`data_only_batches` counts batches that reuse all their handlers.
+`units` lists each emitted object's handler count, slot counts before and
+after sharing, final function count and source size. `batch_entries` counts
+addresses in the batch that emitted the object. `entries` counts all
+addresses routed to that object, including later reuse.
+`zig_bytes` covers `semantics.zig` and all current `unit_N.zig` files.
+`dispatch_bytes` and `payload_bytes` give the separate sizes of
+`dispatch.bin` and `sites.bin`.
 
 Durations in microseconds cover environment setup and analysis, discovery,
 staging, specialization, sharing, Zig AST lowering and printing of the
@@ -141,10 +177,12 @@ function names in the optimized application.
 ## Residual control flow
 
 Residual model helpers use normal Zig calls. LLVM can inline them, propagate
-constant arguments and remove dead state. An outer dispatcher loop calls
-returning blocks or regions, keeping cross-region execution stack usage bounded
-without mandatory tail calls. `comptime` resolves static types, operation
-selectors and tables; architectural register values stay dynamic.
+constant arguments and remove dead state. The dispatcher reads the PC after
+each instruction. It verifies the predicted successor from the region order
+and uses binary search on a miss. An unknown PC or a failed guard invokes
+host translation. Each path returns to the same loop, keeping stack usage
+bounded without mandatory tail calls. `comptime` resolves static types,
+operation selectors and tables. Architectural register values stay dynamic.
 
 Ordinary residual CFGs keep local values in one function. Outlining requires
 more than 256 locals and more than 256 reachable basic blocks. Each outlined

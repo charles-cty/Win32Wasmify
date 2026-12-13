@@ -129,25 +129,24 @@ unproven target set.
 
 ## Control-flow representation
 
-Use three representations that share canonical state and semantics:
+Dispatch uses the same architectural state for every path.
 
 | Representation | Use |
 | --- | --- |
-| Host-compiled code module | Missing or stale instruction entries; compile limits report a capability error |
-| One Zig function per block | Known blocks with incomplete surrounding structure |
-| A Zig function with a labelled switch | A region whose entries and exits can be represented correctly |
+| Host-compiled code module | Missing or stale instruction entries |
+| Shared handler and site data | Known entries with matching configuration guards and scalar layouts |
+| Individual handler | Entries with irregular fetches, trace events or other distinct requirements |
 
 Carry the next guest PC and dispatch metadata in a caller-owned context. An
-outer dispatch loop calls one block or region and waits for it to return.
-Leaving a region returns to that loop; it never recursively calls dispatch.
-Generic execution also returns after one instruction. This keeps the dispatch
-stack bounded without relying on backend tail-call support. Stop, failure and
-instruction-budget checks run before the loop selects the next instruction.
+outer loop runs one guest instruction per iteration. This keeps the dispatch
+stack bounded without relying on backend tail-call support. Stop, failure
+and instruction-budget checks run before each lookup.
 
-A region need not be a recovered source function. It can have multiple entries
-and explicit exits to global dispatch. Inside it, static targets use
-`continue :flow target`. A dynamic edge can use a local switch with an escape to
-global dispatch. Use a size budget to avoid one enormous compiler function.
+A region supplies an ordered list of predicted successors. Check the actual
+PC against each prediction. On a mismatch, search the sorted address index
+and select the owning unit and site data. Keep compilation boundaries
+independent of region membership. This allows a predicted edge to cross
+units and a handler to serve addresses in different regions.
 
 Correct function boundaries can guide grouping, but they do not prove a standard
 calling convention, balanced returns, or the absence of cross-function jumps.
@@ -169,10 +168,9 @@ sets, jump tables, or API signatures. Validate them where possible. Otherwise,
 retain a runtime condition and a correct escape path. An incorrect annotation
 must not silently remove executable behavior in the sound mode.
 
-Unknown structure can remain as labelled dispatch or returning blocks. Better
-annotations can restore the known structure without becoming mandatory. Fully
-recovering source-level functions is not always well-defined for arbitrary
-binaries; faithfully representing their control transfers is the requirement.
+Exact address lookup also handles unknown structure. Annotations can improve
+successor prediction. Preserve control transfers even when source-level
+function boundaries are ambiguous.
 
 ## Partial evaluation and Zig
 
