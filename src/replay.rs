@@ -7,8 +7,15 @@ use crate::execute::{FailureKind, Machine};
 use crate::model::{Expression, InstructionKind as I, Location, RETURN, Symbol, Type};
 use crate::primitive::Primitive;
 use crate::runtime::X86;
-use crate::stage::{Entry, State};
-use crate::value::Value;
+use crate::stage::{Entry, Fetch, State};
+use crate::value::{Bits, Value};
+
+fn fetched_value(bytes: &[u8]) -> Value {
+    Value::Bits(Bits::new(
+        (bytes.len() * 8) as u32,
+        num_bigint::BigUint::from_bytes_le(bytes),
+    ))
+}
 
 #[derive(Clone)]
 enum Input {
@@ -72,13 +79,12 @@ impl Step {
                 use num_traits::ToPrimitive;
                 let pc = address.get(slots).bits().ok()?.value.to_u64()?;
                 let bytes = machine.memory.fetch(pc, *length).ok()?;
-                if expected.as_ref().is_some_and(|original| *original != bytes) {
-                    return None;
+                match expected {
+                    // A folded fetch only guards its constant. Its consumers
+                    // already have the value and never read this slot.
+                    Some(original) => (*original == bytes).then_some(Value::Unit),
+                    None => Some(fetched_value(&bytes)),
                 }
-                Some(Value::Bits(crate::value::Bits::new(
-                    (*length * 8) as u32,
-                    num_bigint::BigUint::from_bytes_le(&bytes),
-                )))
             }
         }
     }
@@ -90,14 +96,17 @@ struct Frame {
     locals: HashMap<Symbol, (Type, Input)>,
 }
 
-struct Builder<'a> {
+struct Builder<'a, 'b> {
     machine: Machine<'a>,
+    state: &'b State,
+    fetches: std::slice::Iter<'b, Fetch>,
+    header: std::ops::Range<u64>,
     frames: Vec<Frame>,
     globals: BTreeMap<Symbol, Input>,
     steps: Vec<Step>,
 }
 
-impl Builder<'_> {
+impl Builder<'_, '_> {
     fn emit(&mut self, step: Step, fixed: bool) -> Option<Input> {
         if fixed {
             return Some(Input::Constant(step.apply(&mut self.machine, &[])?));
@@ -222,6 +231,74 @@ impl Builder<'_> {
         Some(())
     }
 
+    fn fetch(&mut self, args: &[Input]) -> Option<Input> {
+        // Only the address may vary. A completed read in the recorded path
+        // was an instruction fetch with this kind and byte count.
+        if !args[0].fixed() || !args[3].fixed() {
+            return None;
+        }
+        let fetch = self.fetches.next()?;
+        let end = fetch.address.checked_add(fetch.bytes.len() as u64)?;
+        let fixed = fetch.address >= self.header.start && end <= self.header.end;
+        let step = Step::Fetch(
+            args[2].clone(),
+            fetch.bytes.len(),
+            fixed.then(|| fetch.bytes.clone()),
+        );
+        let slot = self.emit(step, false)?;
+        if fixed {
+            Some(Input::Constant(fetched_value(&fetch.bytes)))
+        } else {
+            Some(slot)
+        }
+    }
+
+    fn call(
+        &mut self,
+        function: Symbol,
+        arguments: &[Expression],
+        destination: &Location,
+    ) -> Option<()> {
+        let args: Vec<_> = arguments
+            .iter()
+            .map(|e| self.expression(e))
+            .collect::<Option<_>>()?;
+        if self.state.diagnostics.contains(&function) {
+            return self.store(destination, Input::Constant(Value::Unit));
+        }
+        // These selectors decide whether staging must suspend.
+        if (Some(function) == self.state.segment && !args.get(1)?.fixed())
+            || (Some(function) == self.state.read_msr && !args.first()?.fixed())
+        {
+            return None;
+        }
+        let model = self.machine.program;
+        if model.functions.contains_key(&function) {
+            return self.push(function, args, Some(destination.clone()));
+        }
+        let name = model
+            .externals
+            .get(&function)
+            .map(|e| e.primitive.as_str())
+            .unwrap_or_else(|| model.name(function));
+        let result = match Primitive::resolve(name) {
+            Some(Primitive::ReadMemory) => self.fetch(&args)?,
+            Some(
+                Primitive::RegisterDereference
+                | Primitive::AnnounceWrite
+                | Primitive::WriteMemory
+                | Primitive::PrintBits
+                | Primitive::PrintInteger
+                | Primitive::PrintLine,
+            ) => return None,
+            _ => {
+                let fixed = args.iter().all(Input::fixed);
+                self.emit(Step::Call(function, args, self.ty(destination)?), fixed)?
+            }
+        };
+        self.store(destination, result)
+    }
+
     fn push(
         &mut self,
         function: Symbol,
@@ -269,12 +346,14 @@ impl Plan {
         let rip = model.find("rip")?;
         let mut b = Builder {
             machine: cpu.machine.clone(),
+            state,
+            fetches: entry.fetches.iter(),
+            header: entry.address..entry.address.checked_add(header as u64)?,
             frames: vec![],
             globals: BTreeMap::from([(rip, Input::Slot(0))]),
             steps: Vec::new(),
         };
         b.push(path.first()?.0, vec![Input::Constant(Value::Unit)], None)?;
-        let mut fetches = entry.fetches.iter();
         for (index, &(symbol, pc)) in path.iter().enumerate() {
             if b.frames.last()?.function != symbol || b.steps.len() > 4096 {
                 return None;
@@ -310,72 +389,7 @@ impl Plan {
                     arguments,
                     destination,
                     ..
-                } => {
-                    let args: Vec<_> = arguments
-                        .iter()
-                        .map(|e| b.expression(e))
-                        .collect::<Option<_>>()?;
-                    if state.diagnostics.contains(function) {
-                        b.store(destination, Input::Constant(Value::Unit))?;
-                        continue;
-                    }
-                    // These selectors decide whether staging must suspend.
-                    if (Some(*function) == state.segment && !args.get(1)?.fixed())
-                        || (Some(*function) == state.read_msr && !args.first()?.fixed())
-                    {
-                        return None;
-                    }
-                    if model.functions.contains_key(function) {
-                        b.push(*function, args, Some(destination.clone()))?;
-                        continue;
-                    }
-                    let name = model
-                        .externals
-                        .get(function)
-                        .map(|e| e.primitive.as_str())
-                        .unwrap_or_else(|| model.name(*function));
-                    let result =
-                        match Primitive::resolve(name) {
-                            Some(Primitive::ReadMemory) => {
-                                let fetch = fetches.next()?;
-                                if !args[0].fixed() || !args[3].fixed() {
-                                    return None;
-                                }
-                                let fixed = fetch.address.checked_sub(entry.address).is_some_and(
-                                    |offset| offset + fetch.bytes.len() as u64 <= header as u64,
-                                );
-                                let slot = b.emit(
-                                    Step::Fetch(
-                                        args[2].clone(),
-                                        fetch.bytes.len(),
-                                        fixed.then(|| fetch.bytes.clone()),
-                                    ),
-                                    false,
-                                )?;
-                                if fixed {
-                                    Input::Constant(Value::Bits(crate::value::Bits::new(
-                                        (fetch.bytes.len() * 8) as u32,
-                                        num_bigint::BigUint::from_bytes_le(&fetch.bytes),
-                                    )))
-                                } else {
-                                    slot
-                                }
-                            }
-                            Some(
-                                Primitive::RegisterDereference
-                                | Primitive::AnnounceWrite
-                                | Primitive::WriteMemory
-                                | Primitive::PrintBits
-                                | Primitive::PrintInteger
-                                | Primitive::PrintLine,
-                            ) => return None,
-                            _ => {
-                                let fixed = args.iter().all(Input::fixed);
-                                b.emit(Step::Call(*function, args, b.ty(destination)?), fixed)?
-                            }
-                        };
-                    b.store(destination, result)?;
-                }
+                } => b.call(*function, arguments, destination)?,
                 I::Return => {
                     let result = if function.result == Type::Unit {
                         Input::Constant(Value::Unit)
@@ -390,7 +404,7 @@ impl Plan {
                 I::Exit(_) | I::Arbitrary => return None,
             }
         }
-        if fetches.next().is_some() || b.frames.len() != entry.frames.len() {
+        if b.fetches.next().is_some() || b.frames.len() != entry.frames.len() {
             return None;
         }
         let mut locals = Vec::new();
