@@ -77,6 +77,9 @@ Guest ISA width is independent of output memory width. PE32 native allocations
 and returned guest pointers must fit 32 bits. Its structures keep their 32-bit
 layout. API bridges convert nested representations and pseudohandles explicitly.
 Standard memory64 validation cannot establish WANI native-address behavior.
+The native launcher writes caught errors, the guest instruction pointer, and
+fault address to standard error before returning -1. DLL initialization failure
+retains its 0xc0000142 exit status.
 
 The generated Wasm stack has an explicit build reservation. The architectural
 guest stack is a separate mapping. Translator state and temporary allocations

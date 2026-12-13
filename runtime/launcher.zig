@@ -9,6 +9,8 @@ const startup = @import("startup.zig");
 extern "wani_v6" fn sdk_abi(*u64) u32;
 extern fn wani_initialize_guest() u32;
 extern fn ExitProcess(u32) noreturn;
+extern fn GetStdHandle(u32) ?*anyopaque;
+extern fn WriteFile(?*anyopaque, [*]const u8, u32, *u32, ?*anyopaque) i32;
 pub var last_error: u32 = 0;
 pub var last_imports: u64 = 0;
 pub var last_callbacks: u64 = 0;
@@ -64,6 +66,12 @@ pub fn run(config: Image, bytes: []const u8, thunks: []const u8, thread: []const
     last_exception_address = 0;
     last_exception_parameter = 0;
     return execute(config, bytes, thunks, thread, files) catch |err| {
+        if (comptime profile.uses_sdk) {
+            var buffer: [192]u8 = undefined;
+            const message = std.fmt.bufPrint(&buffer, "win32wasmify: {s} at guest PC 0x{x}, fault address 0x{x}\n", .{ @errorName(err), last_pc, last_fault }) catch unreachable;
+            var written: u32 = 0;
+            _ = WriteFile(GetStdHandle(0xfffffff4), message.ptr, @intCast(message.len), &written, null);
+        }
         if (err == error.DllInitFailed) {
             last_loader_status = 0xc0000142;
             return @bitCast(@as(u32, 0xc0000142));
