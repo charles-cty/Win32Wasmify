@@ -55,3 +55,5 @@ EXPORTS
     HeapReAlloc@16
     HeapSize@12
     HeapFree@12
+    GetStartupInfoW@4
+    GetStartupInfoA@4

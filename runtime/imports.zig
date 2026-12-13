@@ -11,7 +11,11 @@ const exceptions = @import("exceptions.zig");
 const matherr = @import("matherr.zig");
 const Context = @import("context.zig").Context;
 const unwind = @import("unwind.zig");
+extern fn strlen([*:0]const u8) usize;
+extern fn wcslen([*:0]const u16) usize;
 pub const Api = enum {
+    get_startup_info_w,
+    get_startup_info_a,
     heap_allocate,
     heap_reallocate,
     heap_free,
@@ -395,6 +399,26 @@ pub const Bridge = struct {
     fn invoke(self: *Bridge, machine: *vm.Context, binding: Binding, args: []const u64) v.Error!u64 {
         const api = binding.api;
         switch (api) {
+            .get_startup_info_w, .get_startup_info_a => {
+                const result = if (comptime profile.uses_sdk) try self.invokeSdk(machine, binding.sdk_id, args) else return error.Capability;
+                if (comptime @import("memory.zig").native64) {
+                    const width: u64 = if (self.guest64) 8 else 4;
+                    const owner = machine.memory.shared_owner orelse &machine.memory;
+                    for (1..4) |index| {
+                        const address = try exceptions.pointer(machine, self.guest64, args[0] + index * width);
+                        if (address == 0) continue;
+                        const bytes: usize = if (api == .get_startup_info_w)
+                            (wcslen(@ptrFromInt(address)) + 1) * 2
+                        else
+                            strlen(@ptrFromInt(address)) + 1;
+                        try owner.borrow(address, bytes);
+                    }
+                    const reserved_bytes = try unwind.read(u16, machine, args[0] + if (self.guest64) @as(u64, 66) else 50);
+                    const reserved = try exceptions.pointer(machine, self.guest64, args[0] + if (self.guest64) @as(u64, 72) else 52);
+                    if (reserved_bytes != 0 and reserved != 0) try owner.borrow(reserved, reserved_bytes);
+                }
+                return result;
+            },
             .heap_allocate, .heap_reallocate, .heap_free => {
                 try self.lockLoader();
                 defer self.unlockLoader();

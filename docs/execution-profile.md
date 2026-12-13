@@ -56,6 +56,9 @@ enumeration leaf 0x80000000, and zero optional feature bits. Other leaves
 return zero. CPU enumeration is independent of host hardware.
 Legacy `PUNPCKLQDQ` interleaves the two low 64-bit lanes without floating-point
 effects. It preserves upper vector bits and requires aligned 128-bit memory.
+Legacy `PSHUFD` selects each 32-bit output lane from the original source using
+its immediate byte. It preserves upper vector bits and integer flags; memory
+sources require 16-byte alignment.
 
 The profile excludes x87 arithmetic, other floating control instructions and SSE floating
 arithmetic that observes rounding, denormals and exception flags. Those

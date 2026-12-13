@@ -44,3 +44,8 @@ host CPU.
 low 64-bit lane unpack operation. It combines the destination and source
 low 64-bit lanes, preserves vector state above bit 127, and checks 16-byte
 linear alignment for memory sources. LOCK and REP prefixes remain invalid.
+
+`packed-shuffle.patch` adds PSHUFD in the legacy 66 0F 70 encoding. All four
+selectors read the original 128-bit source. The model fetches the immediate
+with execute permission and includes it in RIP-relative addressing and the
+instruction-length check. Upper vector bits and integer flags are preserved.

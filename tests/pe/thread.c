@@ -30,6 +30,15 @@ API void* __stdcall HeapAlloc(void*, u32, uptr);
 API void* __stdcall HeapReAlloc(void*, u32, void*, uptr);
 API uptr __stdcall HeapSize(void*, u32, void*);
 API int __stdcall HeapFree(void*, u32, void*);
+struct Startup {
+    u32 cb;
+    void* reserved; void* desktop; void* title;
+    u32 x, y, width, height, columns, rows, fill, flags;
+    unsigned short show, reserved_bytes;
+    void* reserved_data; void* input; void* output; void* error;
+};
+API void __stdcall GetStartupInfoW(struct Startup*);
+API void __stdcall GetStartupInfoA(struct Startup*);
 API void* __stdcall LoadLibraryA(const char*);
 API void* __stdcall GetModuleHandleA(const char*);
 API void* __stdcall GetProcAddress(void*, const char*);
@@ -136,6 +145,14 @@ __declspec(dllexport) u32 __stdcall worker(void* argument)
 
 int entry(void)
 {
+    struct { uptr before; struct Startup value; uptr after; } startup;
+    startup.before = 0x9137; startup.after = 0x7139;
+    GetStartupInfoW(&startup.value);
+    require(startup.value.cb == sizeof(startup.value) && startup.before == 0x9137 && startup.after == 0x7139);
+    if (startup.value.desktop) { volatile unsigned short first = ((unsigned short*)startup.value.desktop)[0]; (void)first; }
+    if (startup.value.title) { volatile unsigned short first = ((unsigned short*)startup.value.title)[0]; (void)first; }
+    GetStartupInfoA(&startup.value);
+    require(startup.value.cb == sizeof(startup.value) && startup.before == 0x9137 && startup.after == 0x7139);
     primary = GetCurrentThreadId();
     require(local_tls()[2] == 63);
     slot = FlsAlloc(cleanup);

@@ -78,6 +78,8 @@ layout and native SDK layout through the same public API contracts.
 Heap allocation and reallocation publish the returned byte range to the shared
 native mapping owner. Successful free revokes that range. PE32 SDK allocations
 retain their 32-bit address constraint.
+Startup-info calls expose the SDK's returned strings and reserved data through
+declared native mapping extents. PE32 output records retain their 68-byte layout.
 
 Floating control/status belongs to the machine's thread and is shared across
 CRT domains. SDK calls select the same raw record that Windows CONTEXT capture

@@ -1,0 +1,39 @@
+--- a/model/shuffle_and_unpack.sail
++++ b/model/shuffle_and_unpack.sail
+@@ -17,6 +17,25 @@
+       0 => x[63 .. 0],
+       _ => x[127 .. 64]
+     }) : bits(64)
++}
++
++val x86_pshufd : (proc_mode, sbits(48), sbits(48), prefixes, bits(8), modr_m, sib) -> unit
++function x86_pshufd (proc_mode, start_rip, temp_rip, prefixes, rex_byte, modr_m, sib) = {
++    let destination = reg_index(modr_m[reg], rex_byte, 0b10);
++    let segment = select_segment_register(proc_mode, prefixes, modr_m[mod], modr_m[r_m], sib);
++    if not_bool(modr_m[mod] == 0b11) then {
++        let (address, increment) = x86_effective_addr(proc_mode, prefixes, temp_rip, rex_byte, modr_m[r_m], modr_m[mod], sib, 0b001);
++        let linear = ea_to_la(proc_mode, address, segment, 16);
++        if not_bool(address_aligned_p(truncate(linear, 48), 16, false)) then x86_fault("(:GP 0)")
++    };
++    let (source, increment, address) = x86_operand_from_modr_m_and_sib_bytes(proc_mode, 0b1, 16, true, false, segment, prefixes, temp_rip, rex_byte, modr_m[r_m], modr_m[mod], sib, 0b001);
++    let immediate_rip = add_to_iptr(proc_mode, temp_rip, bits_of_int(increment, 48));
++    let control = truncate(rme_size(proc_mode, select_address_size(proc_mode, Some(prefixes)), 1, sail_sign_extend(immediate_rip, 64), None(), 1, ":X", false, false), 8);
++    let next_rip = add_to_iptr(proc_mode, immediate_rip, 0x000000000001);
++    if is_some(check_instruction_length(start_rip, next_rip, 0b000)) then x86_fault("(:GP 0)");
++    let result = extract_32_bits(source, control[7 .. 6]) @ extract_32_bits(source, control[5 .. 4]) @ extract_32_bits(source, control[3 .. 2]) @ extract_32_bits(source, control[1 .. 0]);
++    write_xmmi_size(0b10000, destination, unsigned(result));
++    write_iptr(proc_mode, next_rip)
+ }
+ 
+ /*! Shuffle packed single-precision floating-point values
+--- a/model/two_byte_opcodes_dispatch.sail
++++ b/model/two_byte_opcodes_dispatch.sail
+@@ -1285,7 +1285,7 @@
+                   if feature_flags_fn([|":SSE2"|]) == 0 then {
+                       x86_fault("(:UD)")
+                   };
+-                  x86_model_error("Opcode Unimplemented in x86isa!")
++                  x86_pshufd(proc_mode, start_rip, temp_rip, prefixes, rex_byte, modr_m, sib)
+               } else if mandatory_prefix == 0xf3 then {
+                   chk_exc_fn(":LEGACY", ":TYPE-4", [|":SSE2"|], proc_mode, prefixes, rex_byte, opcode, modr_m, sib);
+                   if feature_flags_fn([|":SSE2"|]) == 0 then {

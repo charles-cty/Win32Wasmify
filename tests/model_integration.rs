@@ -552,6 +552,134 @@ fn packed_unpack_interleaves_low_quadwords_and_preserves_upper_state() {
 }
 
 #[test]
+fn packed_shuffle_selects_all_four_source_lanes_before_writing() {
+    let lanes = [0x91370123u32, 0x456789ab, 0x7139fedc, 0xba987654];
+    let source = lanes
+        .iter()
+        .enumerate()
+        .fold(0u128, |value, (index, lane)| {
+            value | (u128::from(*lane) << (index * 32))
+        });
+    let upper = BigInt::from(0x3197u32) << 400;
+    for guest64 in [false, true] {
+        for control in 0..=255u8 {
+            for (destination, input) in [(0, 0), (0, 1), (8, 9)] {
+                if !guest64 && destination == 8 {
+                    continue;
+                }
+                let mut code = vec![0x66];
+                if destination == 8 {
+                    code.push(0x45);
+                }
+                code.extend([0x0f, 0x70, 0xc0 | if input == 0 { 0 } else { 1 }, control]);
+                let length = code.len();
+                let mut cpu = instruction(guest64, code);
+                let mut vectors = vec![Value::Bits(Bits::from_integer(512, &upper)); 32];
+                vectors[input] = Value::Bits(Bits::from_integer(512, &(&upper + source)));
+                let symbol = model().find("zmms").unwrap();
+                cpu.machine
+                    .globals
+                    .insert(symbol, Value::Vector(vectors.clone()));
+                cpu.step().unwrap();
+                let expected = (0..4).fold(0u128, |value, index| {
+                    value
+                        | (u128::from(lanes[usize::from(control >> (index * 2) & 3)])
+                            << (index * 32))
+                });
+                vectors[destination] = Value::Bits(Bits::from_integer(512, &(&upper + expected)));
+                assert_eq!(
+                    cpu.machine.globals[&symbol],
+                    Value::Vector(vectors),
+                    "control={control:#x}"
+                );
+                assert_eq!(cpu.pc().unwrap(), 0x10000 + length as u64);
+                assert_eq!(flags(&cpu), 0x8d7);
+            }
+        }
+        for (address, length, permissions, expected) in [
+            (0x20000u64, 16, Permissions::READ_EXECUTE, None),
+            (0x20001, 16, Permissions::READ_EXECUTE, Some("GP")),
+            (0x20000, 8, Permissions::READ_EXECUTE, Some("memory")),
+            (0x20000, 16, Permissions::NONE, Some("memory")),
+        ] {
+            let mut cpu = instruction(guest64, vec![0x66, 0x0f, 0x70, 0x00, 0x1b]);
+            cpu.configure("rax", address.into()).unwrap();
+            cpu.machine
+                .memory
+                .map(
+                    address,
+                    source.to_le_bytes()[..length].to_vec(),
+                    permissions,
+                )
+                .unwrap();
+            match expected {
+                None => {
+                    cpu.step().unwrap();
+                    let expected = lanes
+                        .iter()
+                        .rev()
+                        .enumerate()
+                        .fold(0u128, |value, (index, lane)| {
+                            value | (u128::from(*lane) << (index * 32))
+                        });
+                    let value = cpu
+                        .machine
+                        .call_checked("xmmi_size", vec![bits(16, 5), bits(0, 4)])
+                        .unwrap();
+                    assert_eq!(value, Value::Bits(Bits::new(128, expected.into())));
+                }
+                Some("memory") => assert!(matches!(
+                    cpu.step().unwrap_err().kind,
+                    FailureKind::Memory(_)
+                )),
+                Some(fault) => assert!(
+                    matches!(cpu.step().unwrap_err().kind, FailureKind::ArchitecturalFault(ref message) if message.to_ascii_uppercase().contains(fault))
+                ),
+            }
+        }
+        for count in [11, 12] {
+            let mut code = vec![0x66; count];
+            code.extend([0x0f, 0x70, 0xc0, 0]);
+            let mut cpu = instruction(guest64, code);
+            if count == 11 {
+                cpu.step().unwrap();
+                assert_eq!(cpu.pc().unwrap(), 0x1000f);
+            } else {
+                assert!(matches!(
+                    cpu.step().unwrap_err().kind,
+                    FailureKind::ArchitecturalFault(_)
+                ));
+            }
+        }
+        let mut cpu = instruction(guest64, vec![0x66, 0x0f, 0x70, 0xc0]);
+        assert!(matches!(
+            cpu.step().unwrap_err().kind,
+            FailureKind::Memory(_)
+        ));
+        let mut cpu = instruction(guest64, vec![0xf0, 0x66, 0x0f, 0x70, 0xc0, 0]);
+        assert!(matches!(
+            cpu.step().unwrap_err().kind,
+            FailureKind::ArchitecturalFault(_)
+        ));
+    }
+    let mut cpu = instruction(true, vec![0x66, 0x0f, 0x70, 0x05, 0x08, 0, 0, 0, 0x1b]);
+    cpu.machine
+        .memory
+        .map(
+            0x10011,
+            source.to_le_bytes().to_vec(),
+            Permissions::READ_EXECUTE,
+        )
+        .unwrap();
+    // The immediate is part of RIP-relative addressing; the unaligned target
+    // faults before a read at an incorrectly shortened instruction end.
+    assert!(matches!(
+        cpu.step().unwrap_err().kind,
+        FailureKind::ArchitecturalFault(_)
+    ));
+}
+
+#[test]
 fn model_gap_and_architectural_fault_are_distinct() {
     let mut runtime = X86::user64(model()).unwrap();
     runtime
