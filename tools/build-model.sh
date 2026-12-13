@@ -26,6 +26,7 @@ git -C "$model_stage" apply --no-index "$project_dir/model/patches/repeat-move.p
 git -C "$model_stage" apply --no-index "$project_dir/model/patches/packed-add.patch"
 git -C "$model_stage" apply --no-index "$project_dir/model/patches/packed-and.patch"
 git -C "$model_stage" apply --no-index "$project_dir/model/patches/packed-saturate.patch"
+git -C "$model_stage" apply --no-index "$project_dir/model/patches/exchange-bit.patch"
 
 sources=(
     prelude.sail register_types.sail registers.sail register_accessors.sail
@@ -38,7 +39,7 @@ case "$format" in
     c)
         sail -c -memo_z3_path "$output_dir/c.smt-cache" -o "$output_dir/x86" "${sources[@]}"
         sail_dir=$(sail -dir)
-        cc -O2 -DHAVE_SETCONFIG "$output_dir/x86.c" "$sail_dir"/lib/*.c \
+        cc -O2 -DHAVE_SETCONFIG -include "$project_dir/model/reference-memory.h" "$output_dir/x86.c" "$sail_dir"/lib/*.c \
             -I "$sail_dir/lib" $(pkg-config --cflags --libs gmp zlib) \
             -o "$output_dir/x86-reference"
         ;;

@@ -259,6 +259,11 @@ fn classified_effects(primitive: Primitive) -> Effects {
             effects.reads_memory = true;
             effects.may_fail = true;
         }
+        AtomicFetchAdd => {
+            effects.reads_memory = true;
+            effects.writes_memory = true;
+            effects.may_fail = true;
+        }
         AnnounceWrite => effects.announces_write = true,
         WriteMemory => {
             effects.writes_memory = true;

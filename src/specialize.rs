@@ -1698,6 +1698,25 @@ impl<'a, 'r> Compiler<'a, 'r> {
     ) -> Result<Abstract> {
         use Primitive::*;
         match primitive {
+            AtomicFetchAdd => {
+                let mut operands = Vec::new();
+                for arg in args {
+                    let value = self.scalar(arg)?;
+                    self.effect_roots.push(value);
+                    operands.push(self.zig_reference(value));
+                }
+                let ty = Type::Bits(64);
+                let operation = Z::Try(Box::new(runtime_call(
+                    "primitive",
+                    vec![
+                        Z::EnumLiteral("AtomicFetchAdd".into()),
+                        Z::Type(crate::direct::typed(&ty)),
+                        Z::Identifier("ctx".into()),
+                        Z::Tuple(operands),
+                    ],
+                )));
+                self.effect_input(&ty, operation)
+            }
             ReadMemory | WriteMemory | AnnounceWrite => self.memory(primitive, args),
             Assert | Assume => {
                 let condition = self.scalar(&args[0])?;

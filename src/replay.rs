@@ -285,6 +285,7 @@ impl Builder<'_, '_> {
             Some(Primitive::ReadMemory) => self.fetch(&args)?,
             Some(
                 Primitive::RegisterDereference
+                | Primitive::AtomicFetchAdd
                 | Primitive::AnnounceWrite
                 | Primitive::WriteMemory
                 | Primitive::PrintBits

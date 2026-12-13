@@ -1015,6 +1015,310 @@ fn packed_unsigned_bytes_saturate_signed_words_and_preserve_source_order() {
 }
 
 #[test]
+fn xadd_exchanges_old_values_sets_add_flags_and_preflights_locked_writes() {
+    for guest64 in [false, true] {
+        for width in [1usize, 2, 4, 8] {
+            if width == 8 && !guest64 {
+                continue;
+            }
+            let mask = if width == 8 {
+                u64::MAX
+            } else {
+                (1u64 << (width * 8)) - 1
+            };
+            for (old, add) in [(mask, 1), (mask >> 1, 1), (0x13, 0x27), (0, 0)] {
+                for (memory, locked, alias) in [
+                    (false, false, false),
+                    (false, false, true),
+                    (true, false, false),
+                    (true, true, false),
+                ] {
+                    let mut code = Vec::new();
+                    if locked {
+                        code.push(0xf0);
+                    }
+                    if width == 2 {
+                        code.push(0x66);
+                    }
+                    if width == 8 {
+                        code.push(0x48);
+                    }
+                    code.extend([
+                        0x0f,
+                        if width == 1 { 0xc0 } else { 0xc1 },
+                        if memory {
+                            0x08
+                        } else if alias {
+                            0xc9
+                        } else {
+                            0xc8
+                        },
+                    ]);
+                    let mut cpu = instruction(guest64, code.clone());
+                    cpu.configure("rcx", add.into()).unwrap();
+                    let source = if alias { old } else { add };
+                    if alias {
+                        cpu.configure("rcx", old.into()).unwrap();
+                    }
+                    if memory {
+                        cpu.configure("rax", 0x20000.into()).unwrap();
+                        cpu.machine
+                            .memory
+                            .map(
+                                0x20000,
+                                old.to_le_bytes()[..width].to_vec(),
+                                Permissions::READ_WRITE,
+                            )
+                            .unwrap();
+                    } else if !alias {
+                        cpu.configure("rax", old.into()).unwrap();
+                    }
+                    cpu.step().unwrap();
+                    let result = old.wrapping_add(source) & mask;
+                    let full = u128::from(old) + u128::from(source);
+                    let sign = 1u64 << (8 * width - 1);
+                    let expected_cf = u64::from(full > u128::from(mask));
+                    let expected_of =
+                        u64::from((!(old ^ source) & (old ^ result) & sign) != 0) << 11;
+                    let expected_af = u64::from((old ^ source ^ result) & 0x10 != 0) << 4;
+                    let expected_zf = u64::from(result == 0) << 6;
+                    let expected_sf = u64::from(result & sign != 0) << 7;
+                    let expected_pf = u64::from((result as u8).count_ones() % 2 == 0) << 2;
+                    assert_eq!(
+                        flags(&cpu) & 0x8d5,
+                        expected_cf
+                            | expected_of
+                            | expected_af
+                            | expected_zf
+                            | expected_sf
+                            | expected_pf
+                    );
+                    assert_eq!(cpu.pc().unwrap(), 0x10000 + code.len() as u64);
+                    if memory {
+                        assert_eq!(
+                            cpu.machine.memory.read(0x20000, width).unwrap(),
+                            result.to_le_bytes()[..width]
+                        );
+                    } else {
+                        assert_eq!(
+                            cpu.register(if alias { "rcx" } else { "rax" }).unwrap(),
+                            &bits(result, 64)
+                        );
+                    }
+                    if !alias {
+                        assert_eq!(cpu.register("rcx").unwrap(), &bits(old, 64));
+                    }
+                }
+            }
+        }
+        for (code, left_name, right_name, left_value, right_value, expected_left, expected_right) in [
+            (
+                vec![0x0f, 0xc0, 0xe0],
+                "rax",
+                "rax",
+                0x1234u64,
+                0x1234u64,
+                0x3446u64,
+                0x3446u64,
+            ), // AL += AH, then AH receives old AL
+            (
+                vec![0x66, 0x0f, 0xc1, 0xc8],
+                "rax",
+                "rcx",
+                0x9137ffff,
+                0x71390001,
+                0x91370000,
+                0x7139ffff,
+            ),
+            (
+                vec![0x45, 0x0f, 0xc1, 0xc8],
+                "r8",
+                "r9",
+                0xffff_ffff_ffff_ffff,
+                1,
+                0,
+                0xffff_ffff,
+            ),
+        ] {
+            if !guest64 && left_name == "r8" {
+                continue;
+            }
+            let mut cpu = instruction(guest64, code);
+            cpu.configure(left_name, left_value.into()).unwrap();
+            cpu.configure(right_name, right_value.into()).unwrap();
+            cpu.step().unwrap();
+            assert_eq!(cpu.register(left_name).unwrap(), &bits(expected_left, 64));
+            assert_eq!(cpu.register(right_name).unwrap(), &bits(expected_right, 64));
+        }
+        for (count, valid) in [(11usize, true), (12, false)] {
+            let mut code = vec![0x66; count];
+            code.extend([0xf0, 0x0f, 0xc1, 0x08]);
+            let mut cpu = instruction(guest64, code);
+            cpu.configure("rax", 0x20000.into()).unwrap();
+            cpu.configure("rcx", 1.into()).unwrap();
+            cpu.machine
+                .memory
+                .map(0x20000, vec![0xff; 2], Permissions::READ_WRITE)
+                .unwrap();
+            if valid {
+                cpu.step().unwrap();
+                assert_eq!(cpu.pc().unwrap(), 0x1000f);
+            } else {
+                assert!(matches!(
+                    cpu.step().unwrap_err().kind,
+                    FailureKind::ArchitecturalFault(_)
+                ));
+                assert_eq!(cpu.machine.memory.read(0x20000, 2).unwrap(), vec![0xff; 2]);
+            }
+        }
+        // Both destination bytes remain unchanged when write permission ends halfway.
+        let mut cpu = instruction(guest64, vec![0xf0, 0x0f, 0xc1, 0x08]);
+        cpu.configure("rax", 0x20000.into()).unwrap();
+        cpu.configure("rcx", 1.into()).unwrap();
+        cpu.machine
+            .memory
+            .map(0x20000, vec![0x13, 0x97], Permissions::READ_WRITE)
+            .unwrap();
+        cpu.machine
+            .memory
+            .map(0x20002, vec![0x71, 0x39], Permissions::READ_EXECUTE)
+            .unwrap();
+        assert!(matches!(
+            cpu.step().unwrap_err().kind,
+            FailureKind::Memory(_)
+        ));
+        assert_eq!(
+            cpu.machine.memory.read(0x20000, 4).unwrap(),
+            vec![0x13, 0x97, 0x71, 0x39]
+        );
+        assert_eq!(cpu.register("rcx").unwrap(), &bits(1, 64));
+        assert_eq!(flags(&cpu), 0x8d7);
+        let mut cpu = instruction(guest64, vec![0xf0, 0x0f, 0xc1, 0xc1]);
+        assert!(matches!(
+            cpu.step().unwrap_err().kind,
+            FailureKind::ArchitecturalFault(_)
+        ));
+        let mut cpu = instruction(guest64, vec![0xf0, 0x0f, 0xc1, 0x08]);
+        cpu.configure("rax", 0x20001.into()).unwrap();
+        assert!(matches!(
+            cpu.step().unwrap_err().kind,
+            FailureKind::Capability(_)
+        ));
+    }
+}
+
+#[test]
+fn btr_immediate_masks_offsets_preserves_zf_and_includes_immediate_in_rip() {
+    for guest64 in [false, true] {
+        for width in [2usize, 4, 8] {
+            if width == 8 && !guest64 {
+                continue;
+            }
+            for immediate in [0u8, 7, 15, 31, 32, 63, 255] {
+                for memory in [false, true] {
+                    let mut code = Vec::new();
+                    if width == 2 {
+                        code.push(0x66);
+                    }
+                    if width == 8 {
+                        code.push(0x48);
+                    }
+                    code.extend([0x0f, 0xba, if memory { 0x30 } else { 0xf2 }, immediate]);
+                    let mut cpu = instruction(guest64, code.clone());
+                    let old = 0x9137_7139_a5a5_ff81u64;
+                    let mask = if width == 8 {
+                        u64::MAX
+                    } else {
+                        (1u64 << (width * 8)) - 1
+                    };
+                    let bit = 1u64 << (usize::from(immediate) % (width * 8));
+                    if memory {
+                        cpu.configure("rax", 0x20000.into()).unwrap();
+                        cpu.machine
+                            .memory
+                            .map(
+                                0x20000,
+                                old.to_le_bytes()[..width].to_vec(),
+                                Permissions::READ_WRITE,
+                            )
+                            .unwrap();
+                    } else {
+                        cpu.configure("rdx", old.into()).unwrap();
+                    }
+                    cpu.step().unwrap();
+                    let result = old & mask & !bit;
+                    if memory {
+                        assert_eq!(
+                            cpu.machine.memory.read(0x20000, width).unwrap(),
+                            result.to_le_bytes()[..width]
+                        );
+                    } else {
+                        let expected = if width == 2 {
+                            old & !0xffff | result
+                        } else {
+                            result
+                        };
+                        assert_eq!(cpu.register("rdx").unwrap(), &bits(expected, 64));
+                    }
+                    assert_eq!(flags(&cpu) & 0x41, 0x40 | u64::from(old & bit != 0));
+                    assert_eq!(cpu.pc().unwrap(), 0x10000 + code.len() as u64);
+                }
+            }
+        }
+        for count in [11usize, 12] {
+            let mut code = vec![0x66; count];
+            code.extend([0x0f, 0xba, 0xf2, 7]);
+            let mut cpu = instruction(guest64, code);
+            if count == 11 {
+                cpu.step().unwrap();
+                assert_eq!(cpu.pc().unwrap(), 0x1000f);
+            } else {
+                assert!(matches!(
+                    cpu.step().unwrap_err().kind,
+                    FailureKind::ArchitecturalFault(_)
+                ));
+            }
+        }
+        let mut cpu = instruction(guest64, vec![0x0f, 0xba, 0x30, 7]);
+        cpu.configure("rax", 0x20000.into()).unwrap();
+        cpu.machine
+            .memory
+            .map(0x20000, vec![0xff; 4], Permissions::READ_EXECUTE)
+            .unwrap();
+        assert!(matches!(
+            cpu.step().unwrap_err().kind,
+            FailureKind::Memory(_)
+        ));
+        assert_eq!(flags(&cpu), 0x8d7);
+        let mut cpu = instruction(guest64, vec![0xf0, 0x0f, 0xba, 0xf2, 7]);
+        assert!(matches!(
+            cpu.step().unwrap_err().kind,
+            FailureKind::ArchitecturalFault(_)
+        ));
+        let mut cpu = instruction(guest64, vec![0x0f, 0xba, 0xf2]);
+        assert!(matches!(
+            cpu.step().unwrap_err().kind,
+            FailureKind::Memory(_)
+        ));
+    }
+    let mut cpu = instruction(true, vec![0x0f, 0xba, 0x35, 8, 0, 0, 0, 7]);
+    cpu.machine
+        .memory
+        .map(
+            0x10010,
+            vec![0x80, 0x13, 0x71, 0x39],
+            Permissions::READ_WRITE,
+        )
+        .unwrap();
+    cpu.step().unwrap();
+    assert_eq!(
+        cpu.machine.memory.read(0x10010, 4).unwrap(),
+        vec![0, 0x13, 0x71, 0x39]
+    );
+    assert_eq!(cpu.pc().unwrap(), 0x10008);
+}
+
+#[test]
 fn model_gap_and_architectural_fault_are_distinct() {
     let mut runtime = X86::user64(model()).unwrap();
     runtime

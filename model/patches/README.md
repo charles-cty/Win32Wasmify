@@ -66,3 +66,11 @@ flags, checks aligned memory operands, and leaves floating-point status alone.
 unsigned byte saturation. The destination's eight bytes precede the source's
 eight bytes, including in-place operation. Upper vector state and integer
 flags are preserved; memory inputs require 16-byte alignment.
+
+`exchange-bit.patch` adds XADD and immediate BTR. XADD delegates naturally
+aligned locked memory addition to `platform_fetch_add`; decode, operand width,
+register exchange and ADD flags remain model operations. The native backend
+uses sequentially consistent Wasm atomics. Software memory and the single-CPU
+C reference evaluate the same operation on their private memory. BTR includes
+the immediate in RIP-relative addressing and uses the existing write path
+before committing CF. It preserves ZF; other undefined flags retain values.

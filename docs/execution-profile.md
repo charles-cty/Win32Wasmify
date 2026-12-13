@@ -27,8 +27,13 @@ access. Native control machines share naturally aligned scalar memory accesses
 with the primary machine. Low-address native mappings require a recorded mapping
 owned by the calling machine or its shared process owner. Unknown low-address
 regions stay inaccessible even if committed in the host process.
-The profile excludes device memory, locked
-operations and x86 memory-order observations across threads. Supported guest
+Naturally aligned LOCK XADD uses a sequentially consistent scalar atomic add
+at widths 8/16/32/64. Other locked operations, unaligned locked operands,
+device memory and general x86 memory-order observations across threads remain
+outside the profile. XADD exchanges the source with the old destination and
+sets arithmetic flags; nonlocked register and memory forms also work.
+Immediate BTR clears the selected bit modulo operand width, reports its old
+value in CF and preserves ZF. Locked BTR remains outside the profile. Supported guest
 faults enter the exception dispatcher. See [guest exceptions](guest-exceptions.md)
 for context, unwind and language-handler boundaries. Floating-point and vector instruction completeness
 is not established by the model's state types.

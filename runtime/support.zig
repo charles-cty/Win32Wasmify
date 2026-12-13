@@ -443,6 +443,7 @@ pub const Primitive = enum {
     PrintBits,
     PrintLine,
     ReadMemory,
+    AtomicFetchAdd,
     AnnounceWrite,
     WriteMemory,
     Cons,
@@ -652,6 +653,12 @@ pub fn primitive(comptime kind: Primitive, comptime T: type, ctx: anytype, args:
             const message = if (kind == .PrintLine) args[0] else try std.mem.concat(allocator, u8, &.{ args[0], if (kind == .PrintInteger) try (try asInteger(ctx, args[1])).toStringAlloc(allocator, 10, .lower) else try bitsString(ctx, try asBits(ctx, args[1])) });
             try ctx.log(message);
             return;
+        },
+        .AtomicFetchAdd => {
+            const address = try coerce(u64, ctx, args[0]);
+            const bytes = try coerce(u8, ctx, args[1]);
+            const addend = try coerce(u64, ctx, args[2]);
+            return coerce(T, ctx, try ctx.memory.fetchAdd(address, bytes, addend));
         },
         .ReadMemory, .AnnounceWrite, .WriteMemory => {
             const address = if (comptime fixedBits(@TypeOf(args[2])))

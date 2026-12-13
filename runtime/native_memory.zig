@@ -292,6 +292,19 @@ pub const Memory = struct {
         }
     }
 
+    pub fn fetchAdd(self: *Memory, address: u64, bytes: u8, addend: u64) Error!u64 {
+        inline for (.{ u8, u16, u32, u64 }) |Scalar| {
+            if (bytes == @sizeOf(Scalar)) {
+                if (address % @alignOf(Scalar) != 0) return error.Capability;
+                try self.checkRange(address, bytes, .read);
+                try self.checkRange(address, bytes, .write);
+                const target: *Scalar = @ptrFromInt(address);
+                return @atomicRmw(Scalar, target, .Add, @truncate(addend), .seq_cst);
+            }
+        }
+        return error.InvalidModel;
+    }
+
     pub fn write(self: *Memory, address: u64, bytes: []const u8) Error!void {
         inline for (.{ u8, u16, u32, u64 }) |Scalar| {
             if (bytes.len == @sizeOf(Scalar) and address % @alignOf(Scalar) == 0) {
