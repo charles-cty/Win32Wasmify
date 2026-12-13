@@ -172,6 +172,7 @@ pub(crate) fn lower_function<'a>(
         return Err(unsupported("specialization budget exhausted"));
     }
     let mut compiler = Compiler::new(program, reference, budget);
+    compiler.analysis = Some(analysis);
     let result = compiler.entry(analysis, symbol, None);
     *used_steps += compiler.steps;
     let (value, _) = result?;
@@ -179,6 +180,9 @@ pub(crate) fn lower_function<'a>(
     let mut outputs = Vec::new();
     compiler.flatten(value.clone(), vec![], &mut outputs)?;
     let mut needed = BTreeSet::new();
+    for &node in &compiler.effect_roots {
+        compiler.dependencies(node, &mut needed);
+    }
     for (_, node) in outputs {
         compiler.dependencies(node, &mut needed);
     }
@@ -191,7 +195,7 @@ pub(crate) fn lower_function<'a>(
         ))));
     }
     for (port, node) in &compiler.inputs {
-        if !needed.contains(node) {
+        if port.path.is_empty() || !needed.contains(node) {
             continue;
         }
         let index: usize = port.path[0]
@@ -223,7 +227,13 @@ pub(crate) fn lower_function<'a>(
             },
         });
     }
+    // The frontier records which nodes existed at each effect. Evaluate
+    // those dependencies first, including effects whose results are dead.
+    let mut events = std::mem::take(&mut compiler.events).into_iter().peekable();
     for node in &needed {
+        while events.peek().is_some_and(|(at, _)| at <= node) {
+            body.push(events.next().unwrap().1);
+        }
         if !matches!(
             compiler.nodes[*node].term,
             Term::Input(_) | Term::Constant(_)
@@ -235,6 +245,7 @@ pub(crate) fn lower_function<'a>(
             });
         }
     }
+    body.extend(events.map(|(_, statement)| statement));
     if function.result == Type::Unit {
         body.push(zig::Statement::ReturnVoid);
     } else {
@@ -349,6 +360,16 @@ fn port(name: String, path: Vec<String>, ty: &zig::Type) -> Port {
     }
 }
 
+fn state_field(symbol: Symbol) -> Z {
+    let state = Z::Member(Box::new(Z::Identifier("ctx".into())), "state".into());
+    Z::Member(Box::new(state), format!("g{}", symbol.0))
+}
+
+fn runtime_call(name: &str, arguments: Vec<Z>) -> Z {
+    let function = Z::Member(Box::new(Z::Identifier("rt".into())), name.into());
+    Z::Call(Box::new(function), arguments)
+}
+
 struct Cached {
     value: Abstract,
     cost: u64,
@@ -358,6 +379,9 @@ struct Compiler<'a, 'r> {
     program: &'a Program,
     reference: &'r mut Machine<'a>,
     analysis: Option<&'r Analysis>,
+    events: Vec<(usize, zig::Statement)>,
+    effect_roots: Vec<NodeId>,
+    forks: usize,
     nodes: Vec<Node>,
     interned: HashMap<(ScalarKind, Term), NodeId>,
     cache: HashMap<(Symbol, Vec<Abstract>), Cached>,
@@ -469,6 +493,9 @@ impl<'a, 'r> Compiler<'a, 'r> {
             program,
             reference,
             analysis: None,
+            events: Vec::new(),
+            effect_roots: Vec::new(),
+            forks: 0,
             nodes: vec![],
             interned: HashMap::new(),
             cache: HashMap::new(),
@@ -491,11 +518,12 @@ impl<'a, 'r> Compiler<'a, 'r> {
             .effects
             .get(&symbol)
             .ok_or_else(|| unsupported("missing effect summary"))?;
-        if !effect.reads_state.is_empty()
-            || !effect.writes_state.is_empty()
-            || effect.reads_memory
-            || effect.writes_memory
-            || effect.announces_write
+        if (self.analysis.is_none()
+            && (!effect.reads_state.is_empty()
+                || !effect.writes_state.is_empty()
+                || effect.reads_memory
+                || effect.writes_memory
+                || effect.announces_write))
             || effect.takes_state_reference
             || effect.emits_event
             || effect.chooses_undefined
@@ -503,7 +531,7 @@ impl<'a, 'r> Compiler<'a, 'r> {
             || !effect.unknown.is_empty()
         {
             return Err(unsupported(
-                "function specialization currently requires state-independent model operations",
+                "function effects require general typed lowering",
             ));
         }
         let parameters = &self
@@ -814,12 +842,14 @@ impl<'a, 'r> Compiler<'a, 'r> {
                         self.assume(id, true, &mut taken.assumptions);
                         self.assume(id, false, &mut frame.assumptions);
                         self.depth += 1;
+                        self.forks += 1;
                         let paths: Result<_> = (|| {
                             let left = self.path(function, taken)?;
                             let right = self.path(function, frame)?;
                             Ok((left, right))
                         })();
                         self.depth -= 1;
+                        self.forks -= 1;
                         let (when_true, when_false) = paths?;
                         return self.select(id, when_true, when_false);
                     }
@@ -859,6 +889,9 @@ impl<'a, 'r> Compiler<'a, 'r> {
             Expression::Read(id) => {
                 if let Some(value) = frame.variables.get(id) {
                     return Ok(self.refine(value.clone(), &frame.assumptions));
+                }
+                if let Some(ty) = self.reference.global_type(*id).cloned() {
+                    return self.effect_input(&ty, state_field(*id));
                 }
                 for (ty, members) in &self.program.enums {
                     if members.contains(id) {
@@ -918,6 +951,26 @@ impl<'a, 'r> Compiler<'a, 'r> {
     fn assign(&mut self, frame: &mut Frame, destination: &Location, value: Abstract) -> Result<()> {
         let value = self.refine(value, &frame.assumptions);
         match destination {
+            Location::Variable(id) if !frame.types.contains_key(id) => {
+                let ty = self
+                    .reference
+                    .global_type(*id)
+                    .ok_or_else(|| unsupported("untyped state write"))?;
+                let value = self.coerce(value, ty)?;
+                let node = self.scalar(&value)?;
+                if !matches!(ty, Type::Bits(1..=64) | Type::Bool | Type::MachineInteger) {
+                    return Err(unsupported("non-scalar state write"));
+                }
+                self.effect_roots.push(node);
+                self.event(zig::Statement::Store {
+                    target: state_field(*id),
+                    value: self.typed_result(&value, ty)?,
+                })?;
+                self.event(zig::Statement::Evaluate(runtime_call(
+                    "changed",
+                    vec![Z::Identifier("ctx".into()), Z::String(format!("g{}", id.0))],
+                )))?;
+            }
             Location::Variable(id) => {
                 let ty = frame
                     .types
@@ -1561,6 +1614,81 @@ impl<'a, 'r> Compiler<'a, 'r> {
         )?))
     }
 
+    fn event(&mut self, statement: zig::Statement) -> Result<()> {
+        if self.analysis.is_none() || self.forks != 0 {
+            return Err(unsupported("effect requires ordered control flow"));
+        }
+        self.events.push((self.nodes.len(), statement));
+        Ok(())
+    }
+
+    fn effect_input(&mut self, ty: &Type, source: Z) -> Result<Abstract> {
+        if !matches!(ty, Type::Bits(1..=64) | Type::Bool | Type::MachineInteger) {
+            return Err(unsupported("effect result lacks a scalar shape"));
+        }
+        let value = self.input(ty, Vec::new())?;
+        let name = self.inputs.last().unwrap().0.name.clone();
+        self.event(zig::Statement::Constant {
+            name: name.clone(),
+            ty: crate::direct::typed(ty),
+            value: source,
+        })?;
+        self.event(zig::Statement::Discard(Z::AddressOf(Box::new(
+            Z::Identifier(name),
+        ))))?;
+        Ok(value)
+    }
+
+    fn memory(&mut self, primitive: Primitive, args: &[Abstract]) -> Result<Abstract> {
+        let Abstract::Enum(_, kind) = args[0] else {
+            return Err(unsupported("unknown memory access kind"));
+        };
+        let address = self.scalar(&args[2])?;
+        let length = self.number(&args[3])?;
+        if !matches!(self.nodes[address].kind, ScalarKind::Bits(1..=64))
+            || !(1..=8).contains(&length)
+        {
+            return Err(unsupported("unproved memory address or size"));
+        }
+        let width = length * 8;
+        let ty = match primitive {
+            Primitive::ReadMemory => Type::Bits(width),
+            Primitive::WriteMemory => Type::Bool,
+            Primitive::AnnounceWrite => Type::Unit,
+            _ => unreachable!(),
+        };
+        self.effect_roots.push(address);
+        let mut operands = vec![
+            Z::EnumLiteral(self.program.decoded_name(kind)),
+            Z::Integer(0.into()), // The runtime derives the address width from its scalar type.
+            self.zig_reference(address),
+            Z::Integer(length.into()).as_type(zig::Type::Unsigned(32)),
+        ];
+        if primitive == Primitive::WriteMemory {
+            let bits = self.scalar(&args[4])?;
+            if self.nodes[bits].kind != ScalarKind::Bits(width) {
+                return Err(unsupported("memory write width mismatch"));
+            }
+            self.effect_roots.push(bits);
+            operands.push(self.zig_reference(bits));
+        }
+        let operation = Z::Try(Box::new(runtime_call(
+            "primitive",
+            vec![
+                Z::EnumLiteral(format!("{primitive:?}")),
+                Z::Type(crate::direct::typed(&ty)),
+                Z::Identifier("ctx".into()),
+                Z::Tuple(operands),
+            ],
+        )));
+        if ty == Type::Unit {
+            self.event(zig::Statement::Evaluate(operation))?;
+            Ok(Abstract::Unit)
+        } else {
+            self.effect_input(&ty, operation)
+        }
+    }
+
     fn primitive(
         &mut self,
         primitive: Primitive,
@@ -1569,6 +1697,7 @@ impl<'a, 'r> Compiler<'a, 'r> {
     ) -> Result<Abstract> {
         use Primitive::*;
         match primitive {
+            ReadMemory | WriteMemory | AnnounceWrite => self.memory(primitive, args),
             Assert | Assume => {
                 let condition = self.scalar(&args[0])?;
                 if self.nodes[condition].kind != ScalarKind::Bool
