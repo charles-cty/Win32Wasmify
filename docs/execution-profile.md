@@ -58,6 +58,9 @@ Legacy `PUNPCKLQDQ` interleaves the two low 64-bit lanes without floating-point
 effects. It preserves upper vector bits and requires aligned 128-bit memory.
 Legacy `ANDPS`/`ANDPD` perform bitwise AND without floating-point effects,
 preserve upper vector bits and flags, and require aligned 128-bit memory.
+Legacy `PACKUSWB` clamps signed 16-bit words to unsigned bytes, packs the
+destination before the source, and preserves upper vector bits and flags.
+Memory inputs require 16-byte alignment.
 Legacy `PADDD` adds four 32-bit lanes with independent wraparound and preserves
 upper vector bits and flags. Memory operands require 16-byte alignment.
 Repeated `MOVS` skips memory at zero count and repeats independently of ZF.

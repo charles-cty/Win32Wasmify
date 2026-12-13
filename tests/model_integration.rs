@@ -904,6 +904,117 @@ fn packed_dword_add_wraps_each_lane_without_carry_or_flag_changes() {
 }
 
 #[test]
+fn packed_unsigned_bytes_saturate_signed_words_and_preserve_source_order() {
+    let left = [i16::MIN, -1, 0, 1, 254, 255, 256, i16::MAX];
+    let right = [257i16, 42, -32767, 128, 32766, -256, 253, 2];
+    let words = |input: [i16; 8]| {
+        input.iter().enumerate().fold(0u128, |value, (i, word)| {
+            value | (u128::from(*word as u16) << (16 * i))
+        })
+    };
+    let upper = BigInt::from(0x7139u32) << 400;
+    let symbol = model().find("zmms").unwrap();
+    for guest64 in [false, true] {
+        for (code, destination, source, address) in [
+            (vec![0x66, 0x0f, 0x67, 0xc1], 0, 1, None),
+            (vec![0x66, 0x0f, 0x67, 0xc0], 0, 0, None),
+            (vec![0x66, 0x45, 0x0f, 0x67, 0xc1], 8, 9, None),
+            (vec![0x66, 0x41, 0x0f, 0x67, 0xc1], 0, 9, None),
+            (vec![0x66, 0x44, 0x0f, 0x67, 0xc1], 8, 1, None),
+            (vec![0x66, 0x0f, 0x67, 0x00], 0, 1, Some(0x20000u64)),
+        ] {
+            if !guest64 && (destination >= 8 || source >= 8) {
+                continue;
+            }
+            let mut cpu = instruction(guest64, code.clone());
+            if let Some(address) = address {
+                cpu.configure("rax", address.into()).unwrap();
+                cpu.machine
+                    .memory
+                    .map(
+                        address,
+                        words(right).to_le_bytes().to_vec(),
+                        Permissions::READ_WRITE,
+                    )
+                    .unwrap();
+            }
+            let mut vectors = vec![Value::Bits(Bits::from_integer(512, &upper)); 32];
+            vectors[source] = Value::Bits(Bits::from_integer(512, &(&upper + words(right))));
+            vectors[destination] = Value::Bits(Bits::from_integer(512, &(&upper + words(left))));
+            cpu.machine
+                .globals
+                .insert(symbol, Value::Vector(vectors.clone()));
+            cpu.step().unwrap();
+            let input = if source == destination { left } else { right };
+            let expected = left
+                .iter()
+                .chain(input.iter())
+                .enumerate()
+                .fold(0u128, |value, (i, word)| {
+                    value | ((*word).clamp(0, 255) as u128) << (8 * i)
+                });
+            vectors[destination] = Value::Bits(Bits::from_integer(512, &(&upper + expected)));
+            assert_eq!(cpu.machine.globals[&symbol], Value::Vector(vectors));
+            assert_eq!(cpu.pc().unwrap(), 0x10000 + code.len() as u64);
+            assert_eq!(flags(&cpu), 0x8d7);
+        }
+        for (address, length, permissions, memory_fault) in [
+            (0x20001u64, 16, Permissions::READ_WRITE, false),
+            (0x20000, 8, Permissions::READ_WRITE, true),
+            (0x20000, 16, Permissions::NONE, true),
+        ] {
+            let mut cpu = instruction(guest64, vec![0x66, 0x0f, 0x67, 0x00]);
+            cpu.configure("rax", address.into()).unwrap();
+            cpu.machine
+                .memory
+                .map(address, vec![0; length], permissions)
+                .unwrap();
+            let failure = cpu.step().unwrap_err();
+            assert!(if memory_fault {
+                matches!(failure.kind, FailureKind::Memory(_))
+            } else {
+                matches!(failure.kind, FailureKind::ArchitecturalFault(_))
+            });
+            assert_eq!(cpu.pc().unwrap(), 0x10000);
+            assert_eq!(flags(&cpu), 0x8d7);
+        }
+        for prefix in [0xf0, 0xf2, 0xf3] {
+            let mut cpu = instruction(guest64, vec![prefix, 0x66, 0x0f, 0x67, 0xc1]);
+            assert!(matches!(
+                cpu.step().unwrap_err().kind,
+                FailureKind::ArchitecturalFault(_)
+            ));
+        }
+        for count in [12, 13] {
+            let mut code = vec![0x66; count];
+            code.extend([0x0f, 0x67, 0xc0]);
+            let mut cpu = instruction(guest64, code);
+            if count == 12 {
+                cpu.step().unwrap();
+                assert_eq!(cpu.pc().unwrap(), 0x1000f);
+            } else {
+                assert!(matches!(
+                    cpu.step().unwrap_err().kind,
+                    FailureKind::ArchitecturalFault(_)
+                ));
+            }
+        }
+    }
+    // Exhaust the signed-word range through the exported helper. This guards
+    // sign interpretation independently of the packed lane ordering checks.
+    let mut machine = Machine::new(model()).unwrap();
+    for word in 0..=u16::MAX {
+        let expected = (word as i16).clamp(0, 255) as u64;
+        assert_eq!(
+            machine
+                .call_checked("pack_unsigned_byte", vec![bits(u64::from(word), 16)])
+                .unwrap(),
+            bits(expected, 8)
+        );
+    }
+}
+
+#[test]
 fn model_gap_and_architectural_fault_are_distinct() {
     let mut runtime = X86::user64(model()).unwrap();
     runtime

@@ -61,3 +61,8 @@ unchanged upper vector state and flags, and aligned 128-bit memory operands.
 `packed-and.patch` adds legacy ANDPS/ANDPD using the existing vector bitwise
 operations and checked operand access. It preserves upper vector state and
 flags, checks aligned memory operands, and leaves floating-point status alone.
+
+`packed-saturate.patch` adds legacy PACKUSWB with signed 16-bit inputs and
+unsigned byte saturation. The destination's eight bytes precede the source's
+eight bytes, including in-place operation. Upper vector state and integer
+flags are preserved; memory inputs require 16-byte alignment.
