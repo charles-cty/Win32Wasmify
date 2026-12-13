@@ -7,6 +7,7 @@ IMPORT void* __stdcall TlsGetValue(DWORD);
 IMPORT int __stdcall TlsSetValue(DWORD, void*);
 IMPORT DWORD __stdcall GetLastError(void);
 IMPORT void __stdcall SetLastError(DWORD);
+IMPORT int __stdcall IsDebuggerPresent(void);
 typedef int (__cdecl *Handler)(void*);
 IMPORT void __cdecl __setusermatherr(Handler);
 static volatile int called;
@@ -19,6 +20,20 @@ static int __cdecl handler(void* record)
 
 int entry(void)
 {
+    unsigned char* peb;
+#ifdef __x86_64__
+    __asm__("movq %%gs:0x60,%0" : "=r"(peb));
+#else
+    __asm__("movl %%fs:0x30,%0" : "=r"(peb));
+#endif
+    unsigned char saved = peb[2];
+    SetLastError(555);
+    peb[2] = 1;
+    int present = IsDebuggerPresent();
+    peb[2] = 0;
+    int absent = IsDebuggerPresent();
+    peb[2] = saved;
+    if (present != 1 || absent || GetLastError() != 555) return 20;
     __setusermatherr(handler);
     __setusermatherr(0);
     SetLastError(555);

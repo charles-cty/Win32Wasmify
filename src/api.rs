@@ -149,6 +149,7 @@ impl Serialize for Api {
                 "TlsSetValue" => "tls_set_value",
                 "__setusermatherr" => "set_user_matherr",
                 "SetLastError" => "set_last_error",
+                "IsDebuggerPresent" => "is_debugger_present",
                 "ExitProcess" | "RtlExitUserProcess" | "_exit" => "exit_process",
                 "exit" => "crt_exit",
                 "quick_exit" => "crt_quick_exit",

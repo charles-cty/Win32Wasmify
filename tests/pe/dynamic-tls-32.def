@@ -1,5 +1,6 @@
 LIBRARY kernel32.dll
 EXPORTS
+    IsDebuggerPresent@0
     TlsAlloc@0
     TlsFree@4
     TlsGetValue@4

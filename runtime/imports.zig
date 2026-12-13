@@ -12,6 +12,7 @@ const matherr = @import("matherr.zig");
 const Context = @import("context.zig").Context;
 const unwind = @import("unwind.zig");
 pub const Api = enum {
+    is_debugger_present,
     get_last_error,
     tls_alloc,
     tls_free,
@@ -358,6 +359,12 @@ pub const Bridge = struct {
     fn invoke(self: *Bridge, machine: *vm.Context, binding: Binding, args: []const u64) v.Error!u64 {
         const api = binding.api;
         switch (api) {
+            .is_debugger_present => {
+                const peb = try exceptions.pointer(machine, self.guest64, self.thread_base + @as(u64, if (self.guest64) 0x60 else 0x30));
+                var present: [1]u8 = undefined;
+                try machine.memory.readInto(peb + 2, &present, false);
+                return present[0];
+            },
             .set_user_matherr => {
                 try matherr.register(self, args[0]);
                 return 0;
