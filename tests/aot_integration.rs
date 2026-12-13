@@ -70,6 +70,34 @@ fn aot_admits_whole_entries_at_each_work_limit() {
     });
     assert_eq!(one["accepted"], 1);
     assert_eq!(two["accepted"], 2);
+    let first = one["slots_before_sharing"].as_u64().unwrap() as usize;
+    let total = two["slots_before_sharing"].as_u64().unwrap() as usize;
+    for (unit_slots, units) in [(total, 1), (total - 1, 2)] {
+        let report = emit(Budget {
+            entries: 2,
+            unit_slots,
+            ..Budget::default()
+        });
+        assert_eq!(report["accepted"], 2);
+        assert_eq!(report["slots_before_sharing"], total);
+        assert_eq!(
+            report["functions_before_sharing"],
+            two["functions_before_sharing"]
+        );
+        let parts = report["units"].as_array().unwrap();
+        assert_eq!(parts.len(), units);
+        for part in parts {
+            assert!(part["slots_before_sharing"].as_u64().unwrap() <= unit_slots as u64);
+        }
+    }
+    let oversized = emit(Budget {
+        unit_slots: first - 1,
+        ..Budget::default()
+    });
+    assert_eq!(oversized["stop"], "unit_slots");
+    assert_eq!(oversized["accepted"], 0);
+    assert!(oversized["units"].as_array().unwrap().is_empty());
+    assert_eq!(oversized["zig_bytes"], zero["zig_bytes"]);
     for (limit, cost) in [
         ("slots", "slots_before_sharing"),
         ("functions", "functions_before_sharing"),
@@ -134,6 +162,16 @@ fn dlls_and_thunks_share_the_process_budget_and_keep_the_registry() {
     assert_eq!(report["attempted"], 2);
     assert_eq!(report["accepted"], 2);
     let image = "build/fixtures/dynamic-reentrant32.exe";
+    for option in ["--unit-entries", "--unit-slots"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_win32wasmify"))
+            .args(["emit-pe", "build/model/x86.ir", image])
+            .arg(&directory)
+            .args(["standard32", option, "0"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("Unit limits must be positive"));
+    }
     let (none, cold) = emit(image, &["--aot-functions", "0"]);
     assert_eq!(none["accepted"], 0);
     assert_eq!(none["stop"], "functions");
