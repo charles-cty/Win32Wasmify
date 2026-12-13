@@ -351,101 +351,104 @@ fn instruction(guest64: bool, code: Vec<u8>) -> X86<'static> {
 }
 
 #[test]
-fn packed_xor_preserves_upper_bits_and_checks_memory_and_encoding() {
+fn packed_logic_preserves_upper_bits_and_checks_memory_and_encoding() {
     let left = 0x9137_00ff_a5a5_5a5a_0123_4567_89ab_cdefu128;
     let right = 0x37a9_f00f_5a5a_a5a5_fedc_ba98_7654_3210u128;
     let upper = BigInt::from(0x7139u32) << 400;
-    for guest64 in [false, true] {
-        for (code, destination, source, memory, fault) in [
-            (vec![0x0f, 0x57, 0xc1], 0, 1, None, None),
-            (vec![0x66, 0x0f, 0x57, 0xc1], 0, 1, None, None),
-            (vec![0x0f, 0x57, 0xc0], 0, 0, None, None),
-            (vec![0x66, 0x0f, 0x57, 0x00], 0, 1, Some(0x20000), None),
-            (vec![0x0f, 0x57, 0x00], 0, 1, Some(0x20001), Some(":GP")),
-            (vec![0xf0, 0x0f, 0x57, 0xc1], 0, 1, None, Some(":UD")),
-            (vec![0xf2, 0x0f, 0x57, 0xc1], 0, 1, None, Some(":UD")),
-            (vec![0xf3, 0x0f, 0x57, 0xc1], 0, 1, None, Some(":UD")),
-            (vec![0x45, 0x0f, 0x57, 0xc1], 8, 9, None, None),
-            (vec![0x41, 0x0f, 0x57, 0xc1], 0, 9, None, None),
-            (vec![0x44, 0x0f, 0x57, 0xc1], 8, 1, None, None),
-            (
-                [&[0x66; 12][..], &[0x0f, 0x57, 0xc1]].concat(),
-                0,
-                1,
-                None,
-                None,
-            ),
-            (
-                [&[0x66; 13][..], &[0x0f, 0x57, 0xc1]].concat(),
-                0,
-                1,
-                None,
-                Some(":GP"),
-            ),
-        ] {
-            if !guest64 && (destination >= 8 || source >= 8) {
-                continue;
-            }
-            let length = code.len();
-            let encoding = code.clone();
-            let mut cpu = instruction(guest64, code);
-            if let Some(address) = memory {
+    for opcode in [0x54, 0x57] {
+        for guest64 in [false, true] {
+            for (code, destination, source, memory, fault) in [
+                (vec![0x0f, opcode, 0xc1], 0, 1, None, None),
+                (vec![0x66, 0x0f, opcode, 0xc1], 0, 1, None, None),
+                (vec![0x0f, opcode, 0xc0], 0, 0, None, None),
+                (vec![0x66, 0x0f, opcode, 0x00], 0, 1, Some(0x20000), None),
+                (vec![0x0f, opcode, 0x00], 0, 1, Some(0x20001), Some(":GP")),
+                (vec![0xf0, 0x0f, opcode, 0xc1], 0, 1, None, Some(":UD")),
+                (vec![0xf2, 0x0f, opcode, 0xc1], 0, 1, None, Some(":UD")),
+                (vec![0xf3, 0x0f, opcode, 0xc1], 0, 1, None, Some(":UD")),
+                (vec![0x45, 0x0f, opcode, 0xc1], 8, 9, None, None),
+                (vec![0x41, 0x0f, opcode, 0xc1], 0, 9, None, None),
+                (vec![0x44, 0x0f, opcode, 0xc1], 8, 1, None, None),
+                (
+                    [&[0x66; 12][..], &[0x0f, opcode, 0xc1]].concat(),
+                    0,
+                    1,
+                    None,
+                    None,
+                ),
+                (
+                    [&[0x66; 13][..], &[0x0f, opcode, 0xc1]].concat(),
+                    0,
+                    1,
+                    None,
+                    Some(":GP"),
+                ),
+            ] {
+                if !guest64 && (destination >= 8 || source >= 8) {
+                    continue;
+                }
+                let length = code.len();
+                let encoding = code.clone();
+                let mut cpu = instruction(guest64, code);
+                if let Some(address) = memory {
+                    cpu.machine
+                        .memory
+                        .map(
+                            address,
+                            right.to_le_bytes().to_vec(),
+                            Permissions::READ_EXECUTE,
+                        )
+                        .unwrap();
+                    cpu.configure("rax", address.into()).unwrap();
+                }
+                let symbol = model().find("zmms").unwrap();
+                let mut values = vec![Value::Bits(Bits::from_integer(512, &upper)); 32];
+                values[source] = Value::Bits(Bits::from_integer(512, &(&upper + right)));
+                values[destination] = Value::Bits(Bits::from_integer(512, &(&upper + left)));
                 cpu.machine
-                    .memory
-                    .map(
-                        address,
-                        right.to_le_bytes().to_vec(),
-                        Permissions::READ_EXECUTE,
-                    )
-                    .unwrap();
-                cpu.configure("rax", address.into()).unwrap();
-            }
-            let symbol = model().find("zmms").unwrap();
-            let mut values = vec![Value::Bits(Bits::from_integer(512, &upper)); 32];
-            values[source] = Value::Bits(Bits::from_integer(512, &(&upper + right)));
-            values[destination] = Value::Bits(Bits::from_integer(512, &(&upper + left)));
-            cpu.machine
-                .globals
-                .insert(symbol, Value::Vector(values.clone()));
-            let result = cpu.step();
-            if let Some(fault) = fault {
-                assert!(
-                    result.is_err(),
-                    "guest64={guest64}, encoding={encoding:02x?}, memory={memory:?}"
-                );
-                let failure = result.unwrap_err();
-                assert!(
-                    matches!(failure.kind, FailureKind::ArchitecturalFault(ref message) if message.to_ascii_uppercase().contains(fault)),
-                    "{failure}"
-                );
-                assert_eq!(cpu.pc().unwrap(), 0x10000);
-            } else {
-                result.unwrap();
-                let low = if source == destination {
-                    0
+                    .globals
+                    .insert(symbol, Value::Vector(values.clone()));
+                let result = cpu.step();
+                if let Some(fault) = fault {
+                    assert!(
+                        result.is_err(),
+                        "guest64={guest64}, encoding={encoding:02x?}, memory={memory:?}"
+                    );
+                    let failure = result.unwrap_err();
+                    assert!(
+                        matches!(failure.kind, FailureKind::ArchitecturalFault(ref message) if message.to_ascii_uppercase().contains(fault)),
+                        "{failure}"
+                    );
+                    assert_eq!(cpu.pc().unwrap(), 0x10000);
                 } else {
-                    left ^ right
-                };
-                values[destination] = Value::Bits(Bits::from_integer(512, &(&upper + low)));
-                assert_eq!(cpu.pc().unwrap(), 0x10000 + length as u64);
+                    result.unwrap();
+                    let input = if source == destination { left } else { right };
+                    let low = if opcode == 0x54 {
+                        left & input
+                    } else {
+                        left ^ input
+                    };
+                    values[destination] = Value::Bits(Bits::from_integer(512, &(&upper + low)));
+                    assert_eq!(cpu.pc().unwrap(), 0x10000 + length as u64);
+                }
+                assert_eq!(cpu.machine.globals[&symbol], Value::Vector(values));
+                assert_eq!(flags(&cpu), 0x8d7);
             }
-            assert_eq!(cpu.machine.globals[&symbol], Value::Vector(values));
-            assert_eq!(flags(&cpu), 0x8d7);
+            let mut cpu = instruction(guest64, vec![0x0f, opcode, 0x00]);
+            cpu.configure("rax", 0x20000.into()).unwrap();
+            cpu.machine
+                .memory
+                .map(0x20000, vec![0; 16], Permissions::NONE)
+                .unwrap();
+            assert!(matches!(
+                cpu.step().unwrap_err().kind,
+                FailureKind::Memory(MemoryError::Protection {
+                    access: Access::Read,
+                    ..
+                })
+            ));
+            assert_eq!(cpu.pc().unwrap(), 0x10000);
         }
-        let mut cpu = instruction(guest64, vec![0x0f, 0x57, 0x00]);
-        cpu.configure("rax", 0x20000.into()).unwrap();
-        cpu.machine
-            .memory
-            .map(0x20000, vec![0; 16], Permissions::NONE)
-            .unwrap();
-        assert!(matches!(
-            cpu.step().unwrap_err().kind,
-            FailureKind::Memory(MemoryError::Protection {
-                access: Access::Read,
-                ..
-            })
-        ));
-        assert_eq!(cpu.pc().unwrap(), 0x10000);
     }
 }
 

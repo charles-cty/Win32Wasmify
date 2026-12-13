@@ -24,6 +24,7 @@ git -C "$model_stage" apply --no-index "$project_dir/model/patches/packed-unpack
 git -C "$model_stage" apply --no-index "$project_dir/model/patches/packed-shuffle.patch"
 git -C "$model_stage" apply --no-index "$project_dir/model/patches/repeat-move.patch"
 git -C "$model_stage" apply --no-index "$project_dir/model/patches/packed-add.patch"
+git -C "$model_stage" apply --no-index "$project_dir/model/patches/packed-and.patch"
 
 sources=(
     prelude.sail register_types.sail registers.sail register_accessors.sail

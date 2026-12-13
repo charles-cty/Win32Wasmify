@@ -1,0 +1,52 @@
+--- a/model/mov.sail
++++ b/model/mov.sail
+@@ -21,9 +21,9 @@
+ }
+ 
+ 
+-// Legacy packed XOR preserves upper vector bits and does not change MXCSR.
+-val x86_xorps_xorpd : (proc_mode, sbits(48), sbits(48), prefixes, bits(8), modr_m, sib) -> unit
+-function x86_xorps_xorpd (proc_mode, start_rip, temp_rip, prefixes, rex_byte, modr_m, sib) = {
++// Legacy packed bitwise logic preserves upper vector bits and does not change MXCSR.
++val x86_packed_logic : (bool, proc_mode, sbits(48), sbits(48), prefixes, bits(8), modr_m, sib) -> unit
++function x86_packed_logic (conjunction, proc_mode, start_rip, temp_rip, prefixes, rex_byte, modr_m, sib) = {
+     let destination = reg_index(modr_m[reg], rex_byte, 0b10);
+     let segment = select_segment_register(proc_mode, prefixes, modr_m[mod], modr_m[r_m], sib);
+     if not_bool(modr_m[mod] == 0b11) then {
+@@ -34,7 +34,7 @@
+     let (source, increment, address) = x86_operand_from_modr_m_and_sib_bytes(proc_mode, 0b1, 16, true, false, segment, prefixes, temp_rip, rex_byte, modr_m[r_m], modr_m[mod], sib, 0b000);
+     let next_rip = add_to_iptr(proc_mode, temp_rip, bits_of_int(increment, 48));
+     if is_some(check_instruction_length(start_rip, next_rip, 0b000)) then x86_fault("(:GP 0)");
+-    let result = logxor(xmmi_size(0b10000, destination), source);
++    let result = if conjunction then logand(xmmi_size(0b10000, destination), source) else logxor(xmmi_size(0b10000, destination), source);
+     write_xmmi_size(0b10000, destination, unsigned(result));
+     write_iptr(proc_mode, next_rip)
+ }
+--- a/model/two_byte_opcodes_dispatch.sail
++++ b/model/two_byte_opcodes_dispatch.sail
+@@ -2754,7 +2754,15 @@
+           56 => throw(Emsg("Translation error: two-byte opcode 56 not translated")),
+           58 => throw(Emsg("Translation error: two-byte opcode 58 not translated")),
+           81 => throw(Emsg("Translation error: two-byte opcode 81 not translated")),
+-          84 => throw(Emsg("Translation error: two-byte opcode 84 not translated")),
++          84 => {
++              if prefixes[rep] == 0xf2 | prefixes[rep] == 0xf3 then x86_fault("(:UD)");
++              if mandatory_prefix == 0x00 then {
++                  chk_exc_fn(":LEGACY", ":TYPE-4", [|":SSE"|], proc_mode, prefixes, rex_byte, opcode, modr_m, sib)
++              } else if mandatory_prefix == 0x66 then {
++                  chk_exc_fn(":LEGACY", ":TYPE-4", [|":SSE2"|], proc_mode, prefixes, rex_byte, opcode, modr_m, sib)
++              } else x86_fault("(:UD)");
++              x86_packed_logic(true, proc_mode, start_rip, temp_rip, prefixes, rex_byte, modr_m, sib)
++          },
+           85 => throw(Emsg("Translation error: two-byte opcode 85 not translated")),
+           86 => throw(Emsg("Translation error: two-byte opcode 86 not translated")),
+           87 => {
+@@ -2764,7 +2772,7 @@
+               } else if mandatory_prefix == 0x66 then {
+                   chk_exc_fn(":LEGACY", ":TYPE-4", [|":SSE2"|], proc_mode, prefixes, rex_byte, opcode, modr_m, sib)
+               } else x86_fault("(:UD)");
+-              x86_xorps_xorpd(proc_mode, start_rip, temp_rip, prefixes, rex_byte, modr_m, sib)
++              x86_packed_logic(false, proc_mode, start_rip, temp_rip, prefixes, rex_byte, modr_m, sib)
+           },
+           88 => throw(Emsg("Translation error: two-byte opcode 88 not translated")),
+           89 => throw(Emsg("Translation error: two-byte opcode 89 not translated")),

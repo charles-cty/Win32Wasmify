@@ -57,3 +57,7 @@ progress from preceding completed elements. Ordinary MOVS remains a single move.
 
 `packed-add.patch` adds legacy PADDD with independent wrapping 32-bit lanes,
 unchanged upper vector state and flags, and aligned 128-bit memory operands.
+
+`packed-and.patch` adds legacy ANDPS/ANDPD using the existing vector bitwise
+operations and checked operand access. It preserves upper vector state and
+flags, checks aligned memory operands, and leaves floating-point status alone.

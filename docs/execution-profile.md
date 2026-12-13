@@ -56,6 +56,8 @@ enumeration leaf 0x80000000, and zero optional feature bits. Other leaves
 return zero. CPU enumeration is independent of host hardware.
 Legacy `PUNPCKLQDQ` interleaves the two low 64-bit lanes without floating-point
 effects. It preserves upper vector bits and requires aligned 128-bit memory.
+Legacy `ANDPS`/`ANDPD` perform bitwise AND without floating-point effects,
+preserve upper vector bits and flags, and require aligned 128-bit memory.
 Legacy `PADDD` adds four 32-bit lanes with independent wraparound and preserves
 upper vector bits and flags. Memory operands require 16-byte alignment.
 Repeated `MOVS` skips memory at zero count and repeats independently of ZF.
