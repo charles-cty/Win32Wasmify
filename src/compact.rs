@@ -28,7 +28,6 @@ pub(crate) struct Call {
     pub arguments: std::ops::Range<usize>,
 }
 
-#[derive(Default)]
 struct Pool<'a, T> {
     values: Vec<&'a T>,
     indices: HashMap<&'a T, u32>,

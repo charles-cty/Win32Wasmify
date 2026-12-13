@@ -1643,6 +1643,7 @@ impl<'a, 'r> Compiler<'a, 'r> {
         let Abstract::Enum(_, kind) = args[0] else {
             return Err(unsupported("unknown memory access kind"));
         };
+        let address_width = self.scalar(&args[1])?;
         let address = self.scalar(&args[2])?;
         let length = self.number(&args[3])?;
         if !matches!(self.nodes[address].kind, ScalarKind::Bits(1..=64))
@@ -1657,10 +1658,10 @@ impl<'a, 'r> Compiler<'a, 'r> {
             Primitive::AnnounceWrite => Type::Unit,
             _ => unreachable!(),
         };
-        self.effect_roots.push(address);
+        self.effect_roots.extend([address_width, address]);
         let mut operands = vec![
             Z::EnumLiteral(self.program.decoded_name(kind)),
-            Z::Integer(0.into()), // The runtime derives the address width from its scalar type.
+            self.zig_reference(address_width),
             self.zig_reference(address),
             Z::Integer(length.into()).as_type(zig::Type::Unsigned(32)),
         ];
@@ -2251,5 +2252,30 @@ impl<'a, 'r> Compiler<'a, 'r> {
             _ => value,
         };
         Z::Builtin("truncate", vec![unsigned]).as_type(zig::Type::Unsigned(width.max(1)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordered_memory_lowers_and_unproved_narrowing_stays_checked() {
+        let program = Program::parse(include_str!("../tests/direct/fixed-state.ir")).unwrap();
+        let mut reference = Machine::new(&program).unwrap();
+        let analysis = Analysis::compute(&program);
+        let mut lower = |name| {
+            lower_function(
+                &program,
+                program.find(name).unwrap(),
+                &analysis,
+                &mut reference,
+                Budget::default(),
+                &mut 0,
+            )
+        };
+        lower("memory").unwrap();
+        assert!(lower("mismatch").is_err());
+        assert!(lower("mathematical").is_err());
     }
 }
