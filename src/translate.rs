@@ -4,7 +4,9 @@
 //! operations and are compiled to Zig. There is no interpreted execution exit.
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
+use crate::compact::{Body, Op};
 use num_traits::ToPrimitive;
+use std::rc::Rc;
 
 use crate::effects::{Analysis, Effects};
 use crate::execute::Machine;
@@ -52,6 +54,7 @@ impl Translation {
 }
 
 pub(crate) struct Batch<'a> {
+    code: HashMap<Symbol, Rc<Body<'a>>>,
     reference: Machine<'a>,
     effects: &'a Analysis,
     globals: BTreeSet<Symbol>,
@@ -84,6 +87,7 @@ impl<'a> Batch<'a> {
             tuple_fields: source.tuple_fields.clone(),
         };
         Ok(Self {
+            code: HashMap::new(),
             reference,
             effects,
             globals: globals.into_keys().collect(),
@@ -304,6 +308,7 @@ impl std::error::Error for Limit {}
 
 struct Compiler<'a, 'b> {
     source: &'a Program,
+    model_code: &'b mut HashMap<Symbol, Rc<Body<'a>>>,
     continuations: &'b BTreeMap<Symbol, Function>,
     summaries: &'b BTreeMap<Symbol, Effects>,
     globals: &'b BTreeSet<Symbol>,
@@ -323,7 +328,15 @@ struct Compiler<'a, 'b> {
     trace: bool,
 }
 
-impl Compiler<'_, '_> {
+fn residual(value: &E, ty: &Type, constant: Option<&Value>) -> E {
+    if let Some(known) = constant.filter(|v| abstract_domain::fully_known(v)) {
+        E::Constant(ty.clone(), known.clone())
+    } else {
+        value.clone()
+    }
+}
+
+impl<'a> Compiler<'a, '_> {
     fn effect(&self, id: Symbol) -> Option<&Effects> {
         self.summaries
             .get(&id)
@@ -478,11 +491,20 @@ impl Compiler<'_, '_> {
         if let Some(id) = self.instances.get(&key) {
             return Ok(*id);
         }
-        let function = self
-            .continuations
-            .get(&symbol)
-            .or_else(|| self.source.functions.get(&symbol))
-            .ok_or("Missing model function")?;
+        let (function, body) = if let Some(f) = self.continuations.get(&symbol) {
+            (f, Rc::new(Body::lower(f)?))
+        } else {
+            let f = self
+                .source
+                .functions
+                .get(&symbol)
+                .ok_or("Missing model function")?;
+            let cached = match self.model_code.entry(symbol) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => e.insert(Rc::new(Body::lower(f)?)),
+            };
+            (f, cached.clone())
+        };
         if self.instances.len() >= self.function_limit {
             return Err(Limit("functions").into());
         }
@@ -508,7 +530,7 @@ impl Compiler<'_, '_> {
         let globals = key.globals.clone();
         self.instances.insert(key, id);
         self.depth += 1;
-        let result = self.body(function, args, globals, id);
+        let result = self.body(function, &body, args, globals, id);
         self.depth -= 1;
         result?;
         Ok(id)
@@ -517,32 +539,17 @@ impl Compiler<'_, '_> {
     fn body(
         &mut self,
         function: &Function,
+        code: &Body<'_>,
         args: Vec<Option<Value>>,
         mut facts: Facts,
         id: Symbol,
     ) -> Result<()> {
-        let mut types = BTreeMap::new();
-        types.insert(RETURN, function.result.clone());
         for ((parameter, ty), value) in function.parameters.iter().zip(args) {
-            types.insert(*parameter, ty.clone());
             if let Some(value) = value {
                 facts.insert(*parameter, value.coerce(ty, self.source)?);
             }
         }
-        for instruction in &function.body {
-            if let I::Declare(local, ty) | I::Initialize(local, ty, _) = &instruction.kind {
-                types.insert(*local, ty.clone());
-            }
-        }
-        // Keep snapshots only at possible joins. A fallthrough instruction
-        // with a single predecessor consumes its predecessor's map directly.
-        let mut target = vec![false; function.body.len()];
-        for instruction in &function.body {
-            if let I::Jump(pc) | I::Branch(_, pc) = instruction.kind {
-                *target.get_mut(pc).ok_or("Invalid model transfer target")? = true;
-            }
-        }
-        let mut incoming = vec![None; function.body.len()];
+        let mut incoming = vec![None; code.ops.len()];
         incoming[0] = Some(facts);
         let mut work = VecDeque::from([0]);
         let mut rewritten = BTreeMap::new();
@@ -556,81 +563,83 @@ impl Compiler<'_, '_> {
             if !rewritten.contains_key(&pc) {
                 self.remaining_slots = self.remaining_slots.checked_sub(1).ok_or(Limit("slots"))?;
             }
-            let mut facts = if target[pc] {
+            let mut facts = if code.targets[pc] {
                 incoming[pc].as_ref().unwrap().clone()
             } else {
                 incoming[pc].take().unwrap()
             };
-            let mut instruction = function.body[pc].kind.clone();
             let mut successors = vec![pc + 1];
-            match &mut instruction {
-                I::Declare(local, _) => {
-                    facts.remove(local);
+            let instruction = match code.ops[pc] {
+                Op::Declare(local) => {
+                    facts.remove(&local);
+                    I::Declare(local, code.types[&local].clone())
                 }
-                I::Initialize(local, ty, value) => {
+                Op::Bind(local, operand) => {
+                    let ty = &code.types[&local];
+                    let value = code.operand(operand);
                     let constant = self
                         .value(value, &facts)
-                        .and_then(|value| value.coerce(ty, self.source).ok());
-                    if let Some(known) = constant
-                        .as_ref()
-                        .filter(|v| abstract_domain::fully_known(v))
-                    {
-                        *value = E::Constant(ty.clone(), known.clone());
-                    }
-                    self.assign(&mut facts, &Location::Variable(*local), constant);
+                        .and_then(|v| v.coerce(ty, self.source).ok());
+                    let expr = residual(value, ty, constant.as_ref());
+                    self.assign(&mut facts, &Location::Variable(local), constant);
+                    I::Initialize(local, ty.clone(), expr)
                 }
-                I::Copy(destination, value) => {
-                    let ty = self.location_type(destination, &types)?;
+                Op::Store(place, operand) => {
+                    let destination = code.place(place);
+                    let ty = self.location_type(destination, &code.types)?;
+                    let value = code.operand(operand);
                     let constant = self
                         .value(value, &facts)
-                        .and_then(|value| value.coerce(&ty, self.source).ok());
-                    if let Some(known) = constant
-                        .as_ref()
-                        .filter(|v| abstract_domain::fully_known(v))
-                    {
-                        *value = E::Constant(ty, known.clone());
-                    }
+                        .and_then(|v| v.coerce(&ty, self.source).ok());
+                    let expr = residual(value, &ty, constant.as_ref());
                     self.assign(&mut facts, destination, constant);
+                    I::Copy(destination.clone(), expr)
                 }
-                I::Call {
-                    destination,
-                    function: target,
-                    arguments,
-                    ..
-                } => {
-                    let ty = self.location_type(destination, &types)?;
+                Op::Call(index) => {
+                    let call = &code.calls[index as usize];
+                    let original = call.function;
+                    let destination = code.place(call.destination);
+                    let ty = self.location_type(destination, &code.types)?;
+                    let arguments = &code.arguments[call.arguments.clone()];
                     let diagnostic = !self.trace
                         && ty == Type::Unit
                         && self
-                            .effect(*target)
+                            .effect(original)
                             .is_some_and(|effect| effect.diagnostic_only());
                     let values: Vec<_> = arguments
                         .iter()
-                        .map(|argument| self.value(argument, &facts))
+                        .map(|&arg| self.value(code.operand(arg), &facts))
                         .collect();
                     let constant = if diagnostic {
                         Some(Value::Unit)
                     } else {
-                        self.fetch(*target, &values, &ty)
-                            .or_else(|| self.concrete_call(*target, &values, &ty))
+                        self.fetch(original, &values, &ty)
+                            .or_else(|| self.concrete_call(original, &values, &ty))
                     };
                     if let Some(value) = constant {
                         self.assign(&mut facts, destination, Some(value.clone()));
-                        instruction = I::Copy(destination.clone(), E::Constant(ty, value));
+                        I::Copy(destination.clone(), E::Constant(ty, value))
                     } else {
-                        let original = *target;
-                        if self.source.functions.contains_key(&original)
+                        let target = if self.source.functions.contains_key(&original)
                             || self.continuations.contains_key(&original)
                         {
-                            *target = self.function(original, values, &facts)?;
-                        }
-                        if let Some(signature) = self.source.signatures.get(&original) {
-                            for (argument, parameter_type) in
-                                arguments.iter_mut().zip(&signature.parameters)
-                            {
-                                *argument = self.expression(argument, &facts, parameter_type);
-                            }
-                        }
+                            self.function(original, values, &facts)?
+                        } else {
+                            original
+                        };
+                        let signature = self.source.signatures.get(&original);
+                        let arguments = arguments
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &arg)| {
+                                let value = code.operand(arg);
+                                if let Some(ty) = signature.and_then(|s| s.parameters.get(i)) {
+                                    self.expression(value, &facts, ty)
+                                } else {
+                                    value.clone()
+                                }
+                            })
+                            .collect();
                         if let Some(effect) = self.effect(original) {
                             for global in &effect.writes_state {
                                 facts.remove(global);
@@ -641,39 +650,59 @@ impl Compiler<'_, '_> {
                                 }
                             }
                         }
-                        if let Some(output) = self.outputs.get(target) {
+                        if let Some(output) = self.outputs.get(&target) {
                             facts.extend(output.clone());
                         }
                         self.assign(
                             &mut facts,
                             destination,
-                            self.returns.get(target).cloned().flatten(),
+                            self.returns.get(&target).cloned().flatten(),
                         );
+                        I::Call {
+                            destination: destination.clone(),
+                            function: target,
+                            arguments,
+                            external: call.external,
+                        }
                     }
                 }
-                I::Branch(condition, target) => match self.value(condition, &facts) {
-                    Some(Value::Bool(true)) => {
-                        successors = vec![*target];
-                        instruction = I::Jump(*target);
+                Op::Branch(operand, target) => {
+                    let condition = code.operand(operand);
+                    let target = target as usize;
+                    match self.value(condition, &facts) {
+                        Some(Value::Bool(true)) => {
+                            successors = vec![target];
+                            I::Jump(target)
+                        }
+                        Some(Value::Bool(false)) => I::Jump(pc + 1),
+                        _ => {
+                            successors.push(target);
+                            I::Branch(condition.clone(), target)
+                        }
                     }
-                    Some(Value::Bool(false)) => {
-                        instruction = I::Jump(pc + 1);
-                    }
-                    _ => successors.push(*target),
-                },
-                I::Jump(target) => successors = vec![*target],
-                I::Return => {
+                }
+                Op::Jump(target) => {
+                    successors = vec![target as usize];
+                    I::Jump(target as usize)
+                }
+                Op::Return => {
                     exits.insert(pc, facts.get(&RETURN).cloned());
                     global_exits.insert(pc, facts.clone());
                     successors.clear();
+                    I::Return
                 }
-                I::Arbitrary | I::Exit(_) => {
+                Op::Arbitrary | Op::Exit(_) => {
                     exits.insert(pc, None);
                     global_exits.insert(pc, Facts::new());
                     successors.clear();
+                    if let Op::Exit(cause) = code.ops[pc] {
+                        I::Exit(cause)
+                    } else {
+                        I::Arbitrary
+                    }
                 }
-                I::Monomorphize(_, _) => {}
-            }
+                Op::Nop => I::Jump(pc + 1),
+            };
             rewritten.insert(pc, instruction);
             let mut outgoing = Some(facts);
             while let Some(next) = successors.pop() {
@@ -805,6 +834,7 @@ impl Batch<'_> {
             reference: &mut self.reference,
             effects: self.effects,
             globals: &self.globals,
+            model_code: &mut self.code,
             continuations: &continuations,
             summaries: &summaries,
             instances: HashMap::new(),

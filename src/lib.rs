@@ -4,6 +4,7 @@ pub mod api;
 pub mod backend;
 pub mod bundle;
 pub mod cfg;
+mod compact;
 pub mod direct;
 pub mod discovery;
 pub mod effects;
