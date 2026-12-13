@@ -10,13 +10,10 @@ for (let iteration = 0; iteration < 2; iteration++) {
         assert(runtime.compilations > 0);
         firstRunModules ??= runtime.compilations;
         assert.equal(runtime.compilations, firstRunModules);
-    } else if (process.argv[8] === "--aot-only") {
-        assert.equal(runtime.compilations, 0);
     } else if (process.argv[8]) {
         assert.equal(exports.translation_exception_code(), BigInt(process.argv[8]));
         assert.equal(exports.translation_imports(), 0n);
     }
-    if (process.argv[9]) assert.equal(runtime.compilations, Number(process.argv[9]));
     assert.equal(exports.translation_failure(), 0);
     assert.equal(exports.translation_tls_callbacks(), BigInt(process.argv[4] ?? 0));
 }

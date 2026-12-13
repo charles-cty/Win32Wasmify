@@ -30,15 +30,6 @@ across three images and verifies that the loader keeps its import registry
 when AOT stops. `tests/discovery_integration.rs` checks direct targets,
 fallthrough, loops, dead bytes, overlapping starts and protection boundaries.
 
-Run `bash tools/test-aot.sh` with the model IR and SDK available. This builds
-a 64 KiB PE32 image with 128 consecutive register moves. The instruction
-that sets the return value is the first instruction outside the default
-entry budget. The test requires one specialization and 127 template hits
-across multiple objects. It validates the optimized Wasm and executes it
-twice with one host module. A separate eight-instruction program computes
-the return value with different register operands. The test runs it with
-one and eight entries per object and requires zero host compilations.
-
 `tests/specialization_integration.rs` checks arithmetic boundaries, signed
 division, negative slices, constant parameters and finite lookup tables.
 The standalone scalar interface rejects state effects, unproved preconditions
