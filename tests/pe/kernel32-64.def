@@ -57,3 +57,5 @@ EXPORTS
     HeapFree
     GetStartupInfoW
     GetStartupInfoA
+    GetCommandLineW
+    GetCommandLineA

@@ -57,7 +57,9 @@ Invalid-parameter callbacks preserve the active domain. Fresh control machines
 start in the application domain and use process-owned registrations.
 The native memory adapter borrows the SDK thread-data extent before returning
 its field pointers. The SDK owns allocation and release; guest accesses still
-check the declared extent and current VM protection.
+check the declared extent and current VM protection. `GetCommandLineA/W`
+likewise registers the SDK-owned string including its terminator with the
+process memory owner, so primary and callback threads can read it.
 
 Termination and unexpected handlers use domain-selected thread state. UCRT
 handler getters return executable guest defaults, including when the image

@@ -144,6 +144,10 @@ impl Serialize for Api {
             "get_startup_info_w"
         } else if self.name() == "GetStartupInfoA" {
             "get_startup_info_a"
+        } else if self.name() == "GetCommandLineW" {
+            "get_command_line_w"
+        } else if self.name() == "GetCommandLineA" {
+            "get_command_line_a"
         } else if matches!(self.name(), "HeapAlloc" | "RtlAllocateHeap") {
             "heap_allocate"
         } else if matches!(self.name(), "HeapReAlloc" | "RtlReAllocateHeap") {

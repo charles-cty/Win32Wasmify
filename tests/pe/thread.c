@@ -39,6 +39,8 @@ struct Startup {
 };
 API void __stdcall GetStartupInfoW(struct Startup*);
 API void __stdcall GetStartupInfoA(struct Startup*);
+API const char* __stdcall GetCommandLineA(void);
+API const unsigned short* __stdcall GetCommandLineW(void);
 API void* __stdcall LoadLibraryA(const char*);
 API void* __stdcall GetModuleHandleA(const char*);
 API void* __stdcall GetProcAddress(void*, const char*);
@@ -69,6 +71,18 @@ static volatile u32 primary_detached;
 static struct {u32 before; struct Critical value; u32 after;} critical;
 static void* attempted;
 static unsigned char* heap_bytes;
+#if THREAD_MODE == 7
+static const char* command_a;
+static const unsigned short* command_w;
+static void check_command_line(void)
+{
+    require(GetCommandLineA() == command_a && GetCommandLineW() == command_w);
+    uptr a = 0, w = 0;
+    while (command_a[a] && a < 32768) ++a;
+    while (command_w[w] && w < 32768) ++w;
+    require(a && a < 32768 && w && w < 32768);
+}
+#endif
 u32 _tls_index = ~0u;
 __attribute__((section(".tls$AAA"), used)) static unsigned char template[4] = {0x91, 0x37};
 
@@ -121,6 +135,7 @@ __declspec(dllexport) u32 __stdcall worker(void* argument)
     LeaveCriticalSection(&critical.value);
 #endif
 #if THREAD_MODE == 7
+    check_command_line();
     require(heap_bytes[0] == 0x91 && heap_bytes[16] == 0x37);
     heap_bytes = HeapReAlloc(GetProcessHeap(), 8, heap_bytes, 131073);
     require(heap_bytes && heap_bytes[0] == 0x91 && heap_bytes[16] == 0x37);
@@ -163,6 +178,10 @@ int entry(void)
     require(!FlsGetValue2(4080) && GetLastError() == 0x7139);
     require(!FlsGetValue2(~0u) && GetLastError() == 0x7139);
 #if THREAD_MODE == 7
+    command_a = GetCommandLineA();
+    command_w = GetCommandLineW();
+    require(command_a && command_w);
+    check_command_line();
     void* heap = GetProcessHeap();
     void* empty = HeapAlloc(heap, 0, 0);
     require(empty && HeapSize(heap, 0, empty) == 0 && HeapFree(heap, 0, empty));

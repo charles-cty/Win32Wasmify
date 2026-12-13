@@ -16,6 +16,8 @@ extern fn wcslen([*:0]const u16) usize;
 pub const Api = enum {
     get_startup_info_w,
     get_startup_info_a,
+    get_command_line_w,
+    get_command_line_a,
     heap_allocate,
     heap_reallocate,
     heap_free,
@@ -416,6 +418,22 @@ pub const Bridge = struct {
                     const reserved_bytes = try unwind.read(u16, machine, args[0] + if (self.guest64) @as(u64, 66) else 50);
                     const reserved = try exceptions.pointer(machine, self.guest64, args[0] + if (self.guest64) @as(u64, 72) else 52);
                     if (reserved_bytes != 0 and reserved != 0) try owner.borrow(reserved, reserved_bytes);
+                }
+                return result;
+            },
+            .get_command_line_w, .get_command_line_a => {
+                try self.lockLoader();
+                defer self.unlockLoader();
+                const result = if (comptime profile.uses_sdk) try self.invokeSdk(machine, binding.sdk_id, args) else return error.Capability;
+                if (comptime @import("memory.zig").native64) {
+                    if (result != 0) {
+                        const bytes = if (api == .get_command_line_w)
+                            (wcslen(@ptrFromInt(result)) + 1) * 2
+                        else
+                            strlen(@ptrFromInt(result)) + 1;
+                        const owner = machine.memory.shared_owner orelse &machine.memory;
+                        try owner.borrow(result, bytes);
+                    }
                 }
                 return result;
             },
