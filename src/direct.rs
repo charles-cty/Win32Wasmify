@@ -1071,13 +1071,22 @@ pub(crate) fn generate(
                 body: vec![S::Return(E::Bool(false))],
             });
         }
-        for (address, byte) in &entry.fetches {
+        let mut fetches = entry.fetches.iter().peekable();
+        while let Some((&address, &byte)) = fetches.next() {
+            let mut bytes = vec![E::Integer(byte.into())];
+            while let Some((&next, &value)) = fetches.peek().copied() {
+                if address.checked_add(bytes.len() as u64) != Some(next) {
+                    break;
+                }
+                bytes.push(E::Integer(value.into()));
+                fetches.next();
+            }
             body.push(S::If {
                 condition: E::BoolNot(Box::new(call(
                     member(member(context(), "memory"), "matches"),
                     vec![
-                        E::Integer((*address).into()),
-                        E::AddressOf(Box::new(E::Tuple(vec![E::Integer((*byte).into())]))),
+                        E::Integer(address.into()),
+                        E::AddressOf(Box::new(E::Tuple(bytes))),
                     ],
                 ))),
                 body: vec![S::Return(E::Bool(false))],
@@ -1099,6 +1108,9 @@ pub(crate) fn generate(
         for value in &entry.operands {
             arguments.push(compiler.literal(&Type::Bits(value.bits()?.width), value)?);
         }
+        if let Some(source) = entry.register {
+            arguments.push(compiler.variable(source));
+        }
         let local = name("f", entry.function);
         if let Some(unit) = unit {
             body.push(crate::unit::invoke(
@@ -1106,6 +1118,7 @@ pub(crate) fn generate(
                 &mut emitted,
                 unit,
                 entry,
+                entry.register.map(|source| &compiler.globals[&source]),
                 local,
                 arguments,
             ));

@@ -458,3 +458,86 @@ fn release_removes_memory_formatting_but_trace_preserves_ordered_events() {
         }
     }
 }
+
+#[test]
+fn shared_continuations_preserve_registers_displacements_and_pc() {
+    use std::collections::BTreeMap;
+    let model = Program::parse(&fs::read_to_string("build/model/x86.ir").unwrap()).unwrap();
+    for guest64 in [false, true] {
+        let mut cpu = if guest64 {
+            X86::user64(&model)
+        } else {
+            X86::user32(&model)
+        }
+        .unwrap();
+        for (register, value) in [
+            ("rax", 0x8000_0001u64),
+            ("rbx", 0x20080),
+            ("rcx", 0xdead_beef),
+            ("rdx", 0x1234_5678),
+        ] {
+            cpu.configure(register, value.into()).unwrap();
+        }
+        cpu.machine
+            .memory
+            .map(0x20000, (0u8..=255).collect(), Permissions::READ_WRITE)
+            .unwrap();
+        let start = if guest64 { 0x1_0000_0000 } else { 0x10000 };
+        let mut entries = BTreeMap::new();
+        let cases = [
+            vec![0x89, 0xc8],
+            vec![0x89, 0xd0], // distinct source registers
+            vec![0x8b, 0x43, 0x87],
+            vec![0x8b, 0x43, 0x77], // signed displacements
+            vec![0x75, 0x80],
+            vec![0x75, 0x7f], // both directions
+            vec![0x83, 0xc0, 0xff],
+            vec![0x83, 0xc0, 0x7f], // residual fetch
+        ];
+        for (i, code) in cases.iter().enumerate() {
+            let address = start + i as u64 * 0x103;
+            cpu.machine
+                .memory
+                .map(address, code.clone(), Permissions::READ_EXECUTE)
+                .unwrap();
+            let entry = stage::instruction(cpu.clone(), address).unwrap().unwrap();
+            entries.insert(address, entry);
+        }
+        let (program, compiled) = translate::batch(&model, &entries, false).unwrap();
+        for pair in compiled.values().collect::<Vec<_>>().chunks_exact(2) {
+            assert_eq!(
+                pair[0].function, pair[1].function,
+                "PC {:#x}",
+                pair[0].address
+            );
+        }
+        assert_eq!(compiled.len(), cases.len());
+        for ((&pc, entry), code) in compiled.iter().zip(&cases) {
+            assert_eq!(entry.fetches.get(&pc), code.first());
+            for (&address, &byte) in &entry.fetches {
+                assert_eq!(byte, code[(address - pc) as usize]);
+            }
+            for flags in [2, 0x42] {
+                let mut reference = cpu.clone();
+                reference.configure("rip", pc.into()).unwrap();
+                reference.configure("rflags", flags.into()).unwrap();
+                let mut actual = Machine::new(&program).unwrap();
+                actual.globals = reference.machine.globals.clone();
+                actual.globals.extend(entry.writes.clone());
+                actual.memory = reference.machine.memory.clone();
+                let mut args = entry.operands.clone();
+                if let Some(source) = entry.register {
+                    args.push(actual.globals[&source].clone());
+                }
+                actual
+                    .call_checked(&program.decoded_name(entry.function), args)
+                    .unwrap();
+                reference.step().unwrap();
+                assert_eq!(
+                    actual.globals, reference.machine.globals,
+                    "PC {pc:#x}, flags {flags}"
+                );
+            }
+        }
+    }
+}

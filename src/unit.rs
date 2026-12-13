@@ -94,6 +94,7 @@ pub(crate) fn invoke(
     emitted: &mut BTreeSet<usize>,
     unit: usize,
     entry: &Entry,
+    register: Option<&Type>,
     local: String,
     arguments: Vec<E>,
 ) -> S {
@@ -102,9 +103,12 @@ pub(crate) fn invoke(
     if emitted.insert(template.index) {
         let mut parameters = vec![context()];
         let mut values = vec![id("ctx")];
-        for (i, operand) in entry.operands.iter().enumerate() {
+        let operands = entry
+            .operands
+            .iter()
+            .map(|value| Type::Bits(value.bits().unwrap().width));
+        for (i, ty) in operands.chain(register.cloned()).enumerate() {
             let parameter = format!("p{i}");
-            let ty = Type::Bits(operand.bits().unwrap().width);
             values.push(id(&parameter).cast(crate::direct::typed(&ty)));
             parameters.push((parameter, T::Unsigned(64)));
         }

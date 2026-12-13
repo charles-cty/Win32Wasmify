@@ -34,6 +34,7 @@ pub struct Entry {
     pub address: u64,
     pub function: Symbol,
     pub operands: Vec<Value>,
+    pub register: Option<Symbol>,
     pub(crate) template: Option<Template>,
     pub inputs: Facts,
     pub writes: Facts,
@@ -49,6 +50,7 @@ impl Translation {
             address: original.address,
             function: self.entry,
             operands: vec![],
+            register: None,
             template: None,
             inputs,
             writes: original.writes.clone(),
@@ -129,8 +131,9 @@ impl<'a> Batch<'a> {
         steps: usize,
         parameterize: bool,
     ) -> Result<()> {
-        let (shape, operands) = if parameterize {
-            let (shape, operands) = Shape::decode(entry, self.rip);
+        let (shape, operands, register) = if parameterize {
+            let (shape, operands, register) =
+                Shape::decode(self.reference.program, entry, self.rip);
             if let Some(&template) = self.templates.get(&shape) {
                 self.hits += 1;
                 self.publish(
@@ -138,13 +141,14 @@ impl<'a> Batch<'a> {
                     template.function,
                     Some(template),
                     operands,
+                    register,
                     BTreeMap::new(),
                 );
                 return Ok(());
             }
-            (Some(shape), operands)
+            (Some(shape), operands, register)
         } else {
-            (None, Vec::new())
+            (None, Vec::new(), None)
         };
         let start = Symbol(self.program.symbols.len() as u32);
         let result = self.specialize(entry, slots, functions, steps, shape.as_ref());
@@ -192,7 +196,7 @@ impl<'a> Batch<'a> {
             self.templates.insert(key, template);
             template
         });
-        self.publish(entry, canonical, template, operands, fetches);
+        self.publish(entry, canonical, template, operands, register, fetches);
         Ok(())
     }
 
@@ -202,6 +206,7 @@ impl<'a> Batch<'a> {
         canonical: Symbol,
         template: Option<Template>,
         operands: Vec<Value>,
+        register: Option<Symbol>,
         mut fetches: BTreeMap<u64, u8>,
     ) {
         for fetch in &entry.fetches {
@@ -222,6 +227,7 @@ impl<'a> Batch<'a> {
                 function: canonical,
                 template,
                 operands,
+                register,
                 inputs,
                 writes: entry.writes.clone(),
                 fetches,
@@ -871,15 +877,25 @@ impl Batch<'_> {
             }
         }
         let mut first = parameters.len();
+        let read = shape.and_then(|key| key.read.as_ref());
+        if let Some(read) = read {
+            let id = Symbol(self.program.symbols.len() as u32);
+            self.program
+                .symbols
+                .push(isla_lib::zencode::encode(&format!("operand_{}", id.0)));
+            parameters.push((id, Type::Bits(read.width)));
+        }
         let mut child = None;
         for frame in entry.frames.iter().rev() {
             let original = &program.functions[&frame.function];
             let id = Symbol((program.symbols.len() + continuations.len()) as u32);
+            let input = read.filter(|_| child.is_none());
+            let resume = input.map_or(frame.pc, |read| read.resume);
             let mut function = Function {
                 name: id,
                 parameters: vec![],
                 result: original.result.clone(),
-                body: crate::cfg::continuation(&original.body, frame.pc, child)?,
+                body: crate::cfg::continuation(&original.body, resume, child)?,
             };
             if child.is_some() {
                 let I::Call { arguments, .. } = &mut function.body[0].kind else {
@@ -913,6 +929,15 @@ impl Batch<'_> {
                         )
                     },
                     origin: isla_lib::source_loc::SourceLoc::unknown(),
+                });
+            }
+            if let Some(input) = input {
+                header.push(crate::model::Instruction {
+                    kind: I::Copy(
+                        Location::Variable(input.destination),
+                        E::Read(parameters.last().unwrap().0),
+                    ),
+                    origin: original.body[frame.pc].origin,
                 });
             }
             let offset = header.len();

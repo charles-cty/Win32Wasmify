@@ -172,7 +172,7 @@ pub const Memory = struct {
     }
 
     /// A failed guard has no guest-visible fault or committed memory effect.
-    pub fn matches(self: *const Memory, address: u64, expected: []const u8) bool {
+    pub noinline fn matches(self: *const Memory, address: u64, expected: []const u8) bool {
         for (expected, 0..) |byte, index| {
             const current = std.math.add(u64, address, index) catch return false;
             const entry = self.mapping(current) orelse return false;
