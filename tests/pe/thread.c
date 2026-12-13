@@ -25,6 +25,11 @@ API void __stdcall DeleteCriticalSection(struct Critical*);
 API u32 __stdcall SetCriticalSectionSpinCount(struct Critical*, u32);
 API void* __stdcall CreateEventA(void*, int, int, const char*);
 API int __stdcall SetEvent(void*);
+API void* __stdcall GetProcessHeap(void);
+API void* __stdcall HeapAlloc(void*, u32, uptr);
+API void* __stdcall HeapReAlloc(void*, u32, void*, uptr);
+API uptr __stdcall HeapSize(void*, u32, void*);
+API int __stdcall HeapFree(void*, u32, void*);
 API void* __stdcall LoadLibraryA(const char*);
 API void* __stdcall GetModuleHandleA(const char*);
 API void* __stdcall GetProcAddress(void*, const char*);
@@ -54,6 +59,7 @@ static volatile u32 cleaned, dll_attached, dll_detached;
 static volatile u32 primary_detached;
 static struct {u32 before; struct Critical value; u32 after;} critical;
 static void* attempted;
+static unsigned char* heap_bytes;
 u32 _tls_index = ~0u;
 __attribute__((section(".tls$AAA"), used)) static unsigned char template[4] = {0x91, 0x37};
 
@@ -105,6 +111,13 @@ __declspec(dllexport) u32 __stdcall worker(void* argument)
     LeaveCriticalSection(&critical.value);
     LeaveCriticalSection(&critical.value);
 #endif
+#if THREAD_MODE == 7
+    require(heap_bytes[0] == 0x91 && heap_bytes[16] == 0x37);
+    heap_bytes = HeapReAlloc(GetProcessHeap(), 8, heap_bytes, 131073);
+    require(heap_bytes && heap_bytes[0] == 0x91 && heap_bytes[16] == 0x37);
+    for (uptr offset = 17; offset < 131073; offset += 4096) require(heap_bytes[offset] == 0);
+    heap_bytes[131072] = 0x71;
+#endif
 #if THREAD_MODE == 2
     u32 code;
     require(WaitForSingleObject(primary_handle, ~0u) == 0);
@@ -132,6 +145,15 @@ int entry(void)
     require(!FlsGetValue2(0) && GetLastError() == 0x7139);
     require(!FlsGetValue2(4080) && GetLastError() == 0x7139);
     require(!FlsGetValue2(~0u) && GetLastError() == 0x7139);
+#if THREAD_MODE == 7
+    void* heap = GetProcessHeap();
+    void* empty = HeapAlloc(heap, 0, 0);
+    require(empty && HeapSize(heap, 0, empty) == 0 && HeapFree(heap, 0, empty));
+    heap_bytes = HeapAlloc(heap, 8, 17);
+    require(heap_bytes && HeapSize(heap, 0, heap_bytes) == 17 && !heap_bytes[0] && !heap_bytes[16]);
+    heap_bytes[0] = 0x91;
+    heap_bytes[16] = 0x37;
+#endif
 #if THREAD_MODE == 6
     critical.before = 0x9137;
     critical.after = 0x7139;
@@ -185,6 +207,13 @@ int entry(void)
     require(code == 37 && cleaned == 1);
 #endif
     require(FlsGetValue(slot) == (void*)(uptr)11 && CloseHandle(thread));
+#if THREAD_MODE == 7
+    require(heap_bytes[0] == 0x91 && heap_bytes[16] == 0x37 && heap_bytes[131072] == 0x71);
+    require(HeapSize(GetProcessHeap(), 0, heap_bytes) == 131073);
+    heap_bytes = HeapReAlloc(GetProcessHeap(), 0x18, heap_bytes, 17);
+    require(heap_bytes && heap_bytes[0] == 0x91 && heap_bytes[16] == 0x37);
+    require(HeapSize(GetProcessHeap(), 0, heap_bytes) == 17 && HeapFree(GetProcessHeap(), 0, heap_bytes));
+#endif
 #if THREAD_MODE == 6
     require(critical.before == 0x9137 && critical.after == 0x7139 && CloseHandle(attempted));
     DeleteCriticalSection(&critical.value);

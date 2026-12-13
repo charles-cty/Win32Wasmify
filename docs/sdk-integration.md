@@ -75,6 +75,9 @@ lookup uses a binary search over guest addresses.
 `FlsGetValue2` reads the executor's FLS values and preserves LastError, including
 for invalid indices. The SDK critical-section adapter supports the PE32 record
 layout and native SDK layout through the same public API contracts.
+Heap allocation and reallocation publish the returned byte range to the shared
+native mapping owner. Successful free revokes that range. PE32 SDK allocations
+retain their 32-bit address constraint.
 
 Floating control/status belongs to the machine's thread and is shared across
 CRT domains. SDK calls select the same raw record that Windows CONTEXT capture

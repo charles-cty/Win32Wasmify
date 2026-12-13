@@ -140,7 +140,17 @@ pub struct Api(u32);
 
 impl Serialize for Api {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let name = if matches!(
+        let name = if matches!(self.name(), "HeapAlloc" | "RtlAllocateHeap") {
+            "heap_allocate"
+        } else if matches!(self.name(), "HeapReAlloc" | "RtlReAllocateHeap") {
+            "heap_reallocate"
+        } else if matches!(self.name(), "HeapFree" | "RtlFreeHeap") {
+            "heap_free"
+        } else if self.name() == "HeapDestroy" {
+            "heap_destroy"
+        } else if self.name() == "RtlDestroyHeap" {
+            "rtl_heap_destroy"
+        } else if matches!(
             self.name(),
             "InitializeCriticalSection"
                 | "InitializeCriticalSectionAndSpinCount"

@@ -39,3 +39,8 @@ processor, and no optional feature bits. Extended enumeration ends at
 0x80000000. Other leaves return zero; ECX subleaf input is ignored. All four
 results zero-extend to 64 bits. This fixed description is independent of the
 host CPU.
+
+`packed-unpack.patch` dispatches legacy PUNPCKLQDQ through the model's existing
+low 64-bit lane unpack operation. It combines the destination and source
+low 64-bit lanes, preserves vector state above bit 127, and checks 16-byte
+linear alignment for memory sources. LOCK and REP prefixes remain invalid.

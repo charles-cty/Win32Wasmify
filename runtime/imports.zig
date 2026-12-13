@@ -12,6 +12,11 @@ const matherr = @import("matherr.zig");
 const Context = @import("context.zig").Context;
 const unwind = @import("unwind.zig");
 pub const Api = enum {
+    heap_allocate,
+    heap_reallocate,
+    heap_free,
+    heap_destroy,
+    rtl_heap_destroy,
     is_debugger_present,
     get_last_error,
     tls_alloc,
@@ -390,6 +395,31 @@ pub const Bridge = struct {
     fn invoke(self: *Bridge, machine: *vm.Context, binding: Binding, args: []const u64) v.Error!u64 {
         const api = binding.api;
         switch (api) {
+            .heap_allocate, .heap_reallocate, .heap_free => {
+                try self.lockLoader();
+                defer self.unlockLoader();
+                const result = if (comptime profile.uses_sdk) try self.invokeSdk(machine, binding.sdk_id, args) else return error.Capability;
+                if (comptime @import("memory.zig").native64) {
+                    if (result != 0) {
+                        if (api == .heap_free or (api == .heap_reallocate and result != args[2]))
+                            try machine.memory.resizeBorrow(args[2], 0, args[0]);
+                        if (api != .heap_free) {
+                            const bytes = if (api == .heap_allocate) args[2] else args[3];
+                            try machine.memory.resizeBorrow(result, @intCast(@max(bytes, 1)), args[0]);
+                        }
+                    }
+                }
+                return result;
+            },
+            .heap_destroy, .rtl_heap_destroy => {
+                try self.lockLoader();
+                defer self.unlockLoader();
+                const result = if (comptime profile.uses_sdk) try self.invokeSdk(machine, binding.sdk_id, args) else return error.Capability;
+                if (comptime @import("memory.zig").native64) {
+                    if ((api == .heap_destroy and result != 0) or (api == .rtl_heap_destroy and result == 0)) machine.memory.releaseHeap(args[0]);
+                }
+                return result;
+            },
             .initialize_critical_section, .rtl_initialize_critical_section => {
                 const result = if (comptime profile.uses_sdk) try self.invokeSdk(machine, binding.sdk_id, args) else return error.Capability;
                 // SDK debug records have a guest-width layout and can be read

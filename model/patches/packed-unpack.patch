@@ -1,0 +1,23 @@
+--- a/model/two_byte_opcodes_dispatch.sail
++++ b/model/two_byte_opcodes_dispatch.sail
+@@ -1212,12 +1212,19 @@
+               }
+           },
+           108 => {
++              if prefixes[rep] == 0xf2 | prefixes[rep] == 0xf3 then x86_fault("(:UD)");
+               if mandatory_prefix == 0x66 then {
+                   chk_exc_fn(":LEGACY", ":TYPE-4", [|":SSE2"|], proc_mode, prefixes, rex_byte, opcode, modr_m, sib);
+                   if feature_flags_fn([|":SSE2"|]) == 0 then {
+                       x86_fault("(:UD)")
+                   };
+-                  x86_model_error("Opcode Unimplemented in x86isa!")
++                  if not_bool(modr_m[mod] == 0b11) then {
++                      let (address, increment) = x86_effective_addr(proc_mode, prefixes, temp_rip, rex_byte, modr_m[r_m], modr_m[mod], sib, 0b000);
++                      let segment = select_segment_register(proc_mode, prefixes, modr_m[mod], modr_m[r_m], sib);
++                      let linear = ea_to_la(proc_mode, address, segment, 16);
++                      if not_bool(address_aligned_p(truncate(linear, 48), 16, false)) then x86_fault("(:GP 0)")
++                  };
++                  x86_unpck?pd_op_en_rm(0, proc_mode, start_rip, temp_rip, prefixes, rex_byte, opcode, modr_m, sib)
+               } else {
+                   x86_fault("(X86-ILLEGAL-INSTRUCTION \"#UD Encountered!\" START-RIP TEMP-RIP X86)")
+               }

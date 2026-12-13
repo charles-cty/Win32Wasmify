@@ -20,6 +20,7 @@ git -C "$model_stage" apply --no-index "$project_dir/model/patches/platform-acce
 git -C "$model_stage" apply --no-index "$project_dir/model/patches/sse-aligned-move.patch"
 git -C "$model_stage" apply --no-index "$project_dir/model/patches/x87-init.patch"
 git -C "$model_stage" apply --no-index "$project_dir/model/patches/cpu-query-xor.patch"
+git -C "$model_stage" apply --no-index "$project_dir/model/patches/packed-unpack.patch"
 
 sources=(
     prelude.sail register_types.sail registers.sail register_accessors.sail

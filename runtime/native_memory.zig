@@ -14,7 +14,7 @@ pub const Permissions = packed struct(u8) {
     pub const read_execute: Permissions = .{ .read = true, .execute = true };
 };
 pub const Fault = struct { address: u64, access: Access, completed: usize };
-pub const Mapping = struct { start: u64, end: u64, permissions: Permissions };
+pub const Mapping = struct { start: u64, end: u64, permissions: Permissions, heap: ?u64 = null };
 const Allocation = struct { address: u64, bytes: u64, mapped_address: u64, mapped_bytes: usize };
 const Range = extern struct { address: u64, bytes: u64 };
 extern "wani_v6" fn vm_allocate(range: *Range, kind: u32, protection: u32) u32;
@@ -108,6 +108,37 @@ pub const Memory = struct {
             cursor = @min(end, region.base + region.bytes);
         }
         return true;
+    }
+
+    // Heap operations publish process-wide extents and revoke freed storage.
+    pub fn resizeBorrow(self: *Memory, address: u64, bytes: usize, heap: u64) Error!void {
+        if (self.shared_owner) |owner| return owner.resizeBorrow(address, bytes, heap);
+        for (self.allocations.items) |allocation| if (allocation.mapped_address == address) return error.InvalidModel;
+        for (self.mappings.items, 0..) |*entry, index| {
+            if (entry.start != address) continue;
+            if (bytes == 0) {
+                _ = self.mappings.orderedRemove(index);
+            } else {
+                entry.end = std.math.add(u64, address, bytes) catch return error.InvalidModel;
+                entry.heap = heap;
+            }
+            return;
+        }
+        if (bytes != 0) {
+            const end = std.math.add(u64, address, bytes) catch return error.InvalidModel;
+            for (self.mappings.items) |entry| if (address < entry.end and entry.start < end) return error.InvalidModel;
+            try self.mappings.append(self.allocator, .{ .start = address, .end = end, .permissions = .read_write, .heap = heap });
+        }
+    }
+
+    pub fn releaseHeap(self: *Memory, heap: u64) void {
+        if (self.shared_owner) |owner| return owner.releaseHeap(heap);
+        var index: usize = 0;
+        while (index < self.mappings.items.len) {
+            if (self.mappings.items[index].heap == heap) {
+                _ = self.mappings.orderedRemove(index);
+            } else index += 1;
+        }
     }
 
     pub noinline fn matches(self: *const Memory, address: u64, expected: []const u8) bool {

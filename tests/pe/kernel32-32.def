@@ -50,3 +50,8 @@ EXPORTS
     SetCriticalSectionSpinCount@8
     CreateEventA@16
     SetEvent@4
+    GetProcessHeap@0
+    HeapAlloc@12
+    HeapReAlloc@16
+    HeapSize@12
+    HeapFree@12

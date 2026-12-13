@@ -76,4 +76,19 @@ test "borrowed SDK storage exposes only its declared extent without owning relea
     try memory.checkRange(0x801020f, 4, .read);
     try std.testing.expectError(error.MemoryFault, memory.checkRange(0x8010210, 4, .read));
     try std.testing.expectError(error.InvalidModel, memory.borrow(0x8010000, 0x214));
+    var thread: mem.Memory = .{ .allocator = std.testing.allocator, .shared_owner = &memory };
+    try thread.resizeBorrow(0x8010000, 0x214, 17);
+    try std.testing.expect(memory.mapping(0x8010213) != null);
+    try memory.resizeBorrow(0x8010000, 17, 17);
+    try std.testing.expect(thread.mapping(0x8010010) != null);
+    try std.testing.expect(thread.mapping(0x8010011) == null);
+    try thread.resizeBorrow(0x8010000, 0, 17);
+    try std.testing.expect(memory.mapping(0x8010000) == null);
+    try std.testing.expectEqual(@as(usize, 0), memory.allocations.items.len);
+    try thread.resizeBorrow(0x8010000, 31, 17);
+    try thread.resizeBorrow(0x8020000, 71, 19);
+    try std.testing.expectError(error.InvalidModel, thread.resizeBorrow(0x8020001, 1, 17));
+    thread.releaseHeap(17);
+    try std.testing.expect(memory.mapping(0x8010000) == null);
+    try std.testing.expect(memory.mapping(0x8020000) != null);
 }

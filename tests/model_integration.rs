@@ -450,6 +450,108 @@ fn packed_xor_preserves_upper_bits_and_checks_memory_and_encoding() {
 }
 
 #[test]
+fn packed_unpack_interleaves_low_quadwords_and_preserves_upper_state() {
+    let low_left = 0x9137_0123_4567_89abu64;
+    let low_right = 0x7139_fedc_ba98_7654u64;
+    let left = (0xa5a5u128 << 64) | u128::from(low_left);
+    let right = (0x5a5au128 << 64) | u128::from(low_right);
+    let upper = BigInt::from(0x3197u32) << 400;
+    for guest64 in [false, true] {
+        for (code, destination, source, address, fault) in [
+            (vec![0x66, 0x0f, 0x6c, 0xc1], 0, 1, None, None),
+            (vec![0x66, 0x0f, 0x6c, 0xc0], 0, 0, None, None),
+            (vec![0x66, 0x45, 0x0f, 0x6c, 0xc1], 8, 9, None, None),
+            (vec![0x66, 0x41, 0x0f, 0x6c, 0xc1], 0, 9, None, None),
+            (vec![0x66, 0x44, 0x0f, 0x6c, 0xc1], 8, 1, None, None),
+            (vec![0x66, 0x0f, 0x6c, 0x00], 0, 1, Some(0x20000), None),
+            (
+                vec![0x66, 0x0f, 0x6c, 0x00],
+                0,
+                1,
+                Some(0x20001),
+                Some(":GP"),
+            ),
+            (vec![0x0f, 0x6c, 0xc1], 0, 1, None, Some(":UD")),
+            (vec![0xf2, 0x66, 0x0f, 0x6c, 0xc1], 0, 1, None, Some(":UD")),
+            (vec![0xf3, 0x66, 0x0f, 0x6c, 0xc1], 0, 1, None, Some(":UD")),
+            (vec![0xf0, 0x66, 0x0f, 0x6c, 0xc1], 0, 1, None, Some(":UD")),
+            (
+                [&[0x66; 12][..], &[0x0f, 0x6c, 0xc1]].concat(),
+                0,
+                1,
+                None,
+                None,
+            ),
+            (
+                [&[0x66; 13][..], &[0x0f, 0x6c, 0xc1]].concat(),
+                0,
+                1,
+                None,
+                Some(":GP"),
+            ),
+        ] {
+            if !guest64 && (destination >= 8 || source >= 8) {
+                continue;
+            }
+            let length = code.len();
+            let mut cpu = instruction(guest64, code.clone());
+            if let Some(address) = address {
+                cpu.machine
+                    .memory
+                    .map(
+                        address,
+                        right.to_le_bytes().to_vec(),
+                        Permissions::READ_EXECUTE,
+                    )
+                    .unwrap();
+                cpu.configure("rax", address.into()).unwrap();
+            }
+            let mut values = vec![Value::Bits(Bits::from_integer(512, &upper)); 32];
+            values[source] = Value::Bits(Bits::from_integer(512, &(&upper + right)));
+            values[destination] = Value::Bits(Bits::from_integer(512, &(&upper + left)));
+            let symbol = model().find("zmms").unwrap();
+            cpu.machine
+                .globals
+                .insert(symbol, Value::Vector(values.clone()));
+            let result = cpu.step();
+            if let Some(fault) = fault {
+                let failure = result.unwrap_err();
+                assert!(
+                    matches!(&failure.kind, FailureKind::ArchitecturalFault(message) if message.to_ascii_uppercase().contains(fault.trim_start_matches(':'))),
+                    "{code:02x?}: {failure}"
+                );
+                assert_eq!(cpu.pc().unwrap(), 0x10000);
+            } else {
+                result.unwrap();
+                let high = if source == destination {
+                    low_left
+                } else {
+                    low_right
+                };
+                let expected = (u128::from(high) << 64) | u128::from(low_left);
+                values[destination] = Value::Bits(Bits::from_integer(512, &(&upper + expected)));
+                assert_eq!(cpu.pc().unwrap(), 0x10000 + length as u64);
+            }
+            assert_eq!(cpu.machine.globals[&symbol], Value::Vector(values));
+            assert_eq!(flags(&cpu), 0x8d7);
+        }
+        for (bytes, permissions) in [(8, Permissions::READ_EXECUTE), (16, Permissions::NONE)] {
+            let mut cpu = instruction(guest64, vec![0x66, 0x0f, 0x6c, 0x00]);
+            cpu.machine
+                .memory
+                .map(0x20000, vec![0; bytes], permissions)
+                .unwrap();
+            cpu.configure("rax", 0x20000.into()).unwrap();
+            assert!(matches!(
+                cpu.step().unwrap_err().kind,
+                FailureKind::Memory(_)
+            ));
+            assert_eq!(cpu.pc().unwrap(), 0x10000);
+        }
+    }
+}
+
+#[test]
 fn model_gap_and_architectural_fault_are_distinct() {
     let mut runtime = X86::user64(model()).unwrap();
     runtime
