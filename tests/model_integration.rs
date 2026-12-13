@@ -282,6 +282,174 @@ fn fninit_resets_only_x87_after_both_bytes_are_decoded() {
 }
 
 #[test]
+fn cpuid_reports_fixed_virtual_cpu_and_zero_extends_results() {
+    for guest64 in [false, true] {
+        for (leaf, expected) in [
+            (0, [1u32, 0x336e6957, 0x7966696d, 0x73615732]),
+            (1, [0x600, 0x10000, 0, 0]),
+            (7, [0; 4]),
+            (0x80000000, [0x80000000, 0, 0, 0]),
+            (0x80000001, [0; 4]),
+            (u32::MAX, [0; 4]),
+        ] {
+            for prefixes in [0, 13] {
+                let mut code = vec![0x66; prefixes];
+                code.extend([0x0f, 0xa2]);
+                let mut cpu = instruction(guest64, code);
+                for name in ["rax", "rbx", "rcx", "rdx"] {
+                    cpu.configure(name, BigInt::from(0xdeadbeef_ffffffffu64))
+                        .unwrap();
+                }
+                cpu.configure(
+                    "rax",
+                    BigInt::from(0xdeadbeef_00000000u64 | u64::from(leaf)),
+                )
+                .unwrap();
+                cpu.step().unwrap();
+                for (name, value) in ["rax", "rbx", "rcx", "rdx"].into_iter().zip(expected) {
+                    assert_eq!(cpu.register(name).unwrap(), &bits(value.into(), 64));
+                }
+                assert_eq!(flags(&cpu), 0x8d7);
+                assert_eq!(cpu.pc().unwrap(), 0x10002 + prefixes as u64);
+            }
+        }
+        for (code, fault) in [
+            (vec![0xf0, 0x0f, 0xa2], ":UD"),
+            ([&[0x66; 14][..], &[0x0f, 0xa2]].concat(), ":GP"),
+        ] {
+            let mut cpu = instruction(guest64, code);
+            let before = cpu.machine.globals.clone();
+            let failure = cpu.step().unwrap_err();
+            assert!(
+                matches!(failure.kind, FailureKind::ArchitecturalFault(ref message) if message.contains(fault)),
+                "{failure}"
+            );
+            for name in ["rax", "rbx", "rcx", "rdx", "rip", "rflags"] {
+                assert_eq!(
+                    cpu.register(name).unwrap(),
+                    &before[&model().find(name).unwrap()]
+                );
+            }
+        }
+    }
+}
+
+fn instruction(guest64: bool, code: Vec<u8>) -> X86<'static> {
+    let mut cpu = if guest64 {
+        X86::user64(model())
+    } else {
+        X86::user32(model())
+    }
+    .unwrap();
+    cpu.machine
+        .memory
+        .map(0x10000, code, Permissions::READ_EXECUTE)
+        .unwrap();
+    cpu.configure("rip", 0x10000.into()).unwrap();
+    cpu.configure("rflags", 0x8d7.into()).unwrap();
+    cpu
+}
+
+#[test]
+fn packed_xor_preserves_upper_bits_and_checks_memory_and_encoding() {
+    let left = 0x9137_00ff_a5a5_5a5a_0123_4567_89ab_cdefu128;
+    let right = 0x37a9_f00f_5a5a_a5a5_fedc_ba98_7654_3210u128;
+    let upper = BigInt::from(0x7139u32) << 400;
+    for guest64 in [false, true] {
+        for (code, destination, source, memory, fault) in [
+            (vec![0x0f, 0x57, 0xc1], 0, 1, None, None),
+            (vec![0x66, 0x0f, 0x57, 0xc1], 0, 1, None, None),
+            (vec![0x0f, 0x57, 0xc0], 0, 0, None, None),
+            (vec![0x66, 0x0f, 0x57, 0x00], 0, 1, Some(0x20000), None),
+            (vec![0x0f, 0x57, 0x00], 0, 1, Some(0x20001), Some(":GP")),
+            (vec![0xf0, 0x0f, 0x57, 0xc1], 0, 1, None, Some(":UD")),
+            (vec![0xf2, 0x0f, 0x57, 0xc1], 0, 1, None, Some(":UD")),
+            (vec![0xf3, 0x0f, 0x57, 0xc1], 0, 1, None, Some(":UD")),
+            (vec![0x45, 0x0f, 0x57, 0xc1], 8, 9, None, None),
+            (vec![0x41, 0x0f, 0x57, 0xc1], 0, 9, None, None),
+            (vec![0x44, 0x0f, 0x57, 0xc1], 8, 1, None, None),
+            (
+                [&[0x66; 12][..], &[0x0f, 0x57, 0xc1]].concat(),
+                0,
+                1,
+                None,
+                None,
+            ),
+            (
+                [&[0x66; 13][..], &[0x0f, 0x57, 0xc1]].concat(),
+                0,
+                1,
+                None,
+                Some(":GP"),
+            ),
+        ] {
+            if !guest64 && (destination >= 8 || source >= 8) {
+                continue;
+            }
+            let length = code.len();
+            let encoding = code.clone();
+            let mut cpu = instruction(guest64, code);
+            if let Some(address) = memory {
+                cpu.machine
+                    .memory
+                    .map(
+                        address,
+                        right.to_le_bytes().to_vec(),
+                        Permissions::READ_EXECUTE,
+                    )
+                    .unwrap();
+                cpu.configure("rax", address.into()).unwrap();
+            }
+            let symbol = model().find("zmms").unwrap();
+            let mut values = vec![Value::Bits(Bits::from_integer(512, &upper)); 32];
+            values[source] = Value::Bits(Bits::from_integer(512, &(&upper + right)));
+            values[destination] = Value::Bits(Bits::from_integer(512, &(&upper + left)));
+            cpu.machine
+                .globals
+                .insert(symbol, Value::Vector(values.clone()));
+            let result = cpu.step();
+            if let Some(fault) = fault {
+                assert!(
+                    result.is_err(),
+                    "guest64={guest64}, encoding={encoding:02x?}, memory={memory:?}"
+                );
+                let failure = result.unwrap_err();
+                assert!(
+                    matches!(failure.kind, FailureKind::ArchitecturalFault(ref message) if message.to_ascii_uppercase().contains(fault)),
+                    "{failure}"
+                );
+                assert_eq!(cpu.pc().unwrap(), 0x10000);
+            } else {
+                result.unwrap();
+                let low = if source == destination {
+                    0
+                } else {
+                    left ^ right
+                };
+                values[destination] = Value::Bits(Bits::from_integer(512, &(&upper + low)));
+                assert_eq!(cpu.pc().unwrap(), 0x10000 + length as u64);
+            }
+            assert_eq!(cpu.machine.globals[&symbol], Value::Vector(values));
+            assert_eq!(flags(&cpu), 0x8d7);
+        }
+        let mut cpu = instruction(guest64, vec![0x0f, 0x57, 0x00]);
+        cpu.configure("rax", 0x20000.into()).unwrap();
+        cpu.machine
+            .memory
+            .map(0x20000, vec![0; 16], Permissions::NONE)
+            .unwrap();
+        assert!(matches!(
+            cpu.step().unwrap_err().kind,
+            FailureKind::Memory(MemoryError::Protection {
+                access: Access::Read,
+                ..
+            })
+        ));
+        assert_eq!(cpu.pc().unwrap(), 0x10000);
+    }
+}
+
+#[test]
 fn model_gap_and_architectural_fault_are_distinct() {
     let mut runtime = X86::user64(model()).unwrap();
     runtime
@@ -518,6 +686,10 @@ fn decoded_execution_matches_the_independent_sail_c_backend() {
         (vec![0x48, 0xc1, 0xe0, 64], vec![1, 0x8000000000000001]),
         (vec![0x48, 0xc1, 0xe0, 65], vec![1, 0x8000000000000001]),
         (vec![0xdb, 0xe3], vec![0x123456789abcdef0]),
+        (
+            vec![0x0f, 0xa2],
+            vec![0, 1, 7, 0x80000000, 0x80000001, 0xdeadbeef00000001],
+        ),
     ];
     for (code, inputs) in cases {
         let input = TemporaryInput::new(&code);

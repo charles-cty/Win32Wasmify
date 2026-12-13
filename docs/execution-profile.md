@@ -48,6 +48,13 @@ It sets the x87 control word to 0x037f and clears the status word. The x87 stack
 remains empty. MXCSR and integer flags retain their values. This reset also
 persists across a normal return from a guest callback.
 
+Legacy `XORPS` and `XORPD` perform a bitwise operation on the low 128 vector
+bits and preserve higher bits and integer flags. Memory sources require
+16-byte linear alignment. CPUID returns the fixed virtual CPU description
+in the model patches: vendor `Win32Wasmify`, basic leaves 0 and 1, extended
+enumeration leaf 0x80000000, and zero optional feature bits. Other leaves
+return zero. CPU enumeration is independent of host hardware.
+
 The profile excludes x87 arithmetic, other floating control instructions and SSE floating
 arithmetic that observes rounding, denormals and exception flags. Those
 instructions must report a model capability failure. Wasm-compiled C arithmetic

@@ -30,3 +30,12 @@ starts with control word 0x027f. The instruction resets it to 0x037f. The
 execution profile represents an empty x87 stack and zero x87 pointers.
 Regenerate both exports and rebuild the application and host translator
 together when the model register layout changes.
+
+`cpu-query-xor.patch` adds legacy XORPS/XORPD and a fixed application CPUID.
+Packed XOR changes only the low 128 vector bits, checks 16-byte linear memory
+alignment, and uses the existing decoder, operand access, and SSE exceptions.
+CPUID reports vendor `Win32Wasmify`, maximum basic leaf 1, family 6, one logical
+processor, and no optional feature bits. Extended enumeration ends at
+0x80000000. Other leaves return zero; ECX subleaf input is ignored. All four
+results zero-extend to 64 bits. This fixed description is independent of the
+host CPU.
