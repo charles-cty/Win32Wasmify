@@ -22,20 +22,24 @@
  function clause __SetConfig("log_register_writes", value) = { log_register_writes = (value != 0) }
 --- a/model/step.sail
 +++ b/model/step.sail
-@@ -2077,7 +2077,18 @@
+@@ -2077,7 +2077,22 @@
            219 => {
-+              if modr_m.bits == 0xe3 & prefixes[lck] == 0xf0 then {
++              if (modr_m.bits == 0xe2 | modr_m.bits == 0xe3) & prefixes[lck] == 0xf0 then {
 +                  x86_fault("(:UD)")
 +              };
                if Mk_cr0bits(loghead(32, ctrs[0]))[ts] == 0b1 | Mk_cr0bits(loghead(32, ctrs[0]))[em] == 0b1 then {
                    x86_fault("(:NM)")
                };
 -              x86_model_error("Opcode Unimplemented in x86isa!")
-+              if modr_m.bits == 0xe3 then {
++              if modr_m.bits == 0xe2 | modr_m.bits == 0xe3 then {
 +                  if is_some(check_instruction_length(start_rip, temp_rip, 0b000)) then x86_fault("(:GP 0)");
-+                  // FNINIT does not wait for pending exceptions or change MXCSR.
-+                  x87_control = 0x037f;
-+                  x87_status = 0x0000;
++                  // Neither instruction waits for pending exceptions.
++                  if modr_m.bits == 0xe3 then {
++                      x87_control = 0x037f;
++                      x87_status = 0x0000;
++                  } else {
++                      x87_status = x87_status & 0x7f00;
++                  };
 +                  write_iptr(proc_mode, temp_rip)
 +              } else {
 +                  x86_model_error("Opcode Unimplemented in x86isa!")

@@ -23,10 +23,12 @@ upper vector bits. The user execution profiles enable CR4.OSFXSR and
 CR4.OSXMMEXCPT for SSE state management.
 
 `x87-init.patch` adds the x87 control and status words. It enables ModR/M
-fetch for opcode DB in both guest modes. Only DB E3 selects FNINIT. The model
-checks LOCK, CR0.EM, CR0.TS and instruction length before updating the two
-words and advancing the instruction pointer. The Windows application profile
-starts with control word 0x027f. The instruction resets it to 0x037f. The
+fetch for opcode DB in both guest modes. DB E3 selects FNINIT; DB E2 selects
+FNCLEX, which clears exception flags, stack fault, error summary and busy while
+preserving the control word, TOP and condition codes. Neither instruction waits
+for pending exceptions. The model checks LOCK, CR0.EM, CR0.TS and instruction
+length before updating state and advancing the instruction pointer. The Windows application profile
+starts with control word 0x027f. FNINIT resets it to 0x037f. The
 execution profile represents an empty x87 stack and zero x87 pointers.
 Regenerate both exports and rebuild the application and host translator
 together when the model register layout changes.

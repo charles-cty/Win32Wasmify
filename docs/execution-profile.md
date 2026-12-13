@@ -51,7 +51,9 @@ state; the x64 jump buffer restores its control word and MXCSR.
 The model executes `FNINIT` (`DB E3`) without waiting for pending x87 exceptions.
 It sets the x87 control word to 0x037f and clears the status word. The x87 stack
 remains empty. MXCSR and integer flags retain their values. This reset also
-persists across a normal return from a guest callback.
+persists across a normal return from a guest callback. `FNCLEX` (`DB E2`)
+clears status bits 0–7 and 15 without waiting. It preserves the x87 control
+word, TOP, condition codes, MXCSR and integer flags.
 
 Legacy `XORPS` and `XORPD` perform a bitwise operation on the low 128 vector
 bits and preserve higher bits and integer flags. Memory sources require

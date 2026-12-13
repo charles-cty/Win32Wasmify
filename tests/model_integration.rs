@@ -195,8 +195,8 @@ fn guest_call_and_altered_return_use_guest_memory_stack() {
 }
 
 #[test]
-fn fninit_resets_only_x87_after_both_bytes_are_decoded() {
-    for guest64 in [false, true] {
+fn x87_no_wait_controls_commit_only_after_complete_decode() {
+    for (guest64, opcode) in [(false, 0xe2), (false, 0xe3), (true, 0xe2), (true, 0xe3)] {
         let prepare = |code| {
             let mut cpu = if guest64 {
                 X86::user64(model())
@@ -206,9 +206,9 @@ fn fninit_resets_only_x87_after_both_bytes_are_decoded() {
             .unwrap();
             assert_eq!(cpu.register("x87_control").unwrap(), &bits(0x027f, 16));
             cpu.configure("rip", 0x10000.into()).unwrap();
-            // Leave invalid operation unmasked and pending. FNINIT does not wait.
+            // Include pending exceptions, busy, condition codes and TOP.
             cpu.configure("x87_control", 0x0a7e.into()).unwrap();
-            cpu.configure("x87_status", 0x21.into()).unwrap();
+            cpu.configure("x87_status", 0xffff.into()).unwrap();
             cpu.configure("rflags", 0x8d7.into()).unwrap();
             cpu.machine
                 .memory
@@ -219,24 +219,32 @@ fn fninit_resets_only_x87_after_both_bytes_are_decoded() {
         let assert_unchanged = |cpu: &X86<'_>| {
             assert_eq!(cpu.pc().unwrap(), 0x10000);
             assert_eq!(cpu.register("x87_control").unwrap(), &bits(0x0a7e, 16));
-            assert_eq!(cpu.register("x87_status").unwrap(), &bits(0x21, 16));
+            assert_eq!(cpu.register("x87_status").unwrap(), &bits(0xffff, 16));
             assert_eq!(flags(cpu), 0x8d7);
         };
-        for prefix_count in [0, 1, 13] {
+        for (prefix_count, status, cleared) in
+            [(0, 0x80ff, 0), (1, 0xffff, 0x7f00), (13, 0x5521, 0x5500)]
+        {
             let mut code = vec![0x66; prefix_count];
-            code.extend([0xdb, 0xe3]);
+            code.extend([0xdb, opcode]);
             let mut cpu = prepare(code);
+            cpu.configure("x87_status", status.into()).unwrap();
             cpu.step().unwrap();
             assert_eq!(cpu.pc().unwrap(), 0x10002 + prefix_count as u64);
-            assert_eq!(cpu.register("x87_control").unwrap(), &bits(0x037f, 16));
-            assert_eq!(cpu.register("x87_status").unwrap(), &bits(0, 16));
+            assert_eq!(
+                cpu.register("x87_control").unwrap(),
+                &bits(if opcode == 0xe3 { 0x037f } else { 0x0a7e }, 16)
+            );
+            assert_eq!(
+                cpu.register("x87_status").unwrap(),
+                &bits(if opcode == 0xe3 { 0 } else { cleared }, 16)
+            );
             assert_eq!(flags(&cpu), 0x8d7);
         }
         for (code, fault) in [
-            (vec![0xdb, 0xe2], None),
             (vec![0xdb, 0xe4], None),
-            (vec![0xf0, 0xdb, 0xe3], Some(":UD")),
-            ([&[0x66; 14][..], &[0xdb, 0xe3]].concat(), Some(":GP")),
+            (vec![0xf0, 0xdb, opcode], Some(":UD")),
+            ([&[0x66; 14][..], &[0xdb, opcode]].concat(), Some(":GP")),
         ] {
             let mut cpu = prepare(code);
             let failure = cpu.step().unwrap_err();
@@ -250,7 +258,7 @@ fn fninit_resets_only_x87_after_both_bytes_are_decoded() {
             assert_unchanged(&cpu);
         }
         for cr0_mask in [1 << 2, 1 << 3] {
-            let mut cpu = prepare(vec![0xdb, 0xe3]);
+            let mut cpu = prepare(vec![0xdb, opcode]);
             let ctrs = model().find("ctrs").unwrap();
             let Value::Vector(registers) = cpu.machine.globals.get_mut(&ctrs).unwrap() else {
                 panic!("control register vector")
@@ -267,7 +275,7 @@ fn fninit_resets_only_x87_after_both_bytes_are_decoded() {
         let mut cpu = prepare(vec![0xdb]);
         cpu.machine
             .memory
-            .map(0x10001, vec![0xe3], Permissions::READ_WRITE)
+            .map(0x10001, vec![opcode], Permissions::READ_WRITE)
             .unwrap();
         assert!(matches!(
             cpu.step().unwrap_err().kind,
@@ -1555,6 +1563,7 @@ fn decoded_execution_matches_the_independent_sail_c_backend() {
         (vec![0x48, 0xc1, 0xe0, 64], vec![1, 0x8000000000000001]),
         (vec![0x48, 0xc1, 0xe0, 65], vec![1, 0x8000000000000001]),
         (vec![0xdb, 0xe3], vec![0x123456789abcdef0]),
+        (vec![0xdb, 0xe2], vec![0x123456789abcdef0]),
         (
             vec![0x0f, 0xa2],
             vec![0, 1, 7, 0x80000000, 0x80000001, 0xdeadbeef00000001],
