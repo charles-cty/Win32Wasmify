@@ -29,6 +29,14 @@ for width in 64 32; do
         --runtime-dll "cycle-b.dll=build/fixtures/cycle-b$width.dll"
     build_and_run dynamic
 
+    for mode in return exit; do
+        target/release/win32wasmify emit-pe build/model/x86.ir \
+            "build/fixtures/shutdown-$mode$width.exe" "$output" standard32 \
+            --runtime-dll "shutdown-plugin.dll=build/fixtures/shutdown-plugin$width.dll" \
+            --runtime-dll "shutdown-leaf.dll=build/fixtures/shutdown-leaf$width.dll"
+        build_and_run "shutdown-$mode"
+    done
+
     target/release/win32wasmify emit-pe build/model/x86.ir \
         "build/fixtures/callbacks$width.exe" "$output" standard32 \
         --dll "callback-api.dll=build/fixtures/callback-api$width.dll"

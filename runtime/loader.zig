@@ -14,6 +14,16 @@ extern fn wani_pe_unregister_image(u64) u32;
 pub const Initial = struct { base: u64, entry: ?u64, tls_directory: ?u64 };
 pub const Kind = enum { load, free, notification };
 pub const Completion = struct { entry: u64, kind: Kind, value: u64, failure: ?u32 };
+const LoadFlags = struct {
+    const packaged = 0x4;
+    const altered_search = 0x8;
+    const dll_directory = 0x100;
+    const application = 0x200;
+    const default_directories = 0x1000;
+    const search = 0x1f00;
+    const new_image_capabilities = 0xe0f3;
+    const known = 0xffff;
+};
 const State = enum { mapped, attaching, ready, detaching, unloaded };
 const Id = usize;
 const Module = struct {
@@ -24,6 +34,7 @@ const Module = struct {
     tls_directory: ?u64,
     sdk: bool,
     pinned: bool,
+    initial: bool = false,
     state: State,
     references: u32 = 0,
     initialized: u64 = 0,
@@ -89,7 +100,7 @@ pub const Manager = struct {
                 break;
             };
             if (tls != null) slots += 1;
-            try self.modules.append(allocator, .{ .name = loaded.name, .base = loaded.base, .bytes = loaded.bytes, .entry = entry, .tls_directory = tls, .sdk = loaded.sdk, .pinned = true, .state = .ready });
+            try self.modules.append(allocator, .{ .name = loaded.name, .base = loaded.base, .bytes = loaded.bytes, .entry = entry, .tls_directory = tls, .sdk = loaded.sdk, .pinned = true, .initial = true, .state = .ready });
             try self.registerImage(self.modules.items.len - 1);
         }
         if (slots > self.slotLimit()) return error.Limit;
@@ -108,21 +119,21 @@ pub const Manager = struct {
             }
             if (module.image) |*image| image.deinit();
             module.dependencies.deinit(self.allocator);
-            if (!module.pinned) self.allocator.free(module.name);
+            if (!module.initial) self.allocator.free(module.name);
         }
         self.modules.deinit(self.allocator);
         self.views.deinit(self.allocator);
     }
 
     pub fn registry(self: *Manager) lookup.Registry {
-        return .{ .modules = self.views.items, .observer = .{ .context = self, .visit = observe }, .aliases = self.aliases };
+        return .{ .modules = self.views.items, .observer = .{ .context = self, .visit = observe }, .aliases = self.aliases, .directory = self.source.directory };
     }
 
     fn registerImage(self: *Manager, id: Id) v.Error!void {
         if (comptime !profile.uses_sdk) return;
         const module = &self.modules.items[id];
         if (module.sdk) return;
-        const path = try std.mem.concat(self.allocator, u8, &.{ self.source.directory, module.name });
+        const path = try self.registry().path(self.allocator, .{ .name = module.name, .base = module.base, .bytes = module.bytes, .sdk = module.sdk });
         defer self.allocator.free(path);
         const wide = std.unicode.utf8ToUtf16LeAllocZ(self.allocator, path) catch |failure| return switch (failure) {
             error.OutOfMemory => error.OutOfMemory,
@@ -200,16 +211,26 @@ pub const Manager = struct {
         return self.transactions.items.len - 1;
     }
 
-    pub fn load(self: *Manager, machine: *vm.Context, entry: u64, name: []const u8) v.Error!void {
+    pub fn retainHandle(self: *Manager, base: u64, pin: bool) v.Error!void {
+        const id = self.handle(base) orelse return error.InvalidModel;
+        const module = &self.modules.items[id];
+        if (module.state == .detaching) return error.Capability;
+        if (pin) module.pinned = true else module.references = std.math.add(u32, module.references, 1) catch return error.Limit;
+    }
+
+    fn rejectLoad(self: *Manager, transaction: usize, code: u32) void {
+        self.transactions.items[transaction].failure = code;
+        self.transactions.items[transaction].mode = .rollback;
+    }
+
+    pub fn load(self: *Manager, machine: *vm.Context, entry: u64, name: ?[]const u8, flags: u32, file: u64) v.Error!void {
         const transaction = try self.appendTransaction(.load, entry);
-        if (name.len == 0) {
-            self.transactions.items[transaction].failure = 126;
-            self.transactions.items[transaction].mode = .rollback;
-            return;
-        }
-        const normalized = try canonical(self.allocator, name);
-        defer self.allocator.free(normalized);
-        if (self.find(normalized)) |id| {
+        if (file != 0 or flags & ~@as(u32, LoadFlags.known) != 0) return self.rejectLoad(transaction, 87);
+        const requested = std.mem.trimEnd(u8, name orelse return self.rejectLoad(transaction, 87), " ");
+        if (flags & LoadFlags.packaged != 0) return self.rejectLoad(transaction, 15700);
+        if (requested.len == 0) return self.rejectLoad(transaction, 126);
+        if (try self.registry().module(requested)) |loaded| {
+            const id = self.handle(loaded.base).?;
             switch (self.modules.items[id].state) {
                 .ready, .attaching => {},
                 else => return error.Capability,
@@ -217,6 +238,18 @@ pub const Manager = struct {
             self.transactions.items[transaction].root = id;
             return;
         }
+        // Resource-only mappings, signature policy and extended search modes
+        // need distinct loading behavior for a new image.
+        if (flags & LoadFlags.new_image_capabilities != 0) return error.Capability;
+        const full_path = std.mem.indexOfAny(u8, requested, "/\\:") != null;
+        if (flags & LoadFlags.dll_directory != 0 and !full_path) return self.rejectLoad(transaction, 87);
+        if (flags & LoadFlags.search != 0 and flags & (LoadFlags.application | LoadFlags.default_directories) == 0 and !(flags & LoadFlags.dll_directory != 0 and full_path))
+            return self.rejectLoad(transaction, 126);
+        if (flags & LoadFlags.altered_search != 0 and !full_path) return error.Capability;
+        if (full_path and lookup.relativePath(requested, lookup.system_directory) != null) return self.rejectLoad(transaction, 126);
+        const relative = if (full_path) lookup.relativePath(requested, self.source.directory) orelse return error.Capability else requested;
+        const normalized = try canonical(self.allocator, relative);
+        defer self.allocator.free(normalized);
         const root = try self.obtain(machine, normalized, transaction);
         self.transactions.items[transaction].root = root;
         if (root != null) {
@@ -513,7 +546,7 @@ pub const Manager = struct {
         self.transactions.items[transaction].reserved = reserved;
         self.transactions.items[transaction].notify_tls = tls;
         for (self.modules.items, 0..) |module, id| {
-            if (!module.pinned and module.state == .ready) try self.transactions.items[transaction].order.append(self.allocator, id);
+            if (!module.initial and module.state == .ready) try self.transactions.items[transaction].order.append(self.allocator, id);
         }
         self.reverseInitialization(self.transactions.items[transaction].order.items);
     }

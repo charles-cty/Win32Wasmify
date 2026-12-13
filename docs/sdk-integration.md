@@ -193,6 +193,15 @@ Loader transactions and thread attach/detach notifications hold the guest loader
 lock. New threads copy each live module's TLS template. Mapped images register
 their range and guest path with WANI for manifest and message resources. Shutdown
 joins control handlers before process detach notifications or image cleanup.
+Module queries use those image ranges. `GetModuleHandleEx` supports address
+lookup, reference retention and process-lifetime pins; pinned dynamic DLLs still
+receive thread and process notifications. Module file names use `C:\app` for
+application images and `C:\Windows\System32` for SDK catalog images. Queries
+accept those full paths or base names with ASCII case folding. Wide file-name
+output uses UTF-16; ANSI file-name output currently requires ASCII.
+`LoadLibraryEx` reuses loaded images and applies application/system search flags
+to the available providers. New resource-only mappings, signature checks and
+extended search modes stop with a model capability error.
 The primary and control machines share application memory; application code must
 synchronize shared data. General x86 thread creation, locked instruction semantics,
 SEH and floating-point callback signatures require separate implementation.

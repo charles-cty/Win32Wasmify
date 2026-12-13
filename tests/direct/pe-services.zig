@@ -7,6 +7,34 @@ const crt = @import("crt.zig");
 const mem = @import("unwind.zig");
 const pointer = @import("exceptions.zig").pointer;
 
+test "module file names preserve UTF-16 boundaries and leave trailing memory unchanged" {
+    const lookup = @import("lookup.zig");
+    var machine = vm.Context.init(testing.allocator);
+    defer machine.deinit();
+    try machine.memory.map(0x30000, &@as([64]u8, @splat(0xa5)), .read_write);
+    const registry: lookup.Registry = .{ .directory = "C:/", .modules = &.{
+        .{ .name = "雪😀.exe", .base = 0x10000, .bytes = 0x2000, .sdk = false },
+    } };
+    try testing.expect(registry.byAddress(0xffff) == null);
+    try testing.expectEqual(0x10000, registry.byAddress(0x10000).?.base);
+    try testing.expectEqual(0x10000, registry.byAddress(0x11fff).?.base);
+    try testing.expect(registry.byAddress(0x12000) == null);
+    const expected = [_]u16{ 'C', ':', '\\', 0x96ea, 0xd83d, 0xde00, '.', 'e', 'x', 'e', 0 };
+    const complete = try registry.fileName(&machine.memory, testing.allocator, 0, 0x30000, 11, true);
+    try testing.expectEqual(10, complete.length);
+    try testing.expectEqual(0, complete.last_error);
+    var output: [24]u8 = undefined;
+    try machine.memory.readInto(0x30000, &output, false);
+    for (expected, 0..) |unit, index| try testing.expectEqual(unit, std.mem.readInt(u16, output[index * 2 ..][0..2], .little));
+    try testing.expectEqualSlices(u8, &.{ 0xa5, 0xa5 }, output[22..]);
+    const shortened = try registry.fileName(&machine.memory, testing.allocator, 0, 0x30020, 5, true);
+    try testing.expectEqual(5, shortened.length);
+    try testing.expectEqual(122, shortened.last_error);
+    var boundary: [4]u8 = undefined;
+    try machine.memory.readInto(0x30028, &boundary, false);
+    try testing.expectEqualSlices(u8, &.{ 0, 0, 0xa5, 0xa5 }, &boundary);
+}
+
 test "dynamic TLS spans both TEB layouts and clears every live thread on reuse" {
     for ([_]bool{ false, true }) |guest64| {
         var machine = vm.Context.init(testing.allocator);

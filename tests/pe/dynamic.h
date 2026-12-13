@@ -1,6 +1,8 @@
 #include "lifecycle.h"
 API void* __stdcall LoadLibraryA(const char*);
 API void* __stdcall LoadLibraryW(const unsigned short*);
+API void* __stdcall LoadLibraryExW(const unsigned short*, void*, u32);
+API int __stdcall GetModuleHandleExA(u32, const char*, void**);
 API int __stdcall FreeLibrary(void*);
 API void* __stdcall GetModuleHandleA(const char*);
 API void* __stdcall GetProcAddress(void*, const char*);

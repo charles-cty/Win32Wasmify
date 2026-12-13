@@ -23,9 +23,16 @@ pub const Api = enum {
     exit_process,
     get_module_handle_a,
     get_module_handle_w,
+    get_module_handle_ex_a,
+    get_module_handle_ex_w,
+    get_module_file_name_a,
+    get_module_file_name_w,
+    pc_to_file_header,
     get_proc_address,
     load_library_a,
     load_library_w,
+    load_library_ex_a,
+    load_library_ex_w,
     free_library,
     resolve_delay_loaded_api,
     delay_load_failure_hook,
@@ -257,7 +264,7 @@ pub const Bridge = struct {
             var arena = std.heap.ArenaAllocator.init(self.allocator);
             defer arena.deinit();
             const arguments = try abi.arguments(arena.allocator(), machine, self.guest64, entry.parameters);
-            if (entry.api == .load_library_a or entry.api == .load_library_w or entry.api == .free_library) {
+            if (entry.api == .load_library_a or entry.api == .load_library_w or entry.api == .load_library_ex_a or entry.api == .load_library_ex_w or entry.api == .free_library) {
                 try self.lockLoader();
                 errdefer self.unlockLoader();
                 const manager = self.loader orelse return error.Capability;
@@ -265,20 +272,23 @@ pub const Bridge = struct {
                 if (entry.api == .free_library) {
                     try manager.free(address, arguments[0]);
                 } else {
-                    if (arguments[0] == 0) return error.Capability;
-                    const name = if (entry.api == .load_library_w)
+                    const name = if (arguments[0] == 0) null else if (entry.api == .load_library_w or entry.api == .load_library_ex_w)
                         try lookup.ascii(&machine.memory, arena.allocator(), arguments[0], true)
                     else
                         try lookup.ascii(&machine.memory, arena.allocator(), arguments[0], false);
                     const saved_error = try self.lastError(machine);
-                    try manager.load(machine, address, name);
+                    const extended = entry.api == .load_library_ex_a or entry.api == .load_library_ex_w;
+                    try manager.load(machine, address, name, if (extended) @intCast(arguments[2]) else 0, if (extended) arguments[1] else 0);
                     // Runtime file I/O uses the SDK. Guest callbacks keep their
                     // own LastError writes after this internal preparation.
                     try self.setLastError(machine, saved_error);
                 }
                 return self.advanceLoader(machine);
             }
-            const queries_loader = entry.api == .get_module_handle_a or entry.api == .get_module_handle_w or entry.api == .get_proc_address;
+            const queries_loader = switch (entry.api) {
+                .get_module_handle_a, .get_module_handle_w, .get_module_handle_ex_a, .get_module_handle_ex_w, .get_module_file_name_a, .get_module_file_name_w, .pc_to_file_header, .get_proc_address => true,
+                else => false,
+            };
             if (queries_loader) try self.lockLoader();
             defer if (queries_loader) self.unlockLoader();
             const previous_machine = self.active_machine;
@@ -399,6 +409,47 @@ pub const Bridge = struct {
                     try self.currentRegistry().handle(&machine.memory, self.allocator, args[0], false);
                 if (value == 0) try self.setLastError(machine, 126);
                 return value;
+            },
+            .get_module_handle_ex_a, .get_module_handle_ex_w => {
+                if (args[2] == 0) {
+                    try self.setLastError(machine, 87);
+                    return 0;
+                }
+                const flags: u32 = @intCast(args[0]);
+                var value: u64 = 0;
+                var failure: ?u32 = null;
+                if (flags & ~@as(u32, 7) != 0 or flags & 3 == 3) failure = 87 else {
+                    const registry = self.currentRegistry();
+                    const loaded = if (args[1] == 0) registry.byHandle(0) else if (flags & 4 != 0) registry.byAddress(args[1]) else named: {
+                        const base = if (api == .get_module_handle_ex_w)
+                            try registry.handle(&machine.memory, self.allocator, args[1], true)
+                        else
+                            try registry.handle(&machine.memory, self.allocator, args[1], false);
+                        break :named if (base == 0) null else registry.byHandle(base);
+                    };
+                    if (loaded) |module| {
+                        value = module.base;
+                        if (flags & 2 == 0) try self.loader.?.retainHandle(value, flags & 1 != 0);
+                    } else failure = 126;
+                }
+                try exceptions.putPointer(machine, self.guest64, args[2], value);
+                if (failure) |code| try self.setLastError(machine, code);
+                return @intFromBool(value != 0);
+            },
+            .get_module_file_name_a, .get_module_file_name_w => {
+                const registry = self.currentRegistry();
+                const result = if (api == .get_module_file_name_w)
+                    try registry.fileName(&machine.memory, self.allocator, args[0], args[1], @intCast(args[2]), true)
+                else
+                    try registry.fileName(&machine.memory, self.allocator, args[0], args[1], @intCast(args[2]), false);
+                try self.setLastError(machine, result.last_error);
+                return result.length;
+            },
+            .pc_to_file_header => {
+                const module = self.currentRegistry().byAddress(args[0]);
+                const base = if (module) |loaded| loaded.base else 0;
+                try exceptions.putPointer(machine, self.guest64, args[1], base);
+                return base;
             },
             .get_proc_address => {
                 switch (try self.currentRegistry().procedure(&machine.memory, self.allocator, args[0], args[1])) {
@@ -571,7 +622,7 @@ pub const Bridge = struct {
         try self.lockLoader();
         defer self.unlockLoader();
         const manager = self.loader orelse return error.InvalidModel;
-        try manager.load(machine, try abi.register(machine, "rip"), name);
+        try manager.load(machine, try abi.register(machine, "rip"), name, 0, 0);
         while (true) {
             if (try manager.advance(machine)) |completed| return completed;
             try self.executeUntil(manager.continuation);

@@ -114,7 +114,7 @@ for architecture in x86 x86_64; do
     for variant in lookup lookup-sdk; do
         definitions=()
         if [[ $variant == lookup-sdk ]]; then definitions=(-DWITH_SDK); fi
-        zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -O1 -nostdlib \
+        zig cc -target "$architecture-windows-gnu" -ffreestanding -fno-stack-protector -fno-builtin -mno-sse -mno-sse2 -O1 -nostdlib \
             "${definitions[@]}" tests/pe/lookup.c "build/fixtures/lookup-exports$width.lib" "build/fixtures/kernel32-$width.lib" \
             -Wl,-e,entry -o "build/fixtures/$variant$width.exe"
     done

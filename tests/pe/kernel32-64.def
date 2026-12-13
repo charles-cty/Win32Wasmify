@@ -17,8 +17,15 @@ EXPORTS
     ExitProcess
     GetModuleHandleA
     GetModuleHandleW
+    GetModuleHandleExA
+    GetModuleHandleExW
+    GetModuleFileNameA
+    GetModuleFileNameW
+    RtlPcToFileHeader
     GetProcAddress
     LoadLibraryA
     LoadLibraryW
+    LoadLibraryExA
+    LoadLibraryExW
     FreeLibrary
     SetUnhandledExceptionFilter

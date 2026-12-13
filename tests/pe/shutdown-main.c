@@ -53,6 +53,9 @@ int entry(void) {
     require(module != 0 && count == 4);
     Value value = (Value)GetProcAddress(module, "plugin_value");
     require(value && value() == 0x83);
+    void* pinned = 0;
+    require(GetModuleHandleExA(1, "shutdown-plugin.dll", &pinned) && pinned == module);
+    require(FreeLibrary(module) && GetModuleHandleA("shutdown-plugin.dll") == module && value() == 0x83);
 #ifdef WITH_EXIT
     ExitProcess(13);
 #endif

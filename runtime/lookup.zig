@@ -4,6 +4,17 @@ const v = @import("support.zig");
 const Memory = @import("memory.zig").Memory;
 pub const Module = struct { name: []const u8, base: u64, bytes: usize, sdk: bool };
 pub const Alias = struct { contract: []const u8, host: []const u8 };
+pub const system_directory = "C:/Windows/System32/";
+
+pub fn relativePath(name: []const u8, directory: []const u8) ?[]const u8 {
+    if (name.len <= directory.len) return null;
+    for (directory, name[0..directory.len]) |expected, actual| {
+        const left = if (expected == '\\') '/' else std.ascii.toLower(expected);
+        const right = if (actual == '\\') '/' else std.ascii.toLower(actual);
+        if (left != right) return null;
+    }
+    return name[directory.len..];
+}
 
 pub fn apiSetTarget(aliases: []const Alias, name: []const u8) ?[]const u8 {
     const end = std.mem.indexOfScalar(u8, name, '.') orelse name.len;
@@ -14,6 +25,7 @@ pub fn apiSetTarget(aliases: []const Alias, name: []const u8) ?[]const u8 {
 pub const Symbol = union(enum) { name: []const u8, ordinal: u16 };
 pub const Failure = enum(u32) { procedure = 127, ordinal = 182 };
 pub const Result = union(enum) { found: u64, missing: Failure };
+pub const FileNameResult = struct { length: u32, last_error: u32 };
 pub const Observer = struct {
     context: *anyopaque,
     visit: *const fn (*anyopaque, Module, Module) v.Error!void,
@@ -22,48 +34,83 @@ pub const Registry = struct {
     modules: []const Module = &.{},
     observer: ?Observer = null,
     aliases: []const Alias = &.{},
+    directory: []const u8 = "C:/app/",
 
     pub fn module(self: Registry, name: []const u8) v.Error!?Module {
-        // Full-path identities and Windows code-page case folding require loader metadata.
-        for (name) |byte| {
-            if (byte >= 128 or byte == '/' or byte == '\\' or byte == ':') return error.Capability;
-        }
-        const extension = std.mem.indexOfScalar(u8, name, '.') == null;
+        for (name) |byte| if (byte >= 128) return error.Capability;
+        const full_path = std.mem.indexOfAny(u8, name, "/\\:") != null;
         for (self.modules) |candidate| {
             for (candidate.name) |byte| if (byte >= 128) return error.Capability;
-            if (std.ascii.eqlIgnoreCase(candidate.name, name)) return candidate;
-            if (extension and candidate.name.len == name.len + 4 and
-                std.ascii.eqlIgnoreCase(candidate.name[0..name.len], name) and
-                std.ascii.eqlIgnoreCase(candidate.name[name.len..], ".dll")) return candidate;
+            const requested = if (full_path) relativePath(name, if (candidate.sdk) system_directory else self.directory) orelse continue else name;
+            if (std.ascii.eqlIgnoreCase(candidate.name, requested)) return candidate;
+            if (std.mem.indexOfScalar(u8, requested, '.') == null and candidate.name.len == requested.len + 4 and
+                std.ascii.eqlIgnoreCase(candidate.name[0..requested.len], requested) and
+                std.ascii.eqlIgnoreCase(candidate.name[requested.len..], ".dll")) return candidate;
         }
-        if (apiSetTarget(self.aliases, name)) |host| {
+        const alias_name = if (full_path) relativePath(name, system_directory) orelse return null else name;
+        if (apiSetTarget(self.aliases, alias_name)) |host| {
             for (self.modules) |candidate| if (std.ascii.eqlIgnoreCase(candidate.name, host)) return candidate;
         }
         return null;
+    }
+
+    pub fn byHandle(self: Registry, module_handle: u64) ?Module {
+        if (module_handle == 0) return if (self.modules.len != 0) self.modules[0] else null;
+        for (self.modules) |candidate| if (candidate.base == module_handle) return candidate;
+        return null;
+    }
+
+    pub fn byAddress(self: Registry, location: u64) ?Module {
+        for (self.modules) |candidate| if (location >= candidate.base and location - candidate.base < candidate.bytes) return candidate;
+        return null;
+    }
+
+    pub fn path(self: Registry, allocator: v.Allocator, loaded: Module) v.Error![]u8 {
+        const filename = try std.mem.concat(allocator, u8, &.{ if (loaded.sdk) system_directory else self.directory, loaded.name });
+        for (filename) |*byte| if (byte.* == '/') {
+            byte.* = '\\';
+        };
+        return filename;
+    }
+
+    pub fn fileName(self: Registry, memory: *Memory, allocator: v.Allocator, module_handle: u64, output: u64, capacity: u32, comptime wide: bool) v.Error!FileNameResult {
+        if (capacity == 0) return .{ .length = 0, .last_error = 122 };
+        const loaded = self.byHandle(module_handle) orelse return .{ .length = 0, .last_error = 126 };
+        const filename = try self.path(allocator, loaded);
+        defer allocator.free(filename);
+        const text = if (wide) std.unicode.utf8ToUtf16LeAllocZ(allocator, filename) catch |failure| return switch (failure) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.Capability,
+        } else try allocator.dupeZ(u8, filename);
+        defer allocator.free(text);
+        if (!wide) for (text) |byte| if (byte >= 128) return error.Capability;
+        const copied = @min(text.len, capacity - 1);
+        const truncated = text.len >= capacity;
+        text.ptr[copied] = 0;
+        try memory.write(output, std.mem.sliceAsBytes(text.ptr[0 .. copied + 1]));
+        return .{ .length = if (truncated) capacity else @intCast(copied), .last_error = if (truncated) 122 else 0 };
     }
 
     pub fn handle(self: Registry, memory: *Memory, allocator: v.Allocator, pointer: u64, comptime wide: bool) v.Error!u64 {
         if (self.modules.len == 0) return error.InvalidModel;
         if (pointer == 0) return self.modules[0].base;
         const name = try ascii(memory, allocator, pointer, wide);
+        defer allocator.free(name);
         return if (try self.module(name)) |found| found.base else 0;
     }
 
     pub fn procedure(self: Registry, memory: *Memory, allocator: v.Allocator, handle_: u64, pointer: u64) v.Error!Result {
         if (self.modules.len == 0) return error.InvalidModel;
         // Windows treats a null GetProcAddress module as the executable image.
-        const base = if (handle_ == 0) self.modules[0].base else handle_;
-        var module_: ?Module = null;
-        for (self.modules) |candidate| if (candidate.base == base) {
-            module_ = candidate;
-            break;
-        };
-        const loaded = module_ orelse return error.Capability;
+        const loaded = self.byHandle(handle_) orelse return error.Capability;
         const symbol: Symbol = if (pointer <= 0xffff) .{ .ordinal = @intCast(pointer) } else .{ .name = try string(memory, allocator, pointer, 32768) };
+        defer if (symbol == .name) allocator.free(symbol.name);
         return self.resolve(memory, allocator, loaded, symbol);
     }
 
     pub fn resolve(self: Registry, memory: *Memory, allocator: v.Allocator, initial: Module, initial_symbol: Symbol) v.Error!Result {
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
         var loaded = initial;
         var symbol = initial_symbol;
         var comparisons: usize = 1_000_000;
@@ -121,7 +168,7 @@ pub const Registry = struct {
             if (target == 0) return missing(loaded, failure);
             if (target >= rva and @as(u64, target) < @as(u64, rva) + bytes) {
                 const limit: usize = @intCast(@min(@as(u64, rva) + bytes - target, 32768));
-                const forward = try string(memory, allocator, try address(loaded, target, limit), limit);
+                const forward = try string(memory, arena.allocator(), try address(loaded, target, limit), limit);
                 const dot = std.mem.lastIndexOfScalar(u8, forward, '.') orelse return error.Capability;
                 const name = forward[dot + 1 ..];
                 if (name.len == 0) return error.Capability;

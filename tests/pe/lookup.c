@@ -6,6 +6,13 @@ API void SetLastError(DWORD);
 API DWORD GetLastError(void);
 API HMODULE GetModuleHandleA(const char *);
 API HMODULE GetModuleHandleW(const WCHAR *);
+API int GetModuleHandleExA(DWORD, const char*, HMODULE*);
+API int GetModuleHandleExW(DWORD, const WCHAR*, HMODULE*);
+API DWORD GetModuleFileNameA(HMODULE, char*, DWORD);
+API DWORD GetModuleFileNameW(HMODULE, WCHAR*, DWORD);
+API HMODULE RtlPcToFileHeader(const void*, HMODULE*);
+API HMODULE LoadLibraryExW(const WCHAR*, void*, DWORD);
+API int FreeLibrary(HMODULE);
 API void *GetProcAddress(HMODULE, const char *);
 __declspec(dllimport) unsigned int named(unsigned int);
 typedef unsigned int (*Transform)(unsigned int);
@@ -37,6 +44,42 @@ int entry(void) {
     SetLastError(0xfedcba98u);
     HMODULE kernel32 = GetModuleHandleW(kernel);
     if (!kernel32 || GetLastError() != 0xfedcba98u) return 3;
+    struct { HMODULE value; DWORD sentinel; } query = {0, 0x1987abef};
+    if (!GetModuleHandleExW(2, kernel, &query.value) || query.value != kernel32 ||
+        query.sentinel != 0x1987abef || GetLastError() != 0xfedcba98u) return 19;
+    if (!GetModuleHandleExA(6, (const char*)main_named, &query.value) || query.value != main) return 20;
+    SetLastError(0x1234);
+    if (GetModuleHandleExA(3, 0, &query.value) || query.value || GetLastError() != 87 || query.sentinel != 0x1987abef) return 21;
+    if (GetModuleHandleExA(0, 0, 0) || GetLastError() != 87) return 22;
+    char path[512], short_path[512];
+    WCHAR wide_path[512];
+    DWORD length = GetModuleFileNameA(main, path, sizeof(path));
+    if (!length || length >= sizeof(path) || path[length] || GetLastError()) return 23;
+    if (!GetModuleHandleExA(2, path, &query.value) || query.value != main) return 24;
+    if (GetModuleFileNameW(main, wide_path, 512) != length || GetLastError()) return 25;
+    for (DWORD i = 0; i <= length; ++i) if (wide_path[i] != (unsigned char)path[i]) return 26;
+    for (DWORD i = 0; i < sizeof(short_path); ++i) short_path[i] = 0x5a;
+    if (GetModuleFileNameA(main, short_path, length) != length || GetLastError() != 122 ||
+        short_path[length-1] || short_path[length] != 0x5a) return 27;
+    if (GetModuleFileNameW((HMODULE)0x1234, wide_path, 0) || GetLastError() != 122) return 28;
+    if (GetModuleFileNameW((HMODULE)0x1234, wide_path, 512) || GetLastError() != 126) return 29;
+    SetLastError(0x1234);
+    if (RtlPcToFileHeader(main_named, &query.value) != main || query.value != main ||
+        GetLastError() != 0x1234 || query.sentinel != 0x1987abef) return 30;
+    if (RtlPcToFileHeader(0, &query.value) || query.value || GetLastError() != 0x1234) return 31;
+    const unsigned char* image = (const unsigned char*)main;
+    DWORD pe = *(const DWORD*)(image + 0x3c);
+    DWORD image_size = *(const DWORD*)(image + pe + 24 + 56);
+    if (RtlPcToFileHeader(image + image_size - 1, &query.value) != main || query.value != main) return 35;
+    if (RtlPcToFileHeader((const void*)((__UINTPTR_TYPE__)main - 1), &query.value) == main ||
+        RtlPcToFileHeader(image + image_size, &query.value) == main) return 36;
+    HMODULE loaded = LoadLibraryExW(kernel, 0, 0x800);
+    if (loaded != kernel32 || !FreeLibrary(loaded)) return 32;
+    if (LoadLibraryExW(kernel, (void*)1, 0) || GetLastError() != 87) return 33;
+    if (LoadLibraryExW(0, 0, 0) || GetLastError() != 87) return 34;
+    if (LoadLibraryExW(kernel, 0, 0x20000000) || GetLastError() != 87) return 37;
+    if (LoadLibraryExW(kernel, 0, 4) || GetLastError() != 15700) return 38;
+    SetLastError(0xfedcba98u);
     HMODULE kernelbase = GetModuleHandleA("KeRnElBaSe.DlL");
     if (!kernelbase) return 4;
     LastError get_error = (LastError)GetProcAddress(kernelbase, "GetLastError");

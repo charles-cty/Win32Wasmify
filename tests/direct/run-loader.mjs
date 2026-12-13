@@ -14,6 +14,9 @@ for (let iteration = 0; iteration < 2; iteration++) {
         assert(exports.translation_tls_callbacks() > 0n);
         assert(exports.translation_dll_calls() > 0n);
         assert(exports.translation_imports() > 0n);
+    } else if (process.argv[3] === "shutdown-return" || process.argv[3] === "shutdown-exit") {
+        assert.equal(exports.translation_tls_callbacks(), 4n);
+        assert.equal(exports.translation_dll_calls(), process.argv[3] === "shutdown-return" ? 6n : 4n);
     }
 }
 console.log(`Compiled loader: ${process.argv[3]} returned 13 twice`);
