@@ -5,11 +5,14 @@ Both build-time entries and runtime misses use the same Sail partial evaluator.
 
 ## Compiler
 
-`src/stage.rs` evaluates decode paths until a dynamic state read. `src/translate.rs`
-compiles the suspended continuation with context-sensitive constant propagation.
+`src/stage.rs` evaluates decode paths until a dynamic state read.
+`src/template.rs` separates the suspended continuation from its operands and
+looks up a reusable body before specialization. `src/compact.rs` indexes the
+operations and operands that `src/translate.rs` uses for constant propagation.
 The compiler propagates constants through branches, function parameters, return
 values and architectural state. Equal facts survive joins. Unknown effects remove
-facts. Executable-memory constants add byte guards; ordinary memory stays dynamic.
+facts. Folded instruction bytes require execute permission and byte guards.
+The runtime reads the remaining bytes and ordinary memory.
 The AOT budget stops discovery at an entry boundary. A required host entry
 that exceeds a compiler capability limit reports an error.
 
@@ -26,8 +29,8 @@ their imported memory/table contracts. Cache identities include the optimizer
 version. Packages include the optimizer executable.
 See [optimization.md](optimization.md) for the optimization contract.
 The application dispatcher loops over returning regions or blocks. Each static
-entry calls its specialized function directly through a comptime function
-parameter. Region-local targets stay in the labelled switch; other targets
+entry selects a unit dispatcher through a comptime function parameter.
+Region-local targets stay in the labelled switch. Other targets
 return to the outer loop. Unknown targets request host compilation and return
 after one instruction. Cross-region transfers do not depend on tail-call support.
 `src/abstract_domain.rs` shares concrete primitive evaluation, constant-effect
@@ -38,17 +41,19 @@ These passes have different transfer operations.
 Application initialization uses host-evaluated user-mode state. Application
 modules contain specialized instructions, architectural state, memory services,
 PE loading, dispatch and API adapters. The general decoder, model IR and staging
-frames remain compiler inputs. `emit-pe` uses `aot::compile` to stage and
-specialize one entry at a time. It emits one semantics source unit and
-has no split model-object path. Reference tests can compile typed model IR
-through the library API.
+frames remain compiler inputs. `emit-pe` uses `aot::compile` to stage one
+entry at a time and write bounded units. The root object contains the runtime
+and dispatch table. Each unit provides entry guards and the templates first
+used in that unit. `src/unit.rs` defines calls between objects. LLD links
+all objects before Wasm optimization. Reference tests can compile typed model
+IR through the library API.
 
 ## Host service
 
 `src/service.rs` validates the model identity and typed architectural request,
 stages the requested instruction and checks the code cache. On a miss it
-stages up to 15 nearby suggestions, specializes each entry, shares residual
-helpers, and invokes Zig and LLVM. Code-cache
+stages up to 15 nearby suggestions, shares templates and residual helpers
+within the batch, and invokes Zig and LLVM. Code-cache
 identity includes the model, compiler sources, Zig version, output profile, ABI,
 address, guarded state and code snapshot. Runtime code modules import the
 application memory, function table and stack pointer.

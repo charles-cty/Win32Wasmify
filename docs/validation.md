@@ -18,10 +18,14 @@ changed opcodes, overlapping instruction streams, decode-context changes,
 32-bit result extension, cache reuse and precise memory-fault metadata.
 The four-instruction ADD/ADD/SUB/ADD case requires one compiled module. Its
 incomplete trailing instruction must not fault speculative discovery.
+The continuation tests compare both x86 modes against independent Sail steps
+with different source registers, signed displacements, immediate operands
+and both outcomes of a conditional branch.
 
 `tests/aot_integration.rs` measures the work to compile the first two
 instructions. It repeats the translation with the exact cost and with one
-unit less for functions, slots and dataflow steps. It also checks one budget
+unit less for functions, slots and dataflow steps. It verifies unit rollover,
+an oversized first entry and invalid unit limits. It also checks one budget
 across three images and verifies that the loader keeps its import registry
 when AOT stops. `tests/discovery_integration.rs` checks direct targets,
 fallthrough, loops, dead bytes, overlapping starts and protection boundaries.
@@ -29,14 +33,16 @@ fallthrough, loops, dead bytes, overlapping starts and protection boundaries.
 Run `bash tools/test-aot.sh` with the model IR and SDK available. This builds
 a 64 KiB PE32 image with 128 consecutive register moves. The instruction
 that sets the return value is the first instruction outside the default
-entry budget. The test checks residual sharing, validates the optimized Wasm
-and runs it twice. It requires at least one host module and reuses the same
-set on the second run.
+entry budget. The test requires one specialization and 127 template hits
+across multiple objects. It validates the optimized Wasm and executes it
+twice with one host module. A separate eight-instruction program computes
+the return value with different register operands. The test runs it with
+one and eight entries per object and requires zero host compilations.
 
 `tests/specialization_integration.rs` checks arithmetic boundaries, signed
 division, negative slices, constant parameters and finite lookup tables.
-Unproved preconditions, effects and exhausted budgets must reject scalar
-specialization. Reference typed-model checks retain mathematical integers
+The standalone scalar interface rejects state effects, unproved preconditions
+and exhausted budgets. Reference typed-model checks retain mathematical integers
 wider than machine registers and test trace-enabled and trace-disabled code.
 Large-CFG checks cover branches, backward group transfers, failure exits and
 state committed before failure under both Safe and Fast optimization.

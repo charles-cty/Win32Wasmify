@@ -10,7 +10,7 @@ removes model execution machinery where the compiler can prove equivalence.
 
 `emit-pe` applies one set of limits to the executable, supplied DLLs, TLS
 callbacks, hints and import thunks. The first limit reached stops admission.
-Set any limit to zero for host-only instruction compilation.
+Set any `--aot-*` limit to zero for host-only instruction compilation.
 
 | Option | Default | Work charged |
 |---|---:|---|
@@ -46,6 +46,55 @@ analysis and a local set of static facts. The compiler compares typed IR
 for equality before it shares functions with the same hash. The Zig writer
 streams the typed module to disk.
 
+### Compact operations and template reuse
+
+The partial evaluator lowers each source function on first use. The indexed
+operation takes at most 12 bytes. Separate tables hold types, branch targets,
+call arguments and references to shared expressions and locations. The source
+model supplies source positions, staging and reference execution. The worklist
+emits instructions for reachable slots and renumbers branch targets.
+
+Before specialization, the compiler looks up the suspended stack by function,
+resume position, local layout and remaining static values. Configuration facts
+and known architectural values that affect specialization also enter the key.
+The PC stays dynamic. Defined fixed bitvector locals of 16 through 64 bits
+become parameters. These can include the next PC, immediates and displacements.
+When a suspended register copy jumps to a common continuation, the entry
+supplies the selected register value. Narrow decode selectors stay static.
+
+Each address has its own guards, staged writes and trace events. The guard
+checks contiguous runs of staged bytes, including execute permission at each
+address. Residual fetches read guest memory at execution time. A template
+hit skips specialization and emission of the body. The AOT index spans all
+units of the process. A host request shares templates within its batch.
+
+### Compilation units
+
+Two positive limits determine when the compiler writes a unit.
+
+| Option | Default | Limit per unit |
+|---|---:|---|
+| `--unit-entries` | 32 | Accepted addresses, including template hits |
+| `--unit-slots` | 65536 | Reached residual slots before function sharing |
+
+If an entry exceeds the remaining unit space, the compiler discards the
+partial result, writes the current unit and retries in an empty unit. Both
+attempts consume dataflow steps. An entry too large for an empty unit stops
+AOT admission. The host can supply it at execution time.
+
+Each `unit_N.zig` owns the templates first used there. The compiler releases
+the unit's residual functions, local sharing index and Zig AST after writing
+it. Later units import the owner symbol. The interface passes a context
+pointer and unsigned payload words. Explicit status codes preserve faults
+across objects with different Zig error numbers. The root object contains
+the runtime and dispatch tables. A region can call entries in several units.
+
+The Zig build compiles objects in sequence, including under `-j`. LLD links
+them once and Binaryen optimizes the linked module. The unit limits bound
+residual work for each object. The input model, loaded images, address table,
+template index, final link and Wasm optimization still contribute to total
+peak memory.
+
 ### Measurements
 
 Each generated project contains `translation.json`. Counts for frames and
@@ -54,10 +103,15 @@ attempt. Counts before sharing include all instances constructed for accepted
 entries, including variants superseded at joins. Final counts include only
 reachable shared functions. `exit_slots` counts real model exits. The
 `stop` field is null when the candidate stream runs out before a limit.
+`template_hits` counts entries that reuse a prior specialization.
+`effect_dag_functions` counts scalar DAG functions with ordered effects.
+`units` lists entry counts, slots before and after sharing, final function
+counts and source bytes per object. The top-level `zig_bytes` includes
+`semantics.zig` and all current `unit_N.zig` files.
 
 Durations in microseconds cover environment setup and analysis, discovery,
-staging, specialization, sharing, Zig AST lowering and printing of
-`semantics.zig`. Linux RSS fields give cumulative process high-water marks
+staging, specialization, sharing, Zig AST lowering and printing of the
+generated semantics. Linux RSS fields give cumulative process high-water marks
 in KiB, or null when unavailable. Model parsing, PE loading and the external
 toolchain need separate process measurements. Use a fresh directory for
 each cold build.
@@ -93,16 +147,52 @@ the cost of compiling each entry. The last row uses `wani-native64`.
 | 64 KiB PE32, 32511 register moves and a return | 128 | 101060 | 4205708 | 1633100 | 542759 |
 | 207872-byte crt-main64.exe | 107 | 88264 | 3288121 | 1147600 | 2001118 |
 
-All reported Wasm files passed structural validation. The default PE32 run
+All reported Wasm files passed structural validation. The 09cbed4 PE32 run
 kept seven static thunks and all 180 registry addresses. Its residual program
 contained 55201 slots in 936 functions. The code section occupied 1206463
 bytes. The budget saved compilation work by moving cold paths to the host.
 
-Runtime costs depend on the paths taken. In a separate `lifecycle32.exe`
+Runtime costs depend on the paths taken. In an earlier `lifecycle32.exe`
 run with `branch.dll` and `leaf.dll`, the main module was 922970 bytes.
 Starting with an empty cache, two runs in the same host took 235 seconds
 and produced 20 code modules totaling 5442118 bytes. Both returned 13
 with four TLS callbacks and six DLL calls per run.
+
+### Unit and template measurements
+
+The following runs used revision 9cc5087 with the same tool versions. The
+Zig byte count covers the root semantics and every generated instruction
+unit. The first two rows use the same 6144-byte input as the baseline.
+The second row sets `--aot-entries 1024`, `--aot-slots 1048576` and
+`--aot-functions 32768`. Discovery ended after 420 entries. The 64 KiB
+input is the boundary test in `tools/test-aot.sh`. The last row uses
+`wani-native64`.
+
+| Input | Entries | Hits | Units | Emit RSS (KiB) | Zig bytes | Zig build RSS (KiB) | Optimized Wasm (bytes) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| PE32 default | 128 | 97 | 4 | 68748 | 2124128 | 365508 | 881508 |
+| PE32 extended budget | 420 | 377 | 14 | 68584 | 3544234 | 423756 | 1431225 |
+| 64 KiB boundary | 128 | 127 | 4 | 68628 | 221571 | 300580 | 258599 |
+| crt-main64.exe | 128 | 87 | 4 | 68800 | 2106395 | 362804 | 1992076 |
+
+On the boundary test, specialization work fell from 107264 to 837 worklist
+visits. The earlier build used 1595080 KiB and produced 542759 bytes of Wasm.
+The new build executed twice with one 83628-byte host module. All four
+outputs passed `wasm-tools validate`. The table measures application modules
+and excludes code compiled at runtime.
+
+To isolate the effect of splitting, two builds of the 6144-byte PE32 input
+set `--aot-entries 95`. Both had 66 template hits. With `--unit-entries 95`,
+one unit produced 604853 bytes of Wasm at 360404 KiB build RSS. With
+`--unit-entries 32`, three units produced 778911 bytes at 361932 KiB.
+The runtime object set the peak in both builds. Smaller units can duplicate
+local helpers and reduce opportunities for LLVM optimization. Use the
+per-object RSS in the Zig build summary to select unit limits.
+
+The new `lifecycle32.exe` run used the same two DLLs and an empty cache.
+The application was 788599 bytes. The host generated 18 modules totaling
+3020611 bytes. Both runs returned 13 with four TLS callbacks and six DLL
+calls per run. Include the cost of host compilation in cold-start tests.
 
 ## Compiler configuration
 
@@ -139,11 +229,6 @@ more than 256 locals and more than 256 reachable basic blocks. Each outlined
 group contains at most 256 original IR instruction slots. Large graphs retain
 bounded compilation while common functions expose locals to scalar replacement.
 
-The specialized semantics and Zig runtime compile in one compilation unit.
-The resulting Wasm object has already passed through LLVM. The external linker
-removes unreachable sections. Cross-object LLVM optimization would require
-matching bitcode inputs, including the SDK.
-
 ## Scalar operations and effects
 
 Primitive calls preserve fixed-bitvector and finite-integer argument types
@@ -164,11 +249,13 @@ functions without requiring whole-function finite lowering.
 
 ## Representation limits and validation
 
-The DAG pass in `specialize.rs` requires state-independent effects. General
-residual locals and helper boundaries can still carry `rt.Bits`, BigInts and
-arena-backed state. Further scalar lowering requires finite shape/range facts
-through state reads, state writes and ordered memory effects. Every fault exit
-must retain the state and memory effects that precede it.
+The DAG pass in `specialize.rs` orders scalar state reads, state writes and
+fixed memory operations of one to eight bytes. Each effect records its
+position in the node sequence. The emitter keeps its dependencies even when
+the result is unused. This preserves committed writes and fault order.
+Only state-independent calls can reuse a computed value. Effects under
+unresolved branches, unproved narrowing and unsupported shapes use the
+general typed path. It can carry `rt.Bits`, BigInts and arena-backed state.
 
 Application and code-module Context layouts must agree. Layout changes must
 update their ABI and cache identities together. Cross-instruction propagation
