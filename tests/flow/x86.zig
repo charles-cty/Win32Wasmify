@@ -15,7 +15,7 @@ pub const X86 = struct {
         _ = try model.advance(&self.machine);
     }
 
-    pub fn stepKnown(self: *X86, comptime address: u64, comptime instruction: anytype) Error!void {
+    pub fn stepKnown(self: *X86, address: u64, instruction: model.Unit) Error!void {
         if (self.machine.pc != address) return error.Capability;
         if (!try instruction(&self.machine)) try self.step();
     }

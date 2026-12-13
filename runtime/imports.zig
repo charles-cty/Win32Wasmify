@@ -331,11 +331,7 @@ pub const Bridge = struct {
         defer self.unlockLoader();
         try manager.notify(context.stop, reason, reserved, tls);
         _ = try self.advanceLoader(&context.cpu.machine);
-        if (@import("execution_options").regions) {
-            @import("regions.zig").run(context);
-        } else {
-            @import("blocks.zig").run(context);
-        }
+        @import("flow.zig").run(context);
         if (context.failure) |failure| return failure;
     }
 
@@ -778,7 +774,7 @@ pub const Bridge = struct {
         nested.failure = null;
         self.execution = &nested;
         defer self.execution = execution;
-        if (@import("execution_options").regions) @import("regions.zig").run(&nested) else @import("blocks.zig").run(&nested);
+        @import("flow.zig").run(&nested);
         execution.remaining = nested.remaining;
         if (nested.failure) |failure| return failure;
     }

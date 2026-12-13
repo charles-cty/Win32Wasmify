@@ -1,12 +1,22 @@
 const runtime = @import("flow.zig");
 const X86 = @import("x86.zig").X86;
 
+fn regions(context: *runtime.Context) void {
+    runtime.dispatch(context, @embedFile("dispatch.bin"), true);
+}
+fn blocks(context: *runtime.Context) void {
+    runtime.dispatch(context, @embedFile("dispatch.bin"), false);
+}
+fn empty(context: *runtime.Context) void {
+    runtime.dispatch(context, "", true);
+}
+
 var callback_count: u32 = 0;
 
 fn reenter() @import("support.zig").Error!void {
     var cpu: X86 = .{};
     var context: runtime.Context = .{ .cpu = &cpu, .stop = 99, .remaining = 4 };
-    @import("regions.zig").run(&context);
+    regions(&context);
     if (context.failure != null or cpu.machine.steps != 4 or
         cpu.machine.value != expected(4, 0xfffffff9)) return error.Capability;
     callback_count += 1;
@@ -101,9 +111,9 @@ fn checkDispatch(comptime run: anytype, comptime all_generic: bool) !void {
 }
 
 fn checkAll() !void {
-    try checkDispatch(@import("blocks.zig").run, false);
-    try checkDispatch(@import("regions.zig").run, false);
-    try checkDispatch(@import("empty.zig").run, true);
+    try checkDispatch(blocks, false);
+    try checkDispatch(regions, false);
+    try checkDispatch(empty, true);
 }
 
 test "generated dispatch keeps stack bounded and preserves execution boundaries" {

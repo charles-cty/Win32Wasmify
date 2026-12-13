@@ -386,7 +386,7 @@ pub fn emit_process(
         })
         .collect();
     fs::create_dir_all(directory)?;
-    let (semantics, addresses, mut metrics) = crate::aot::compile(
+    let (semantics, mut metrics) = crate::aot::compile(
         program,
         &images,
         &bound,
@@ -394,7 +394,6 @@ pub fn emit_process(
         directory,
         &options,
     )?;
-    let groups = hints.groups(base, addresses.into_iter())?;
     let start = std::time::Instant::now();
     let output = directory.join("semantics.zig");
     crate::zig::write_module(&output, &semantics)?;
@@ -423,14 +422,6 @@ pub fn emit_process(
         thread: thread.thread,
         files,
     };
-    crate::zig::write_module(
-        &directory.join("blocks.zig"),
-        &crate::flow::blocks(groups.iter().flatten().copied()),
-    )?;
-    crate::zig::write_module(
-        &directory.join("regions.zig"),
-        &crate::flow::grouped_regions(groups),
-    )?;
     fs::write(
         directory.join("hints.json"),
         serde_json::to_vec_pretty(hints)?,

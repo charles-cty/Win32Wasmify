@@ -17,7 +17,7 @@ pub fn build(b: *std.Build) void {
     const strip = b.option(bool, "strip", "Remove debug information") orelse (optimize != .Debug);
     const stack_bytes = b.option(u64, "stack-bytes", "Generated Wasm execution stack size") orelse 16 * 1024 * 1024;
     const options = b.addOptions();
-    options.addOption(bool, "regions", b.option(bool, "regions", "Use labelled-switch regions") orelse true);
+    options.addOption(bool, "regions", b.option(bool, "regions", "Predict the next entry within a region") orelse true);
     const module = b.createModule(.{ .root_source_file = b.path("main.zig"), .target = target, .optimize = optimize, .strip = strip });
     module.addOptions("execution_options", options);
     module.single_threaded = true;

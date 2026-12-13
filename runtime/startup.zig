@@ -49,11 +49,7 @@ pub fn invoke(context: *flow.Context, guest64: bool, address: u64, stack_top: u6
     }
     try cpu.configure("rsp", stack);
     try cpu.configure("rip", address);
-    if (@import("execution_options").regions) {
-        @import("regions.zig").run(context);
-    } else {
-        @import("blocks.zig").run(context);
-    }
+    @import("flow.zig").run(context);
     if (context.failure) |failure| return failure;
     return abi.register(&cpu.machine, "rax");
 }

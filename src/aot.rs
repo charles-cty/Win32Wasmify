@@ -1,5 +1,5 @@
 //! A single admission budget covers the executable, supplied DLLs and thunks.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use serde::Serialize;
@@ -155,8 +155,7 @@ fn plan<'a>(
 struct Output<'a> {
     directory: &'a std::path::Path,
     trace: bool,
-    root: crate::zig::Module,
-    addresses: Vec<u64>,
+    owners: BTreeMap<u64, u32>,
     flushed_slots: usize,
 }
 
@@ -202,9 +201,9 @@ impl Output<'_> {
             slots,
             zig_bytes: bytes,
         });
-        let first = self.addresses.len();
-        self.addresses.extend(batch.entries.keys().copied());
-        crate::unit::import(&mut self.root, batch.unit, &self.addresses[first..]);
+        let unit = u32::try_from(batch.unit)?;
+        self.owners
+            .extend(batch.entries.keys().map(|&pc| (pc, unit)));
         self.flushed_slots = batch.slots;
         batch.finish_unit();
         Ok(())
@@ -218,7 +217,7 @@ pub(crate) fn compile(
     thread_base: u64,
     directory: &std::path::Path,
     options: &crate::backend::EmitOptions<'_>,
-) -> Result<(crate::zig::Module, Vec<u64>, Metrics)> {
+) -> Result<(crate::zig::Module, Metrics)> {
     let (trace, hints, budget) = (options.trace, options.hints, options.budget);
     if budget.unit_entries == 0 || budget.unit_slots == 0 {
         return Err("Unit limits must be positive".into());
@@ -254,11 +253,11 @@ pub(crate) fn compile(
     let environment = crate::stage::Environment::for_translation(cpu, &effects, trace);
     metrics.analysis_us = start.elapsed().as_micros();
     metrics.analysis_peak_rss_kib = peak_rss_kib();
+    let mut root = crate::direct::compile_with_entries(&batch.program, &batch.entries, trace)?;
     let mut output = Output {
         directory,
         trace,
-        root: crate::direct::compile_with_entries(&batch.program, &batch.entries, trace)?,
-        addresses: Vec::new(),
+        owners: BTreeMap::new(),
         flushed_slots: 0,
     };
     let mut specialization = std::time::Duration::ZERO;
@@ -338,7 +337,7 @@ pub(crate) fn compile(
         metrics.imports += usize::from(import);
     }
     output.flush(&mut batch, &mut metrics)?;
-    metrics.accepted = output.addresses.len();
+    metrics.accepted = output.owners.len();
     metrics.template_hits = batch.hits;
     metrics.discovery_us = discovery.as_micros();
     metrics.functions_before_sharing = batch.functions;
@@ -346,5 +345,11 @@ pub(crate) fn compile(
     metrics.dataflow_steps = batch.steps;
     metrics.sharing_us = batch.sharing_time.as_micros();
     metrics.specialization_us = (specialization - batch.sharing_time).as_micros();
-    Ok((output.root, output.addresses, metrics))
+    crate::unit::imports(&mut root, metrics.units.len());
+    let groups = hints.groups(images[0].base, output.owners.keys().copied())?;
+    let file = std::fs::File::create(directory.join("dispatch.bin"))?;
+    let mut writer = std::io::BufWriter::new(file);
+    crate::flow::write_index(&mut writer, &output.owners, &groups)?;
+    std::io::Write::flush(&mut writer)?;
+    Ok((root, metrics))
 }

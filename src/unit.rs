@@ -55,36 +55,29 @@ pub(crate) fn export(module: &mut Module, unit: usize) {
     module.functions.push(function);
 }
 
-pub(crate) fn import(module: &mut Module, unit: usize, addresses: &[u64]) {
-    let external = dispatcher(unit);
-    let name = format!("enter_{unit}");
-    let pc = E::Builtin(
-        "field",
-        vec![
-            E::Member(Box::new(id("ctx")), "state".into()),
-            E::Member(Box::new(id("registers")), "rip".into()),
-        ],
-    );
-    let status = call(&external.name, vec![id("ctx"), pc]);
-    module.external_functions.push(external);
-    module.functions.push(Function {
-        name: name.clone(),
-        exported: false,
-        c_calling_convention: false,
-        parameters: vec![context()],
-        result: T::ErrorUnion(
-            Box::new(T::Named(vec!["rt".into(), "Error".into()])),
-            Box::new(T::Bool),
-        ),
-        body: vec![S::Return(runtime("entryResult", status))],
-    });
-    for pc in addresses {
-        module.bindings.push(Binding {
-            name: format!("entry_{pc:x}"),
-            public: true,
-            value: id(&name),
-        });
+/// Each unit contributes one address-independent function pointer.
+pub(crate) fn imports(module: &mut Module, count: usize) {
+    let mut entries = Vec::with_capacity(count);
+    for unit in 0..count {
+        let external = dispatcher(unit);
+        entries.push(E::AddressOf(Box::new(id(&external.name))));
+        module.external_functions.push(external);
     }
+    let value = if let Some(first) = entries.first() {
+        module.bindings.push(Binding {
+            name: "Unit".into(),
+            public: false,
+            value: E::Builtin("TypeOf", vec![first.clone()]),
+        });
+        E::Tuple(entries).as_type(T::Array(count, Box::new(T::Named(vec!["Unit".into()]))))
+    } else {
+        E::Tuple(entries)
+    };
+    module.bindings.push(Binding {
+        name: "units".into(),
+        public: true,
+        value,
+    });
 }
 
 /// The owning object emits one typed adapter. Other units import the same

@@ -27,19 +27,15 @@ fn generated_dispatch_preserves_execution_boundaries_without_tail_calls() {
         fs::copy(root.join("tests/flow").join(name), directory.join(name)).unwrap();
     }
     fs::copy(root.join("runtime/flow.zig"), directory.join("flow.zig")).unwrap();
-    for (name, module) in [
-        (
-            "blocks.zig",
-            win32wasmify::flow::blocks([16, 17, 32, 33].into_iter()),
-        ),
-        (
-            "regions.zig",
-            win32wasmify::flow::grouped_regions(vec![vec![16, 17], vec![32, 33]]),
-        ),
-        ("empty.zig", win32wasmify::flow::regions(std::iter::empty())),
-    ] {
-        fs::write(directory.join(name), module.to_string()).unwrap();
-    }
+    // Interleaved owners force the runtime to route each exact address,
+    // including across a predicted edge and after a nested call.
+    let owners = [(16, 0), (17, 1), (32, 0), (33, 1)].into_iter().collect();
+    win32wasmify::flow::write_index(
+        fs::File::create(directory.join("dispatch.bin")).unwrap(),
+        &owners,
+        &[vec![16, 17], vec![33, 32]],
+    )
+    .unwrap();
     check(
         Command::new("zig")
             .arg("test")

@@ -40,11 +40,16 @@ pub fn advance(context: *Context) Error!bool {
     return true;
 }
 
-pub fn entry_10(context: *Context) Error!bool {
-    if (context.invalid_entry) return false;
+pub const Unit = *const fn (*Context) Error!bool;
+pub const units = [_]Unit{ even, odd };
+
+fn even(context: *Context) Error!bool {
+    if (context.pc != 16 and context.pc != 32) return error.Capability;
+    if (context.pc == 16 and context.invalid_entry) return false;
     return advance(context);
 }
 
-pub const entry_11 = advance;
-pub const entry_20 = advance;
-pub const entry_21 = advance;
+fn odd(context: *Context) Error!bool {
+    if (context.pc != 17 and context.pc != 33) return error.Capability;
+    return advance(context);
+}
