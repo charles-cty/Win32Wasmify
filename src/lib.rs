@@ -18,6 +18,7 @@ pub mod model;
 pub mod modules;
 pub mod pe;
 pub mod primitive;
+mod replay;
 pub mod runtime;
 pub mod service;
 pub mod specialize;

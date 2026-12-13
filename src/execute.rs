@@ -98,6 +98,7 @@ pub struct Machine<'a> {
     pub instructions_executed: u64,
     global_types: std::sync::Arc<BTreeMap<Symbol, Type>>,
     pub(crate) staging: Option<std::cell::RefCell<crate::stage::State>>,
+    pub(crate) path: Option<Vec<(Symbol, usize)>>,
     pub(crate) suspended: Option<Vec<crate::stage::Frame>>,
 }
 
@@ -132,6 +133,7 @@ impl<'a> Machine<'a> {
             global_types: std::sync::Arc::new(global_types),
             staging: None,
             suspended: None,
+            path: None,
             memory: Memory::default(),
             events: vec![],
             limits: Limits::default(),
@@ -321,11 +323,18 @@ impl<'a> Machine<'a> {
         let mut frames = vec![root];
         let start = self.instructions_executed;
         loop {
+            if let Some(path) = &mut self.path {
+                let current = frames.last().unwrap();
+                path.push((current.name.unwrap(), current.pc));
+            }
             let result = self.advance(&mut frames, start);
             match result {
                 Ok(Some(value)) => return Ok(value),
                 Ok(None) => {}
                 Err(kind) => {
+                    if let Some(path) = &mut self.path {
+                        path.pop();
+                    }
                     if let (Some(state), FailureKind::Suspended | FailureKind::Limit(_)) =
                         (&self.staging, &kind)
                     {
@@ -580,7 +589,7 @@ impl<'a> Machine<'a> {
         self.evaluate(expression, &|id| self.read(frame, id))
     }
 
-    fn evaluate(
+    pub(crate) fn evaluate(
         &self,
         expression: &Expression,
         read: &impl Fn(Symbol) -> Result<Value, FailureKind>,
@@ -780,7 +789,7 @@ impl<'a> Machine<'a> {
         Ok(())
     }
 
-    fn external(
+    pub(crate) fn external(
         &mut self,
         function: Symbol,
         arguments: Vec<Value>,

@@ -61,6 +61,7 @@ pub(crate) struct Metrics {
     frame_locals: usize,
     dataflow_steps: usize,
     template_hits: usize,
+    replay_hits: usize,
     functions_before_sharing: usize,
     slots_before_sharing: usize,
     functions: usize,
@@ -250,7 +251,7 @@ pub(crate) fn compile(
                 .map(bound.base, bound.bytes.clone(), Permissions::READ_EXECUTE)?;
         }
     }
-    let environment = crate::stage::Environment::for_translation(cpu, &effects, trace);
+    let mut environment = crate::stage::Environment::for_translation(cpu, &effects, trace);
     metrics.analysis_us = start.elapsed().as_micros();
     metrics.analysis_peak_rss_kib = peak_rss_kib();
     let mut root = crate::direct::compile_with_entries(&batch.program, &batch.entries, trace)?;
@@ -339,6 +340,7 @@ pub(crate) fn compile(
     output.flush(&mut batch, &mut metrics)?;
     metrics.accepted = output.owners.len();
     metrics.template_hits = batch.hits;
+    metrics.replay_hits = environment.replay_hits;
     metrics.discovery_us = discovery.as_micros();
     metrics.functions_before_sharing = batch.functions;
     metrics.slots_before_sharing = batch.slots;

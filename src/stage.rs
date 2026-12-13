@@ -1,11 +1,12 @@
 //! A guarded constant prefix of an instruction's model execution. Dynamic
 //! inputs suspend evaluation at an exact model instruction boundary.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use crate::execute::{Failure, FailureKind};
-use crate::memory::{Access, MemoryEvent};
+use crate::memory::{Access, Memory, MemoryEvent};
 use crate::model::{Instruction, ModelError, Program, Symbol, Type};
+use crate::replay::Plan;
 use crate::runtime::X86;
 use crate::value::Value;
 
@@ -99,27 +100,27 @@ impl State {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Local {
     pub symbol: Symbol,
     pub ty: Type,
     pub value: Value,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
     pub function: Symbol,
     pub pc: usize,
     pub locals: Vec<Local>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fetch {
     pub address: u64,
     pub bytes: Vec<u8>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub address: u64,
     pub model_steps: u64,
@@ -138,16 +139,41 @@ pub fn instruction(cpu: X86<'_>, address: u64) -> Result<Option<Entry>, Failure>
     Environment::new(cpu).instruction(address)
 }
 
+enum Cached {
+    Seen,
+    Ready(Box<Plan>),
+    Unsupported,
+}
+
 pub(crate) struct Environment<'a> {
     cpu: X86<'a>,
     state: State,
     thread_inputs: BTreeMap<Symbol, Value>,
+    bitness: Option<u32>,
+    plans: VecDeque<(Vec<u8>, Cached)>,
+    pub replay_hits: usize,
 }
 
 impl<'a> Environment<'a> {
     pub fn for_translation(cpu: X86<'a>, effects: &crate::effects::Analysis, trace: bool) -> Self {
         let mut environment = Self::new(cpu);
         if !trace {
+            // Ask Sail for the decoder mode once. The result only selects a
+            // grouping heuristic. Models without this query use ordinary staging.
+            if let Ok(Value::Enum { member, .. }) = environment
+                .cpu
+                .machine
+                .clone()
+                .call_checked("x86_operation_mode", vec![Value::Unit])
+            {
+                environment.bitness = Some(
+                    if environment.cpu.machine.program.find("Mode_64bit") == Some(member) {
+                        64
+                    } else {
+                        32
+                    },
+                );
+            }
             let signatures = &environment.cpu.machine.program.signatures;
             let diagnostics = Arc::get_mut(&mut environment.state.diagnostics).unwrap();
             for (&id, effect) in &effects.effects {
@@ -182,22 +208,67 @@ impl<'a> Environment<'a> {
             cpu,
             state,
             thread_inputs,
+            bitness: None,
+            plans: VecDeque::new(),
+            replay_hits: 0,
         }
     }
 
-    pub fn instruction(&self, address: u64) -> Result<Option<Entry>, Failure> {
-        let Some(mut dynamic) =
-            instruction_inner(self.cpu.clone(), self.state.clone(), address, true)?
+    pub fn instruction(&mut self, address: u64) -> Result<Option<Entry>, Failure> {
+        let key = self
+            .bitness
+            .and_then(|bits| header(&self.cpu.machine.memory, address, bits));
+        let mut path = None;
+        if let Some(key) = &key {
+            // Record the second occurrence. Unique instructions pay no path
+            // construction cost. Keep hot plans across unit boundaries.
+            if let Some(index) = self
+                .plans
+                .iter()
+                .position(|(candidate, _)| candidate == key)
+            {
+                let cached = self.plans.remove(index).unwrap();
+                self.plans.push_front(cached);
+                match &self.plans[0].1 {
+                    Cached::Ready(plan) => {
+                        if let Some(entry) = plan.replay(self.cpu.clone(), address) {
+                            self.replay_hits += 1;
+                            return Ok(Some(entry));
+                        }
+                    }
+                    Cached::Seen => path = Some(Vec::new()),
+                    Cached::Unsupported => {}
+                }
+            } else {
+                if self.plans.len() == 64 {
+                    self.plans.pop_back();
+                }
+                self.plans.push_front((key.clone(), Cached::Seen));
+            }
+        }
+        let Some(mut dynamic) = instruction_inner(
+            self.cpu.clone(),
+            self.state.clone(),
+            address,
+            true,
+            &mut path,
+        )?
         else {
             return Ok(None);
         };
         if dynamic.fetches.is_empty() {
             // Discover code bytes only if thread state suspended the prefix before fetch.
-            let Some(discovered) =
-                instruction_inner(self.cpu.clone(), self.state.clone(), address, false)?
+            let Some(discovered) = instruction_inner(
+                self.cpu.clone(),
+                self.state.clone(),
+                address,
+                false,
+                &mut None,
+            )?
             else {
                 return Ok(None);
             };
+            path = None;
             dynamic.model_steps += discovered.model_steps;
             dynamic.fetches = discovered.fetches;
         }
@@ -206,6 +277,13 @@ impl<'a> Environment<'a> {
                 *input = value.clone();
             }
             dynamic.configuration.insert(symbol, value.clone());
+        }
+        if let (Some(key), Some(path)) = (key, path) {
+            self.plans[0].1 =
+                match Plan::compile(&self.cpu, &self.state, &path, &dynamic, key.len()) {
+                    Some(plan) => Cached::Ready(Box::new(plan)),
+                    None => Cached::Unsupported,
+                };
         }
         Ok(Some(dynamic))
     }
@@ -216,6 +294,7 @@ fn instruction_inner(
     mut state: State,
     address: u64,
     dynamic_threads: bool,
+    path: &mut Option<Vec<(Symbol, usize)>>,
 ) -> Result<Option<Entry>, Failure> {
     cpu.configure("rip", address.into())?;
     cpu.machine.memory.events.clear();
@@ -241,46 +320,27 @@ fn instruction_inner(
     }
     cpu.machine.limits.instructions = 100_000;
     let start = cpu.machine.instructions_executed;
+    cpu.machine.path = path.take();
     match cpu.step() {
-        Ok(()) => {}
+        Ok(())
+        | Err(Failure {
+            kind: FailureKind::Suspended,
+            ..
+        }) => {
+            *path = cpu.machine.path.take();
+        }
         Err(Failure {
-            kind:
-                FailureKind::Suspended | FailureKind::Limit(_) | FailureKind::ArchitecturalFault(_),
+            kind: FailureKind::Limit(_) | FailureKind::ArchitecturalFault(_),
             ..
         }) => {}
         Err(_) => return Ok(None),
     }
-    let fetches: Vec<_> = cpu
-        .machine
-        .memory
-        .events
-        .iter()
-        .filter_map(|event| match event {
-            MemoryEvent::Read {
-                address,
-                bytes,
-                access: Access::Execute,
-            } => Some(Fetch {
-                address: *address,
-                bytes: bytes.clone(),
-            }),
-            _ => None,
-        })
-        .collect();
+    let fetches = fetches(&cpu.machine.memory);
     if fetches.is_empty() && !dynamic_threads {
         return Ok(None);
     }
     let state = cpu.machine.staging.take().unwrap().into_inner();
-    let mut code = BTreeMap::new();
-    for offset in 0..64 {
-        let Some(current) = address.checked_add(offset) else {
-            break;
-        };
-        let Ok(bytes) = cpu.machine.memory.fetch(current, 1) else {
-            break;
-        };
-        code.insert(current, bytes[0]);
-    }
+    let code = snapshot(&cpu.machine.memory, address);
     let inputs = state.inputs;
     let writes = state
         .writes
@@ -313,4 +373,129 @@ fn instruction_inner(
         configuration,
         code,
     }))
+}
+
+/// Group similar prefixes without trusting the host decoder. All bytes folded
+/// by a plan are checked at the addresses selected by the Sail model.
+fn header(memory: &Memory, address: u64, bitness: u32) -> Option<Vec<u8>> {
+    let mut bytes = memory.code_window(address, 15);
+    let mut decoder = iced_x86::Decoder::new(bitness, &bytes, iced_x86::DecoderOptions::NONE);
+    let instruction = decoder.decode();
+    if instruction.is_invalid() {
+        return None;
+    }
+    let offsets = decoder.get_constant_offsets(&instruction);
+    let length = [
+        offsets.displacement_offset(),
+        offsets.immediate_offset(),
+        offsets.immediate_offset2(),
+    ]
+    .into_iter()
+    .filter(|&offset| offset > 0)
+    .min()
+    .unwrap_or(instruction.len());
+    bytes.truncate(length);
+    Some(bytes)
+}
+
+pub(crate) fn snapshot(memory: &Memory, address: u64) -> BTreeMap<u64, u8> {
+    memory
+        .code_window(address, 64)
+        .into_iter()
+        .enumerate()
+        .map(|(i, byte)| (address + i as u64, byte))
+        .collect()
+}
+
+pub(crate) fn fetches(memory: &Memory) -> Vec<Fetch> {
+    memory
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            MemoryEvent::Read {
+                address,
+                bytes,
+                access: Access::Execute,
+            } => Some(Fetch {
+                address: *address,
+                bytes: bytes.clone(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::effects::Analysis;
+    use crate::memory::Permissions;
+
+    #[test]
+    fn replay_matches_independent_staging_for_operands_branches_and_fetch_boundaries() {
+        let model =
+            Program::parse(&std::fs::read_to_string("build/model/x86.ir").unwrap()).unwrap();
+        let effects = Analysis::compute(&model);
+        for wide in [false, true] {
+            let mut cpu = if wide {
+                X86::user64(&model)
+            } else {
+                X86::user32(&model)
+            }
+            .unwrap();
+            let mut addresses = Vec::new();
+            let start = if wide { 0x1_0000_0000 } else { 0x10000 };
+            let mut map = |code: &[u8], split: usize, executable: bool| {
+                let pc = start + addresses.len() as u64 * 0x101;
+                cpu.machine
+                    .memory
+                    .map(pc, code[..split].to_vec(), Permissions::READ_EXECUTE)
+                    .unwrap();
+                if split != code.len() {
+                    let permissions = if executable {
+                        Permissions::READ_EXECUTE
+                    } else {
+                        Permissions::READ_WRITE
+                    };
+                    cpu.machine
+                        .memory
+                        .map(pc + split as u64, code[split..].to_vec(), permissions)
+                        .unwrap();
+                }
+                addresses.push(pc);
+            };
+            for i in [0, 1, 127, 128, 254, 255] {
+                for code in [
+                    &[0xb8, i, 0, 0, 0x81][..],
+                    &[0x8b, 0x43, i],
+                    &[0x75, i],
+                    &[0x83, 0xc0, i],
+                    &[0x89, 0xd0],
+                    &[0xe9, i, 0xff, 0xff, 0xff],
+                ] {
+                    map(code, 1, true);
+                }
+            }
+            // Unavailable trailing bytes must never come from a previous entry.
+            map(&[0xb8, 1, 2, 3, 4], 4, false);
+            map(&[0xb8, 1, 2, 3], 4, true);
+            let mut reference = Environment::for_translation(cpu.clone(), &effects, false);
+            reference.bitness = None;
+            let mut cached = Environment::for_translation(cpu.clone(), &effects, false);
+            let mut trace = Environment::for_translation(cpu, &effects, true);
+            for &pc in &addresses {
+                let expected = reference.instruction(pc).unwrap();
+                let mut actual = cached.instruction(pc).unwrap();
+                if let (Some(left), Some(right)) = (&mut actual, &expected) {
+                    left.model_steps = right.model_steps;
+                }
+                assert_eq!(actual, expected, "PC {pc:#x}");
+            }
+            assert!(cached.replay_hits >= 12);
+            for &pc in &addresses[..18] {
+                trace.instruction(pc).unwrap();
+            }
+            assert_eq!(trace.replay_hits, 0);
+        }
+    }
 }

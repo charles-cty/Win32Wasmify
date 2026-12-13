@@ -244,7 +244,7 @@ impl Compiler {
             crate::memory::Permissions::READ_EXECUTE,
         )?;
         let mut entries = BTreeMap::new();
-        let environment =
+        let mut environment =
             crate::stage::Environment::for_translation(cpu, &self.effects, request.trace);
         let entry = environment.instruction(address)?
             .ok_or_else(|| format!("Instruction at {address:#x} is outside the model execution profile (bytes {:02x?})", &request.code[..request.code_length.min(15)]))?;

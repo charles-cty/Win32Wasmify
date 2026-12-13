@@ -266,6 +266,26 @@ impl Memory {
         self.read_access(address, length, false)
     }
 
+    /// A speculative code window must not generate architectural fetch events.
+    pub(crate) fn code_window(&self, address: u64, limit: usize) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(limit);
+        while bytes.len() < limit {
+            let Some(pc) = address.checked_add(bytes.len() as u64) else {
+                break;
+            };
+            let Some((start, mapping)) = self.mapping(pc) else {
+                break;
+            };
+            if !mapping.permissions.execute {
+                break;
+            }
+            let length = (mapping.end - pc).min((limit - bytes.len()) as u64) as usize;
+            let offset = mapping.offset + (pc - start) as usize;
+            bytes.extend_from_slice(&self.backings[mapping.backing].bytes[offset..offset + length]);
+        }
+        bytes
+    }
+
     pub fn fetch(&mut self, address: u64, length: usize) -> Result<Vec<u8>, MemoryError> {
         self.read_access(address, length, true)
     }
