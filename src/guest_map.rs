@@ -23,6 +23,7 @@ pub(crate) struct Index {
     output: BufWriter<File>,
     bits: u32,
     templates: BTreeMap<usize, Effects>,
+    images: Vec<(u64, u64)>,
 }
 
 impl Index {
@@ -33,6 +34,19 @@ impl Index {
         profile: crate::backend::Profile,
         origin: Value,
     ) -> Result<Self> {
+        let images = origin["images"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|image| {
+                let base = u64::from_str_radix(
+                    image["base"].as_str().unwrap().trim_start_matches("0x"),
+                    16,
+                )
+                .unwrap();
+                (base, image["length"].as_u64().unwrap())
+            })
+            .collect();
         let mut output = BufWriter::new(File::create(dir.join("guest-map.jsonl"))?);
         writeln!(
             output,
@@ -45,6 +59,7 @@ impl Index {
             output,
             bits,
             templates: BTreeMap::new(),
+            images,
         })
     }
 
@@ -86,12 +101,28 @@ impl Index {
                 analysis.effects[&entry.function].clone()
             };
             let pc = entry.address;
+            let image = self
+                .images
+                .iter()
+                .enumerate()
+                .find_map(|(i, &(base, length))| {
+                    let rva = pc.checked_sub(base)?;
+                    (rva < length).then(|| json!({"index":i,"rva":format!("{rva:#x}")}))
+                });
             let mut reads = effect.reads_state.clone();
             reads.extend(entry.register);
             let mut writes = effect.writes_state.clone();
             writes.extend(entry.writes.keys().copied());
             let names = |ids: &std::collections::BTreeSet<_>| {
-                ids.iter().map(|&id| p.decoded_name(id)).collect::<Vec<_>>()
+                ids.iter()
+                    .map(|&id| {
+                        if p.name(id).starts_with('z') {
+                            p.decoded_name(id)
+                        } else {
+                            p.name(id).to_owned()
+                        }
+                    })
+                    .collect::<Vec<_>>()
             };
             let guard = entry
                 .fetches
@@ -107,7 +138,7 @@ impl Index {
                 .map(|v| v.to_json(p))
                 .collect::<Vec<_>>();
             let anchor = unit.map(|u| entry.template.map_or(u, |t| t.unit));
-            let record = json!({"kind":"site","pc":format!("{pc:#x}"),"implementation":locations.get(&pc).cloned().unwrap_or_else(||json!({"export":"w32w_code_enter"})),
+            let record = json!({"kind":"site","image":image,"pc":format!("{pc:#x}"),"implementation":locations.get(&pc).cloned().unwrap_or_else(||json!({"export":"w32w_code_enter"})),
                 "ir":{"unit":anchor,"function":entry.function.0},"template":template,
                 "operands":operands,"register":entry.register.map(|r|p.decoded_name(r)),
                 "guard":{"execute":guard,"inputs":entry.inputs},"staged_writes":entry.writes,

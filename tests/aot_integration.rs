@@ -317,3 +317,65 @@ fn recoverable_region_has_checked_interior_boundaries() {
     );
     fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn checked_memory_region_and_indirect_exit() {
+    let directory = PathBuf::from(format!("build/integration/five-{}", std::process::id()));
+    let model = Program::parse(&fs::read_to_string("build/model/x86.ir").unwrap()).unwrap();
+    let mut bytes = fs::read("build/fixtures/image32.exe").unwrap();
+    let image = Image::parse(bytes.clone()).unwrap();
+    let text = image.sections.iter().find(|s| s.name == ".text").unwrap();
+    let start = (text.file_offset + image.entry_rva - text.rva) as usize;
+    let code = [
+        0x8b, 6, 0x83, 0xc0, 7, 0x39, 0xc8, 0x72, 7, 0xff, 0xe2, 0x90, 0x90, 0x90, 0x90, 0x90, 0xc3,
+    ];
+    bytes[start..start + code.len()].copy_from_slice(&code);
+    emit_process(
+        &model,
+        &Image::parse(bytes).unwrap(),
+        image.preferred_base,
+        Inputs {
+            executable_name: "image32.exe",
+            libraries: &[],
+            resources: &[],
+        },
+        &directory,
+        EmitOptions {
+            profile: Profile::Standard32,
+            hints: &Hints::default(),
+            trace: false,
+            budget: Budget {
+                entries: 6,
+                fuse: true,
+                fuse_memory: true,
+                ..Budget::default()
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(json(directory.join("translation.json"))["fused_regions"], 1);
+    let records: Vec<Value> = fs::read_to_string(directory.join("guest-map.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let site = |pc: &str| records.iter().find(|r| r["pc"] == pc).unwrap();
+    let branch = site("0x401007");
+    assert_eq!(branch["image"]["rva"], "0x1007");
+    assert_eq!(branch["successors"][0]["to"], "0x401009");
+    assert_eq!(branch["successors"][1]["to"], "0x401010");
+    assert_eq!(site("0x401009")["successors"][0]["register"], "EDX");
+    assert_eq!(site("0x401000")["residual_effects"]["reads_memory"], true);
+    fs::copy("tests/direct/five.zig", directory.join("check.zig")).unwrap();
+    let output = Command::new("zig")
+        .current_dir(&directory)
+        .args(["test", "check.zig"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::remove_dir_all(directory).unwrap();
+}
