@@ -12,3 +12,9 @@ export fn w32w_application_abi() u64 {
 export fn w32w_reserve(bytes: usize, alignment: usize) usize {
     return contract.reserve(bytes, alignment);
 }
+
+// Slots are stable for the lifetime of this Store. Publication follows ABI
+// validation, relocation and module initialization.
+export fn w32w_register_slot(context: *model.Context, pc: u64, slot: u32) void {
+    contract.register(context, pc, slot);
+}

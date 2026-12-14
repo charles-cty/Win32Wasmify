@@ -30,7 +30,7 @@ try {
     assert.equal(host.instance.exports.run(5n,7,0),12n);
     assert.equal(host.instance.exports.run(6n,7,0),13n);
     assert.equal(host.stats.requests,1);
-    assert.equal(host.stats.hits,1);
+    assert.equal(host.stats.probes,1);
 } finally { host.close(); }
 JS
 grep -q 'simulated multi-entry optimizer failure' "$dir"/cache/*/batch-failure.txt

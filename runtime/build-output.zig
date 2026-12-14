@@ -42,7 +42,7 @@ pub fn build(b: *std.Build) void {
         const link = b.addSystemCommand(&.{ b.option([]const u8, "wasm-ld", "Wasm LLD executable") orelse "wasm-ld", "-m", "wasm64", "--no-entry", "--global-base=65536", "-z", b.fmt("stack-size={d}", .{stack_bytes}), "--shared-memory", "--import-memory=wani_v6,memory", "--export-memory", "--max-memory=268500992", "--export=wani_main", "--export=translation_failure", "--export=translation_imports", "--export=translation_fused_steps", "--export=translation_model_steps", "--export=translation_tls_callbacks", "--export=translation_dll_calls", "--export=translation_loader_status", "--export=__stack_pointer" });
         link.addArgs(&.{ "--export=translation_pc", "--export=translation_fault_address", "--export=translation_exception_code", "--export=translation_exception_address", "--export=translation_exception_parameter" });
         if (strip) link.addArg("--strip-all");
-        link.addArgs(&.{ "--export-table", "--table-base=2", "--growable-table", "--export=w32w_application_abi", "--export=w32w_reserve", "--export=w32w_current_pc" });
+        link.addArgs(&.{ "--export-table", "--table-base=2", "--growable-table", "--export=w32w_application_abi", "--export=w32w_register_slot", "--export=w32w_reserve", "--export=w32w_current_pc" });
         link.addFileArg(object.getEmittedBin());
         for (units) |path| link.addFileArg(path);
         if (profile.uses_sdk) {
@@ -54,7 +54,7 @@ pub fn build(b: *std.Build) void {
         const output = link.addOutputFileArg("program.wasm");
         installOptimized(b, output, !strip);
     } else {
-        const link = b.addSystemCommand(&.{ b.option([]const u8, "wasm-ld", "Wasm LLD executable") orelse "wasm-ld", "-m", "wasm32", "--no-entry", "--global-base=65536", "-z", b.fmt("stack-size={d}", .{stack_bytes}), "--export-memory", "--export-table", "--growable-table", "--export=__stack_pointer", "--export=wani_main", "--export=translation_failure", "--export=translation_imports", "--export=translation_fused_steps", "--export=translation_model_steps", "--export=translation_tls_callbacks", "--export=translation_dll_calls", "--export=translation_loader_status", "--export=w32w_application_abi", "--export=w32w_reserve", "--export=w32w_current_pc" });
+        const link = b.addSystemCommand(&.{ b.option([]const u8, "wasm-ld", "Wasm LLD executable") orelse "wasm-ld", "-m", "wasm32", "--no-entry", "--global-base=65536", "-z", b.fmt("stack-size={d}", .{stack_bytes}), "--export-memory", "--export-table", "--growable-table", "--export=__stack_pointer", "--export=wani_main", "--export=translation_failure", "--export=translation_imports", "--export=translation_fused_steps", "--export=translation_model_steps", "--export=translation_tls_callbacks", "--export=translation_dll_calls", "--export=translation_loader_status", "--export=w32w_application_abi", "--export=w32w_register_slot", "--export=w32w_reserve", "--export=w32w_current_pc" });
         link.addArgs(&.{ "--export=translation_pc", "--export=translation_fault_address", "--export=translation_exception_code", "--export=translation_exception_address", "--export=translation_exception_parameter" });
         if (strip) link.addArg("--strip-all");
         link.addFileArg(object.getEmittedBin());

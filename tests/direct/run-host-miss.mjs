@@ -9,10 +9,11 @@ for (const value of [0n, 0x7fffffffffffffffn, 0xfffffffffffffff9n, 0xfffffffffff
 }
 assert.equal(runtime.compilations, 1);
 assert.equal(runtime.stats.requests, 1);
-assert.equal(runtime.stats.hits, 3);
+const slots = !process.env.W32W_DISABLE_SLOTS;
+assert.equal(runtime.stats.hits, slots ? 0 : 3);
 const warm = runtime.stats;
 for (let i = 0n; i < 1000n; i++) assert.equal(runtime.instance.exports.run(i, 7, 0), i + 7n);
-assert.deepEqual(runtime.stats, { ...warm, probes: warm.probes + 1000, hits: warm.hits + 1000 });
+assert.deepEqual(runtime.stats, slots ? warm : { ...warm, probes: warm.probes + 1000, hits: warm.hits + 1000 });
 for (const value of [0n, 0x7fffffffffffffffn, 0xfffffffffffffff9n, 0xffffffffffffffffn]) {
     assert.equal(BigInt.asUintN(64, runtime.instance.exports.run(value, -3, 0)), BigInt.asUintN(64, value - 3n));
     assert.equal(runtime.instance.exports.status(), 0);

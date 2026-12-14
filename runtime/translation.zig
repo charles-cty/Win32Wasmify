@@ -8,7 +8,7 @@ extern "wani_v6" fn translate(ctx: *model.Context, request: [*]const u8, bytes: 
 pub fn fingerprint() u64 {
     return comptime contract: {
         @setEvalBranchQuota(2_000_000);
-        var result: u64 = 0x5733325700000004 ^ @as(u64, @intFromBool(model.trace_enabled));
+        var result: u64 = 0x5733325700000006 ^ @as(u64, @intFromBool(model.trace_enabled));
         const sources = model.model_identity ++ @import("builtin").zig_version_string ++
             @embedFile("support.zig") ++ @embedFile("number.zig") ++ @embedFile("memory.zig") ++
             @embedFile("translation.zig");
@@ -25,7 +25,32 @@ pub fn fingerprint() u64 {
     };
 }
 
+// Standard instances own their memory. Shared-memory workers must never
+// exchange table indices across Stores, even for identical guest bytes.
+var instance_cache: rt.EntryCache = .{};
+fn cache(ctx: *model.Context) *rt.EntryCache {
+    return if (@sizeOf(usize) == 4) &instance_cache else &ctx.entry_cache;
+}
+pub fn register(ctx: *model.Context, pc: u64, slot: u32) void {
+    if (slot != 0) cache(ctx).promote(pc, slot);
+}
+
+fn local(ctx: *model.Context, pc: u64) rt.Error!bool {
+    const entries = cache(ctx);
+    const Enter = *const fn (*model.Context, u64) callconv(.c) u32;
+    for (entries.bucket(pc), 0..) |way, index| {
+        if (way.slot == 0 or way.pc != pc) continue;
+        const enter: Enter = @ptrFromInt(way.slot);
+        if (try rt.entryResult(enter(ctx, pc))) {
+            if (index != 0) entries.promote(pc, way.slot);
+            return true;
+        }
+    }
+    return false;
+}
+
 pub fn resolve(ctx: *model.Context, address: u64) rt.Error!void {
+    if (try local(ctx, address)) return;
     if (try rt.entryResult(try_registered(ctx, address))) return;
     var code: [128]u16 = @splat(0);
     var first: [1]u8 = undefined;

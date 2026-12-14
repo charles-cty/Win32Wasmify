@@ -107,3 +107,15 @@ last application run's step counters where available. A hit includes an
 accepted entry that reports a guest fault. The probe still crosses the host
 boundary. The service cache and in-session registered modules have different
 lifetimes. See [region experiments](regions.md) for checks and limitations.
+
+### In-instance entry cache
+
+After relocation and ABI validation, each module can occupy one append-only
+function table slot. The host publishes the slot for all its PCs through
+`w32w_register_slot`. A four-way cache retains up to 256 PC/slot pairs.
+Each call still checks the entry's static assumptions. Rejection tries the
+next candidate, while success or a fault completes the attempt. A local hit
+bypasses both translation imports and does not increment host probe counters.
+Slot exhaustion leaves the host registry usable. Set `W32W_DISABLE_SLOTS=1`
+on Node to exercise that fallback. Native64 keeps indices in the executing
+context because distinct workers have distinct Wasm tables.

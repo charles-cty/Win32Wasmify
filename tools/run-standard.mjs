@@ -98,8 +98,15 @@ export function instantiate(application, { compiler, model, cache }) {
         code.exports.__wasm_call_ctors?.();
         const count = code.exports.w32w_code_count();
         if (count < 1 || count > 16) throw new Error("Invalid code-module entry count");
+        const publish = process.env.W32W_DISABLE_SLOTS ? undefined : instance.exports.w32w_register_slot;
+        let slot = 0;
+        if (publish) {
+            try { slot = table.grow(1, code.exports.w32w_code_enter); }
+            catch (error) { if (!(error instanceof RangeError)) throw error; }
+        }
         for (let index = 0; index < count; index++) {
             const key = BigInt.asUintN(64, code.exports.w32w_code_address(index));
+            if (slot) publish(context, key, slot);
             modules.set(key, [...(modules.get(key) ?? []), code]);
         }
         compilations++;

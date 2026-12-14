@@ -29,6 +29,22 @@ pub fn statusError(status: u32) Error {
     return model_errors[status - 1];
 }
 
+pub const EntryCache = struct {
+    const Way = struct { pc: u64 = 0, slot: u32 = 0 };
+    sets: [64][4]Way = @splat(@splat(.{})),
+
+    pub fn bucket(self: *EntryCache, pc: u64) *[4]Way {
+        return &self.sets[@as(usize, @intCast((pc ^ (pc >> 12)) & 63))];
+    }
+    pub fn promote(self: *EntryCache, pc: u64, slot: u32) void {
+        const ways = self.bucket(pc);
+        var i: usize = 0;
+        while (i < ways.len - 1 and (ways[i].slot != slot or ways[i].pc != pc)) i += 1;
+        while (i > 0) : (i -= 1) ways[i] = ways[i - 1];
+        ways[0] = .{ .pc = pc, .slot = slot };
+    }
+};
+
 pub fn Context(comptime State: type) type {
     const fields = std.meta.fields(State);
     return struct {
@@ -42,6 +58,7 @@ pub fn Context(comptime State: type) type {
         // Callbacks retain hardware side effects; register checkpoints do not
         // roll this thread state back. Each new machine starts with defaults.
         floating: FloatState = .{},
+        entry_cache: EntryCache = .{},
         last_message: []const u8 = "",
         events: std.ArrayList([]const u8) = .empty,
         pub fn init(allocator: std.mem.Allocator) Self {

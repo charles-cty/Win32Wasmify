@@ -371,6 +371,7 @@ fn instruction_specialization_preserves_dynamic_registers_without_a_decoder() {
                 "--export=run_block",
                 "--export=probe",
                 "--export=w32w_application_abi",
+                "--export=w32w_register_slot",
                 "--export=w32w_reserve",
                 "--export=__stack_pointer",
                 "--export-table",
