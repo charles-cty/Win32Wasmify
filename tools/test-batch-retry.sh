@@ -20,11 +20,11 @@ done
 exec "$REAL_OPT" "$@"
 SH
 chmod +x "$dir/wasm-opt"
-PATH="$dir:$PATH" node --input-type=module - "$dir/cache" <<'JS'
+W32W_EXECUTION="$dir/execution.json" PATH="$dir:$PATH" node --input-type=module - "$dir/cache" <<'JS'
 import { instantiate } from "./tools/run-standard.mjs";
 import assert from "node:assert/strict";
 const host = instantiate("build/host-translation/application.wasm", {
-    compiler:"target/release/win32wasmify",model:"build/model/x86.ir",cache:process.argv[2],
+    compiler:process.env.W32W_COMPILER ?? "target/release/win32wasmify",model:"build/model/x86.ir",cache:process.argv[2],
 });
 try {
     assert.equal(host.instance.exports.run(5n,7,0),12n);
@@ -36,3 +36,12 @@ JS
 grep -q 'simulated multi-entry optimizer failure' "$dir"/cache/*/batch-failure.txt
 test -z "$(find "$dir/cache" -name rejected-batch -o -name 'pending-*')"
 python3 tools/guest-map.py "$dir"/cache/*/guest-map.jsonl
+python3 - "$dir/execution.json" <<'PYTHON'
+import hashlib,json,sys
+from pathlib import Path
+session=json.loads(Path(sys.argv[1]).read_text())
+assert hashlib.sha256(Path(session["application"]).read_bytes()).hexdigest()==session["applicationSha256"]
+record,=session["publications"]
+assert record["requested"] in record["entries"]
+assert hashlib.sha256(Path(record["module"]).read_bytes()).hexdigest()==record["sha256"]
+PYTHON

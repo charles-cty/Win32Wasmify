@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { Worker } from "node:worker_threads";
 
 function unsigned(bytes, cursor) {
@@ -39,6 +40,8 @@ export function instantiate(application, { compiler, model, cache }) {
     let instance;
     let compilations = 0;
     const loadedModules = [];
+    const publications = [];
+    const digest = data => createHash("sha256").update(data).digest("hex");
     const stats = { probes: 0, hits: 0, requests: 0, requestBytes: 0, snapshotBytes: 0, loaded: 0, cacheHits: 0, compiled: 0 };
     const try_registered = (context, pc) => {
         stats.probes++;
@@ -76,7 +79,8 @@ export function instantiate(application, { compiler, model, cache }) {
         if (Atomics.load(control, 0) !== 1) throw new Error(reply);
         const response = JSON.parse(reply);
         if (response.error) throw new Error(response.error);
-        const module = new WebAssembly.Module(readFileSync(response.module));
+        const binary = readFileSync(response.module);
+        const module = new WebAssembly.Module(binary);
         const allocation = layout(module);
         const dataBase = instance.exports.w32w_reserve(Math.max(1, allocation.memoryBytes), 2 ** allocation.memoryAlignment);
         if (dataBase === 0) throw new Error("Cannot allocate code-module data");
@@ -104,28 +108,35 @@ export function instantiate(application, { compiler, model, cache }) {
             try { slot = table.grow(1, code.exports.w32w_code_enter); }
             catch (error) { if (!(error instanceof RangeError)) throw error; }
         }
+        const entries = [];
         for (let index = 0; index < count; index++) {
             const key = BigInt.asUintN(64, code.exports.w32w_code_address(index));
+            entries.push("0x" + key.toString(16));
             if (slot) publish(context, key, slot);
             modules.set(key, [...(modules.get(key) ?? []), code]);
         }
         compilations++;
         stats.loaded++;
         loadedModules.push(response.module);
+        if (process.env.W32W_EXECUTION) publications.push({
+            module: response.module, sha256: digest(binary), entries,
+            requested: "0x" + address.toString(16), cacheHit: !!response.cache_hit,
+        });
         if (response.cache_hit) stats.cacheHits++;
         else stats.compiled++;
         const status = code.exports.w32w_code_enter(context, address);
         if (status === 1) throw new Error("Newly compiled instruction failed its validity guard");
         return status;
     };
-    const app = new WebAssembly.Module(readFileSync(application));
+    const applicationBytes = readFileSync(application);
+    const app = new WebAssembly.Module(applicationBytes);
     const legacy = !WebAssembly.Module.imports(app).some(i => i.module === "wani_v6" && i.name === "try_registered");
     instance = new WebAssembly.Instance(app, { wani_v6: { translate, try_registered } });
     return { instance, get stats() { return { ...stats }; }, close() {
         service.postMessage({ close: true });
         if (process.env.W32W_EXECUTION) {
             writeFileSync(process.env.W32W_EXECUTION, JSON.stringify({
-                schema: 1, application, ...stats, loadedModules,
+                schema: 1, application, applicationSha256: digest(applicationBytes), ...stats, loadedModules, publications,
                 lastModelSteps: instance.exports.translation_model_steps?.().toString(),
                 lastFusedSteps: instance.exports.translation_fused_steps?.().toString(),
             }, null, 2) + "\n");

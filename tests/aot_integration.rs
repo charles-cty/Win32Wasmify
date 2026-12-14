@@ -362,6 +362,9 @@ fn checked_memory_region_and_indirect_exit() {
     let site = |pc: &str| records.iter().find(|r| r["pc"] == pc).unwrap();
     let branch = site("0x401007");
     assert_eq!(branch["image"]["rva"], "0x1007");
+    assert_eq!(branch["successors"][0]["when"], "CF == 0");
+    assert_eq!(branch["successors"][1]["when"], "CF == 1");
+    assert_eq!(branch["successors"][1]["evidence"], "proven");
     assert_eq!(branch["successors"][0]["to"], "0x401009");
     assert_eq!(branch["successors"][1]["to"], "0x401010");
     assert_eq!(site("0x401009")["successors"][0]["register"], "EDX");

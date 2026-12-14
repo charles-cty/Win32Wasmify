@@ -62,11 +62,19 @@ contain ordered typed instructions. Region records identify canonical
 recovery boundaries. The reader validates references and dynamic module
 hashes. Pass `--pc 0x401007` and one or more indexes to print matching sites.
 
-Decoder successors carry suggested evidence. The reader keeps unknown
+Decoder successors carry suggested evidence. An independent check for
+unprefixed JB rel8 verifies the guarded opcode and signed displacement,
+both non-wrapping addresses in the low 4 GiB and agreement with the decoder.
+Only these two normal successors have ISA proof records under the flat
+profile. This scope excludes faults and says nothing about whether the
+generated code implements the ISA correctly. The reader keeps unknown
 targets even when direct edges are available. An incomplete guard can
 leave the instruction undecodable. Consult the residual operations for
-dynamic fetches and calls. The index does not prove closed coverage. Session output currently records module
-paths, so archive dynamic indexes and code.wasm together before eviction.
+dynamic fetches and calls. The index does not prove closed coverage. The Node session report
+(`W32W_EXECUTION`) records the application SHA-256 and an ordered
+`publications` array with module paths, hashes, requested PC, all registered
+entries and disk cache status. Archive indexes and Wasm together before
+eviction. Publication order alone does not establish execution of a site.
 
 ## Measurements on 2026-12-14
 

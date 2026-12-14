@@ -190,10 +190,68 @@ fn edges(bits: u32, pc: u64, bytes: &[u8]) -> Value {
             edges.push(json!({"kind":"taken","to":format!("{:#x}",i.near_branch_target()),"condition":format!("{:?}",i.condition_code()),"evidence":"suggested"}));
         }
     }
+    // Independent ISA check for unprefixed JB rel8 on normal completion.
+    // Restrict both results to the flat, non-wrapping low address range.
+    // This certificate concerns architectural successors only. It never
+    // selects executable semantics or permits elimination of another exit.
+    let certified = (|| {
+        let [0x72, displacement, ..] = bytes else {
+            return None;
+        };
+        let code = match bits {
+            32 => iced_x86::Code::Jb_rel8_32,
+            64 => iced_x86::Code::Jb_rel8_64,
+            _ => return None,
+        };
+        let next = u32::try_from(pc).ok()?.checked_add(2)?;
+        let taken = next.checked_add_signed(*displacement as i8 as i32)?;
+        (i.code() == code
+            && i.next_ip() == u64::from(next)
+            && i.near_branch_target() == u64::from(taken)
+            && edges.len() == 2)
+            .then_some(*displacement as i8)
+    })();
+    if let Some(displacement) = certified {
+        for (edge, condition) in edges.iter_mut().zip(["CF == 0", "CF == 1"]) {
+            edge["when"] = json!(condition);
+            edge["evidence"] = json!("proven");
+            edge["proof"] = json!({"rule":"Intel SDM Jcc JB rel8","scope":"flat-normal-completion",
+                "next":format!("{:#x}",pc+2),"displacement":displacement});
+        }
+    }
     let target = (!i.is_invalid()
         && matches!(i.flow_control(), IndirectBranch | IndirectCall)
         && i.op0_kind() == iced_x86::OpKind::Register)
         .then(|| format!("{:?}", i.op0_register()));
     edges.push(json!({"kind":"unknown","register":target}));
     Value::Array(edges)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::edges;
+
+    #[test]
+    fn short_branch_certificates_require_complete_nonwrapping_guards() {
+        for bits in [32, 64] {
+            let branch = edges(bits, 0x1000, &[0x72, 0xfe]);
+            assert_eq!(branch[1]["to"], "0x1000");
+            assert_eq!(branch[1]["evidence"], "proven");
+            assert_eq!(branch[2]["kind"], "unknown");
+            for (pc, bytes) in [
+                (0, &[0x72, 0x80][..]),
+                (0, &[0x72]),
+                (0, &[0x66, 0x72, 0]),
+                (0xffff_fffe, &[0x72, 1]),
+            ] {
+                assert!(
+                    edges(bits, pc, bytes)
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|e| e["evidence"] != "proven")
+                );
+            }
+        }
+    }
 }
