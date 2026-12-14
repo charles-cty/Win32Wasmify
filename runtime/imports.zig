@@ -18,6 +18,9 @@ pub const Api = enum {
     get_startup_info_a,
     get_command_line_w,
     get_command_line_a,
+    get_environment_strings_w,
+    get_environment_strings_a,
+    free_environment_strings,
     heap_allocate,
     heap_reallocate,
     heap_free,
@@ -437,6 +440,32 @@ pub const Bridge = struct {
                 }
                 return result;
             },
+            .get_environment_strings_w, .get_environment_strings_a, .free_environment_strings => {
+                try self.lockLoader();
+                defer self.unlockLoader();
+                const result = if (comptime profile.uses_sdk) try self.invokeSdk(machine, binding.sdk_id, args) else return error.Capability;
+                if (comptime @import("memory.zig").native64) {
+                    if (result != 0) {
+                        if (api == .free_environment_strings) {
+                            try machine.memory.resizeBorrow(args[0], 0, 0);
+                        } else {
+                            // Environment blocks end with an extra NUL after the last string.
+                            var units: usize = 0;
+                            if (api == .get_environment_strings_w) {
+                                const strings: [*]const u16 = @ptrFromInt(result);
+                                while (strings[units] != 0) units += wcslen(@ptrCast(strings + units)) + 1;
+                                units = (units + 1) * 2;
+                            } else {
+                                const strings: [*]const u8 = @ptrFromInt(result);
+                                while (strings[units] != 0) units += strlen(@ptrCast(strings + units)) + 1;
+                                units += 1;
+                            }
+                            try machine.memory.resizeBorrow(result, units, 0);
+                        }
+                    }
+                }
+                return result;
+            },
             .heap_allocate, .heap_reallocate, .heap_free => {
                 try self.lockLoader();
                 defer self.unlockLoader();
@@ -843,6 +872,12 @@ pub const Bridge = struct {
             }, fault.address };
         } else if (std.mem.indexOf(u8, machine.last_message, ":de") != null) {
             code = 0xc0000094;
+        } else if (std.mem.indexOf(u8, machine.last_message, ":mf") != null) {
+            const floating: v.FloatState = .{
+                .x87_status = @intCast(try machine.scalarRegister("x87_status")),
+                .x87_control = @intCast(try machine.scalarRegister("x87_control")),
+            };
+            code = floating.x87ExceptionCode() orelse return error.InvalidModel;
         } else if (std.mem.indexOf(u8, machine.last_message, ":gp") != null) {
             code = 0xc0000005;
         }

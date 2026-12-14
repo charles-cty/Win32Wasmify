@@ -15,6 +15,15 @@ pub const FloatState = extern struct {
     x87_status: u32 = 0,
     mxcsr: u32 = 0x1f80,
     address_bits: u32 = 64,
+
+    pub fn x87ExceptionCode(self: FloatState) ?u32 {
+        const pending = self.x87_status & ~self.x87_control & 0x3f;
+        const codes = [_]u32{ if (self.x87_status & 0x40 != 0) 0xc0000092 else 0xc0000090, 0xc000008d, 0xc000008e, 0xc0000091, 0xc0000093, 0xc000008f };
+        for (codes, 0..) |code, index| {
+            if (pending & (@as(u32, 1) << @intCast(index)) != 0) return code;
+        }
+        return null;
+    }
 };
 
 const model_errors = [_]Error{ error.InvalidModel, error.Capability, error.Limit, error.Assertion, error.ModelExit, error.ArchitecturalFault, error.MemoryFault, error.OutOfMemory, error.ProcessExit, error.DllInitFailed, error.ContextTransfer, error.ThreadExit };

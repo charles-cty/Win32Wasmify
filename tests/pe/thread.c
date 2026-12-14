@@ -39,6 +39,10 @@ struct Startup {
 };
 API void __stdcall GetStartupInfoW(struct Startup*);
 API void __stdcall GetStartupInfoA(struct Startup*);
+API char* __stdcall GetEnvironmentStringsA(void);
+API unsigned short* __stdcall GetEnvironmentStringsW(void);
+API int __stdcall FreeEnvironmentStringsA(char*);
+API int __stdcall FreeEnvironmentStringsW(unsigned short*);
 API const char* __stdcall GetCommandLineA(void);
 API const unsigned short* __stdcall GetCommandLineW(void);
 API void* __stdcall LoadLibraryA(const char*);
@@ -74,6 +78,8 @@ static unsigned char* heap_bytes;
 #if THREAD_MODE == 7
 static const char* command_a;
 static const unsigned short* command_w;
+static char* environment_a;
+static unsigned short* environment_w;
 static void check_command_line(void)
 {
     require(GetCommandLineA() == command_a && GetCommandLineW() == command_w);
@@ -81,6 +87,10 @@ static void check_command_line(void)
     while (command_a[a] && a < 32768) ++a;
     while (command_w[w] && w < 32768) ++w;
     require(a && a < 32768 && w && w < 32768);
+    a = 0; w = 0;
+    while (environment_a[a] && a < 65536) { while (environment_a[a] && a < 65536) ++a; ++a; }
+    while (environment_w[w] && w < 65536) { while (environment_w[w] && w < 65536) ++w; ++w; }
+    require(a < 65536 && w < 65536);
 }
 #endif
 u32 _tls_index = ~0u;
@@ -180,7 +190,9 @@ int entry(void)
 #if THREAD_MODE == 7
     command_a = GetCommandLineA();
     command_w = GetCommandLineW();
-    require(command_a && command_w);
+    environment_a = GetEnvironmentStringsA();
+    environment_w = GetEnvironmentStringsW();
+    require(command_a && command_w && environment_a && environment_w);
     check_command_line();
     void* heap = GetProcessHeap();
     void* empty = HeapAlloc(heap, 0, 0);
@@ -249,6 +261,10 @@ int entry(void)
     heap_bytes = HeapReAlloc(GetProcessHeap(), 0x18, heap_bytes, 17);
     require(heap_bytes && heap_bytes[0] == 0x91 && heap_bytes[16] == 0x37);
     require(HeapSize(GetProcessHeap(), 0, heap_bytes) == 17 && HeapFree(GetProcessHeap(), 0, heap_bytes));
+    require(FreeEnvironmentStringsA(environment_a) && FreeEnvironmentStringsW(environment_w));
+    environment_a = GetEnvironmentStringsA(); environment_w = GetEnvironmentStringsW();
+    require(environment_a && environment_w); check_command_line();
+    require(FreeEnvironmentStringsA(environment_a) && FreeEnvironmentStringsW(environment_w));
 #endif
 #if THREAD_MODE == 6
     require(critical.before == 0x9137 && critical.after == 0x7139 && CloseHandle(attempted));

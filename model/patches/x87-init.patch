@@ -2,18 +2,20 @@
 +++ b/model/registers.sail
 @@ -8,6 +8,10 @@
  register rflags : rflagsbits
-
+ 
  register rip : regtype
 +
 +// The application profile represents an empty x87 stack.
 +register x87_control : bits(16)
 +register x87_status : bits(16)
-
+ 
  // In ACL2 rgfi() is often called with a `defconst` argument.  E.g.
  //      ` (rgfi *rax*) `
 --- a/model/config.sail
 +++ b/model/config.sail
-@@ -24,4 +24,6 @@
+@@ -22,6 +22,8 @@
+     rflags = Mk_rflagsbits(get_slice_int(32, value, 0));
+     if log_register_writes then log_rflags_write()
  }
 +function clause __SetConfig("x87_control", value) = { x87_control = get_slice_int(16, value, 0) }
 +function clause __SetConfig("x87_status", value) = { x87_status = get_slice_int(16, value, 0) }
@@ -22,7 +24,51 @@
  function clause __SetConfig("log_register_writes", value) = { log_register_writes = (value != 0) }
 --- a/model/step.sail
 +++ b/model/step.sail
-@@ -2077,7 +2077,22 @@
+@@ -87,6 +87,7 @@
+ 
+ function get_prefixes (proc_mode, start_rip, prefixes, rex_byte, cnt) = {
+     if cnt == 0 then {
++        x86_fault("(:GP 0)");
+         (prefixes, rex_byte)
+     } else {
+         let byte : bits(8) = rme08(proc_mode, select_address_size(proc_mode, Some(prefixes)), sail_sign_extend(start_rip, 64), None(), 1, ":X");
+@@ -1446,10 +1447,11 @@
+               }
+           },
+           155 => {
+-              if 0xf0 == prefixes[lck] then {
+-                  x86_fault("(:UD)")
+-              };
+-              x86_model_error("Opcode Unimplemented in x86isa!")
++              if 0xf0 == prefixes[lck] then x86_fault("(:UD)");
++              if is_some(check_instruction_length(start_rip, temp_rip, 0b000)) then x86_fault("(:GP 0)");
++              if Mk_cr0bits(loghead(32, ctrs[0]))[ts] == 0b1 & Mk_cr0bits(loghead(32, ctrs[0]))[mp] == 0b1 then x86_fault("(:NM)");
++              x87_check_pending();
++              write_iptr(proc_mode, temp_rip)
+           },
+           156 => {
+               if 0xf0 == prefixes[lck] then {
+@@ -2063,10 +2065,13 @@
+               x86_model_error("Opcode Unimplemented in x86isa!")
+           },
+           217 => {
+-              if Mk_cr0bits(loghead(32, ctrs[0]))[ts] == 0b1 | Mk_cr0bits(loghead(32, ctrs[0]))[em] == 0b1 then {
+-                  x86_fault("(:NM)")
+-              };
+-              x86_model_error("Opcode Unimplemented in x86isa!")
++              if not_bool(modr_m[mod] == 0b11) & (modr_m[reg] == 0b101 | modr_m[reg] == 0b111) then {
++                  if prefixes[lck] == 0xf0 then x86_fault("(:UD)");
++                  if Mk_cr0bits(loghead(32, ctrs[0]))[ts] == 0b1 | Mk_cr0bits(loghead(32, ctrs[0]))[em] == 0b1 then x86_fault("(:NM)");
++                  x87_control_memory(proc_mode, start_rip, temp_rip, prefixes, rex_byte, modr_m, sib)
++              } else {
++                  x86_model_error("Opcode Unimplemented in x86isa!")
++              }
+           },
+           218 => {
+               if Mk_cr0bits(loghead(32, ctrs[0]))[ts] == 0b1 | Mk_cr0bits(loghead(32, ctrs[0]))[em] == 0b1 then {
+@@ -2075,10 +2080,25 @@
+               x86_model_error("Opcode Unimplemented in x86isa!")
+           },
            219 => {
 +              if (modr_m.bits == 0xe2 | modr_m.bits == 0xe3) & prefixes[lck] == 0xf0 then {
 +                  x86_fault("(:UD)")
@@ -46,14 +92,46 @@
 +              }
            },
            220 => {
+               if Mk_cr0bits(loghead(32, ctrs[0]))[ts] == 0b1 | Mk_cr0bits(loghead(32, ctrs[0]))[em] == 0b1 then {
 --- a/model/prefix_modrm_sib_decoding.sail
 +++ b/model/prefix_modrm_sib_decoding.sail
-@@ -90,5 +90,7 @@
+@@ -88,7 +88,9 @@
+ val one_byte_opcode_modr_m_p : (proc_mode, bits(8)) -> bool
+ 
  function one_byte_opcode_modr_m_p (proc_mode, opcode) = {
 -    if in_64bit_mode(proc_mode) then {
-+    if opcode == 0xdb then {
++    if opcode == 0xd9 | opcode == 0xdb then {
 +        true
 +    } else if in_64bit_mode(proc_mode) then {
          n64_bit_mode_one_byte_opcode_modr_m_p(opcode)
      } else {
          n32_bit_mode_one_byte_opcode_modr_m_p(opcode)
+--- a/model/move.sail
++++ b/model/move.sail
+@@ -355,3 +355,26 @@
+     x86_operand_to_reg_mem(proc_mode, operand_size, inst_ac?, false, register_var, seg_reg, addr, prefixes, rex_byte, r_m, mod_var, sib);
+     write_iptr(proc_mode, temp_rip)
+ }
++
++// Only the control/status state is modeled; no x87 data-stack operation.
++val x87_check_pending : unit -> unit
++function x87_check_pending () = {
++    if not_bool((x87_status & lognot(x87_control) & 0x003f) == 0x0000) then x86_fault("(:MF)")
++}
++
++val x87_control_memory : (proc_mode, sbits(48), sbits(48), prefixes, bits(8), modr_m, sib) -> unit
++function x87_control_memory (proc_mode, start_rip, temp_rip, prefixes, rex_byte, modr_m, sib) = {
++    let load_control = modr_m[reg] == 0b101;
++    if load_control then x87_check_pending();
++    let (addr, increment) = x86_effective_addr(proc_mode, prefixes, temp_rip, rex_byte, modr_m[r_m], modr_m[mod], sib, 0b000);
++    let temp_rip = add_to_iptr(proc_mode, temp_rip, bits_of_int(increment, 48));
++    if is_some(check_instruction_length(start_rip, temp_rip, 0b000)) then x86_fault("(:GP 0)");
++    let segment = select_segment_register(proc_mode, prefixes, modr_m[mod], modr_m[r_m], sib);
++    if load_control then {
++        let value = rme_size(proc_mode, select_address_size(proc_mode, Some(prefixes)), 2, addr, None(), segment, ":R", alignment_checking_enabled_p(), false);
++        x87_control = truncate(value, 16)
++    } else {
++        wme_size(proc_mode, select_address_size(proc_mode, Some(prefixes)), 2, addr, None(), segment, sail_zero_extend(x87_control, 128), alignment_checking_enabled_p(), false)
++    };
++    write_iptr(proc_mode, temp_rip)
++}

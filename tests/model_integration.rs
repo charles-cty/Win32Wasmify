@@ -290,6 +290,145 @@ fn x87_no_wait_controls_commit_only_after_complete_decode() {
 }
 
 #[test]
+fn x87_wait_and_control_memory_preserve_state_and_fault_before_commit() {
+    let cr0 = |cpu: &mut X86<'_>, value: u64| {
+        let ctrs = model().find("ctrs").unwrap();
+        let Value::Vector(registers) = cpu.machine.globals.get_mut(&ctrs).unwrap() else {
+            panic!("ctrs")
+        };
+        registers[0] = bits(value, 64);
+    };
+    let fault = |cpu: &mut X86<'_>, name: &str| {
+        let pc = cpu.pc().unwrap();
+        let error = cpu.step().unwrap_err();
+        assert!(
+            matches!(&error.kind, FailureKind::ArchitecturalFault(message) if message.contains(name)),
+            "{error}"
+        );
+        assert_eq!(cpu.pc().unwrap(), pc);
+    };
+    for guest64 in [false, true] {
+        for prefix_count in [0, 14] {
+            let mut code = vec![0x66; prefix_count];
+            code.push(0x9b);
+            let mut cpu = instruction(guest64, code);
+            cpu.configure("x87_status", 0xffff.into()).unwrap();
+            cpu.step().unwrap();
+            assert_eq!(cpu.pc().unwrap(), 0x10001 + prefix_count as u64);
+            assert_eq!(cpu.register("x87_status").unwrap(), &bits(0xffff, 16));
+            assert_eq!(flags(&cpu), 0x8d7);
+        }
+        for exception in 0..6 {
+            for code in [vec![0x9b], vec![0xd9, 0x28]] {
+                let mut cpu = instruction(guest64, code);
+                cpu.configure("x87_control", (0x027f ^ (1 << exception)).into())
+                    .unwrap();
+                cpu.configure("x87_status", (1 << exception).into())
+                    .unwrap();
+                cpu.configure("rax", 0xdead0000u64.into()).unwrap();
+                fault(&mut cpu, ":MF");
+            }
+        }
+        for (control, expected_nm) in [
+            (0, false),
+            (1 << 2, false),
+            (1 << 3, false),
+            ((1 << 3) | (1 << 1), true),
+        ] {
+            let mut cpu = instruction(guest64, vec![0x9b]);
+            cr0(&mut cpu, control);
+            if expected_nm {
+                fault(&mut cpu, ":NM");
+            } else {
+                cpu.step().unwrap();
+            }
+        }
+        for code in [
+            vec![0xf0, 0x9b],
+            vec![0xf0, 0xd9, 0x38],
+            vec![0xf0, 0xd9, 0x28],
+        ] {
+            let mut cpu = instruction(guest64, code);
+            fault(&mut cpu, ":UD");
+        }
+        let mut cpu = instruction(guest64, [&[0x66; 15][..], &[0x9b]].concat());
+        fault(&mut cpu, ":GP");
+        for opcode in [0x28, 0x38] {
+            for mask in [1 << 2, 1 << 3] {
+                let mut cpu = instruction(guest64, vec![0xd9, opcode]);
+                cr0(&mut cpu, mask);
+                fault(&mut cpu, ":NM");
+            }
+            let mut cpu = instruction(guest64, vec![0x66, 0xd9, opcode]);
+            cpu.configure("rax", 0x20001.into()).unwrap();
+            cpu.configure("x87_control", 0x0a7e.into()).unwrap();
+            if opcode == 0x38 {
+                cpu.configure("x87_status", 0x21.into()).unwrap();
+            }
+            cpu.machine
+                .memory
+                .map(
+                    0x20000,
+                    vec![0x91, 0x7f, 0x06, 0x37],
+                    Permissions::READ_WRITE,
+                )
+                .unwrap();
+            cpu.step().unwrap();
+            assert_eq!(cpu.pc().unwrap(), 0x10003);
+            assert_eq!(flags(&cpu), 0x8d7);
+            if opcode == 0x28 {
+                assert_eq!(cpu.register("x87_control").unwrap(), &bits(0x067f, 16));
+                assert_eq!(
+                    cpu.machine.memory.read(0x20000, 4).unwrap(),
+                    [0x91, 0x7f, 0x06, 0x37]
+                );
+            } else {
+                assert_eq!(
+                    cpu.machine.memory.read(0x20000, 4).unwrap(),
+                    [0x91, 0x7e, 0x0a, 0x37]
+                );
+                assert_eq!(cpu.register("x87_status").unwrap(), &bits(0x21, 16));
+            }
+            let mut cpu = instruction(guest64, vec![0xd9, opcode]);
+            cpu.configure("rax", 0x20000.into()).unwrap();
+            cpu.machine
+                .memory
+                .map(0x20000, vec![0x7f, 0x06], Permissions::READ_EXECUTE)
+                .unwrap();
+            if opcode == 0x28 {
+                cpu.machine
+                    .memory
+                    .protect(0x20000, 2, Permissions::NONE)
+                    .unwrap();
+            }
+            assert!(matches!(
+                cpu.step().unwrap_err().kind,
+                FailureKind::Memory(_)
+            ));
+            assert_eq!(cpu.pc().unwrap(), 0x10000);
+            assert_eq!(cpu.register("x87_control").unwrap(), &bits(0x027f, 16));
+        }
+        let mut cpu = instruction(guest64, vec![0x9b, 0xd9, 0x38]);
+        cpu.configure("rax", 0x20000.into()).unwrap();
+        cpu.configure("x87_control", 0x027e.into()).unwrap();
+        cpu.configure("x87_status", 1.into()).unwrap();
+        cpu.machine
+            .memory
+            .map(0x20000, vec![0x91, 0x37], Permissions::READ_WRITE)
+            .unwrap();
+        fault(&mut cpu, ":MF");
+        assert_eq!(cpu.machine.memory.read(0x20000, 2).unwrap(), [0x91, 0x37]);
+    }
+    let mut cpu = instruction(true, vec![0xd9, 0x3d, 0xfa, 0xff, 0x00, 0x00]);
+    cpu.machine
+        .memory
+        .map(0x20000, vec![0x91, 0x37], Permissions::READ_WRITE)
+        .unwrap();
+    cpu.step().unwrap();
+    assert_eq!(cpu.machine.memory.read(0x20000, 2).unwrap(), [0x7f, 0x02]);
+}
+
+#[test]
 fn cpuid_reports_fixed_virtual_cpu_and_zero_extends_results() {
     for guest64 in [false, true] {
         for (leaf, expected) in [
@@ -1564,6 +1703,7 @@ fn decoded_execution_matches_the_independent_sail_c_backend() {
         (vec![0x48, 0xc1, 0xe0, 65], vec![1, 0x8000000000000001]),
         (vec![0xdb, 0xe3], vec![0x123456789abcdef0]),
         (vec![0xdb, 0xe2], vec![0x123456789abcdef0]),
+        (vec![0x9b], vec![0x123456789abcdef0]),
         (
             vec![0x0f, 0xa2],
             vec![0, 1, 7, 0x80000000, 0x80000001, 0xdeadbeef00000001],

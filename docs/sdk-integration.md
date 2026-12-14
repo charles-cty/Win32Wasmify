@@ -60,6 +60,8 @@ its field pointers. The SDK owns allocation and release; guest accesses still
 check the declared extent and current VM protection. `GetCommandLineA/W`
 likewise registers the SDK-owned string including its terminator with the
 process memory owner, so primary and callback threads can read it.
+`GetEnvironmentStringsA/W` registers each returned block through its final
+NUL, and successful `FreeEnvironmentStringsA/W` revokes that extent.
 
 Termination and unexpected handlers use domain-selected thread state. UCRT
 handler getters return executable guest defaults, including when the image

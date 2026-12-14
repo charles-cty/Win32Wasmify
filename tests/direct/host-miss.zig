@@ -47,7 +47,9 @@ export fn run_fninit() u32 {
     defer cpu.deinit();
     const base = 0x50001000;
     cpu.configure("rip", base) catch return 0;
-    cpu.machine.memory.map(base, &.{ 0xdb, 0xe3, 0x90 }, .read_execute) catch return 0;
+    cpu.machine.memory.map(base, &.{ 0xdb, 0xe3, 0x9b, 0xd9, 0x38, 0xd9, 0x68, 2, 0xd9, 0x78, 4, 0x90 }, .read_execute) catch return 0;
+    cpu.machine.memory.map(base + 0x1000, &.{ 0x91, 0x37, 0x7f, 0x06, 0x91, 0x37 }, .read_write) catch return 0;
+    cpu.configure("rax", base + 0x1000) catch return 0;
     cpu.machine.floating = .{ .x87_control = 0xa7f, .x87_status = 0x21, .mxcsr = 0x5f91 };
     var saved = cpu.machine.checkpoint() catch return 0;
     defer saved.deinit();
@@ -56,9 +58,12 @@ export fn run_fninit() u32 {
     // Returning from a callback restores integer registers and retains FNINIT.
     cpu.machine.restoreCheckpoint(&saved) catch return 0;
     cpu.configure("rip", base + 2) catch return 0;
-    cpu.step() catch return 0;
+    cpu.runUntil(base + 12, 6) catch return 0;
+    var words: [6]u8 = undefined;
+    cpu.machine.memory.readInto(base + 0x1000, &words, false) catch return 0;
     const state = cpu.machine.floating;
-    return @intFromBool(state.x87_control == 0x37f and state.x87_status == 0 and state.mxcsr == 0x5f91);
+    return @intFromBool(state.x87_control == 0x67f and state.x87_status == 0 and state.mxcsr == 0x5f91 and
+        std.mem.eql(u8, &words, &.{ 0x7f, 0x03, 0x7f, 0x06, 0x7f, 0x06 }));
 }
 
 export fn run32(initial: u64) u64 {

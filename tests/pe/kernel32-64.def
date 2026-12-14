@@ -59,3 +59,7 @@ EXPORTS
     GetStartupInfoA
     GetCommandLineW
     GetCommandLineA
+    GetEnvironmentStringsA
+    GetEnvironmentStringsW
+    FreeEnvironmentStringsA
+    FreeEnvironmentStringsW

@@ -23,14 +23,20 @@ upper vector bits. The user execution profiles enable CR4.OSFXSR and
 CR4.OSXMMEXCPT for SSE state management.
 
 `x87-init.patch` adds the x87 control and status words. It enables ModR/M
-fetch for opcode DB in both guest modes. DB E3 selects FNINIT; DB E2 selects
+fetch for opcodes D9 and DB in both guest modes. DB E3 selects FNINIT; DB E2 selects
 FNCLEX, which clears exception flags, stack fault, error summary and busy while
 preserving the control word, TOP and condition codes. Neither instruction waits
 for pending exceptions. The model checks LOCK, CR0.EM, CR0.TS and instruction
 length before updating state and advancing the instruction pointer. The Windows application profile
 starts with control word 0x027f. FNINIT resets it to 0x037f. The
 execution profile represents an empty x87 stack and zero x87 pointers.
-Regenerate both exports and rebuild the application and host translator
+FWAIT (9B) checks pending unmasked exceptions, and CR0.MP/TS. FNSTCW
+(D9 /7 memory) stores the control word without waiting. FLDCW (D9 /5 memory)
+checks old pending exceptions before loading a 16-bit control word. These
+instructions preserve integer flags, use ordinary checked memory operands,
+and do not add an x87 data stack. Pending exceptions raise synchronous MF
+in the application profile; legacy external FPU interrupt delivery is outside
+this profile. LOCK is invalid. Regenerate both exports and rebuild the application and host translator
 together when the model register layout changes.
 
 `cpu-query-xor.patch` adds legacy XORPS/XORPD and a fixed application CPUID.

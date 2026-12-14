@@ -74,3 +74,20 @@ test "floating CONTEXT validates MXCSR reserved bits and x87 stack capabilities"
         try std.testing.expectError(error.Capability, record.floatingState(.{}));
     }
 }
+
+test "x87 pending exception masks and priority select Windows exception codes" {
+    const codes = [_]u32{ 0xc0000090, 0xc000008d, 0xc000008e, 0xc0000091, 0xc0000093, 0xc000008f };
+    for (codes, 0..) |code, index| {
+        const bit = @as(u32, 1) << @intCast(index);
+        var state: FloatState = .{ .x87_status = bit, .x87_control = 0x27f };
+        try std.testing.expectEqual(null, state.x87ExceptionCode());
+        state.x87_control &= ~bit;
+        try std.testing.expectEqual(code, state.x87ExceptionCode().?);
+        state.x87_status = 0x3f;
+        try std.testing.expectEqual(code, state.x87ExceptionCode().?);
+    }
+    const stack: FloatState = .{ .x87_status = 0x41, .x87_control = 0x27e };
+    try std.testing.expectEqual(@as(u32, 0xc0000092), stack.x87ExceptionCode().?);
+    const priority: FloatState = .{ .x87_status = 0x3f, .x87_control = 0 };
+    try std.testing.expectEqual(codes[0], priority.x87ExceptionCode().?);
+}

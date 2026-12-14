@@ -54,6 +54,13 @@ remains empty. MXCSR and integer flags retain their values. This reset also
 persists across a normal return from a guest callback. `FNCLEX` (`DB E2`)
 clears status bits 0–7 and 15 without waiting. It preserves the x87 control
 word, TOP, condition codes, MXCSR and integer flags.
+`FWAIT` (9B) checks pending unmasked x87 status and raises MF. CR0.MP with
+CR0.TS raises NM. `FNSTCW` (D9 /7 memory) stores the control word without
+waiting; `FLDCW` (D9 /5 memory) checks pending exceptions before loading it.
+Operands are 16 bits regardless of operand-size prefixes. Flags and MXCSR
+are preserved. MF enters guest exception dispatch with the corresponding
+Windows floating-point exception code. Legacy external FPU interrupt delivery
+is outside the application profile.
 
 Legacy `XORPS` and `XORPD` perform a bitwise operation on the low 128 vector
 bits and preserve higher bits and integer flags. Memory sources require
