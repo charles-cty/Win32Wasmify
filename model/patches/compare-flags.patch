@@ -1,0 +1,28 @@
+--- a/model/string.sail
++++ b/model/string.sail
+@@ -148,7 +148,7 @@
+     let dst : bits(128) = rme_size(proc_mode, select_address_size(proc_mode, Some(prefixes)), operand_size, truncate(dst_addr, 64), None(), 0, ":R", inst_ac?, false);
+     let input_rflags : rflagsbits = rflags;
+     let (result, output_rflags, undefined_flags) : (bits(64), rflagsbits, rflagsbits) = gpr_arith_logic_spec(operand_size, 4, truncate(src, 64), truncate(dst, 64), input_rflags);
+-    write_user_rflags(output_rflags, undefined_flags);
++    /* Keep instruction-entry flags until the last successful comparison. */
+     let (src_addr, dst_addr) : (int, int) = {
+         match operand_size {
+           1 => {
+@@ -187,8 +187,14 @@
+         let counter : bits(64) = rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, rex_byte);
+         let counter : bits(64) = bits_of_int(unsigned(counter) - 1, 64);
+         write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte);
+-        if counter == 0x0000000000000000 | (group_1_prefix == 0xf3 & rflags[zf] == 0b0) | (group_1_prefix == 0xf2 & rflags[zf] == 0b1) then write_iptr(proc_mode, temp_rip)
+-    } else write_iptr(proc_mode, temp_rip);
++        if counter == 0x0000000000000000 | (group_1_prefix == 0xf3 & output_rflags[zf] == 0b0) | (group_1_prefix == 0xf2 & output_rflags[zf] == 0b1) then {
++            write_user_rflags(output_rflags, undefined_flags);
++            write_iptr(proc_mode, temp_rip)
++        }
++    } else {
++        write_user_rflags(output_rflags, undefined_flags);
++        write_iptr(proc_mode, temp_rip)
++    };
+     (match counter_addr_size {
+       2 => write_rgfi_size(0x2, 0x6, sail_zero_extend(truncate(src_addr, 16), 64), rex_byte),
+       4 => write_rgfi_size(0x4, 0x6, sail_zero_extend(truncate(src_addr, 32), 64), rex_byte),

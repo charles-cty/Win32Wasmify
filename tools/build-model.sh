@@ -20,6 +20,7 @@ git -C "$model_stage" apply --no-index "$project_dir/model/patches/platform-acce
 git -C "$model_stage" apply --no-index "$project_dir/model/patches/prefix-length.patch"
 git -C "$model_stage" apply --no-index "$project_dir/model/patches/cpuid.patch"
 git -C "$model_stage" apply --no-index "$project_dir/model/patches/restart.patch"
+git -C "$model_stage" apply --no-index "$project_dir/model/patches/compare-flags.patch"
 
 sources=(
     prelude.sail register_types.sail registers.sail register_accessors.sail

@@ -746,3 +746,43 @@ fn divide_overflow_and_zero_are_architectural_faults() {
         }
     }
 }
+
+#[test]
+fn repeated_compare_restores_entry_flags_on_fault() {
+    for wide in [false, true] {
+        for (prefix, first) in [(0xf3, 1), (0xf2, 2)] {
+            let mut cpu = instruction(wide, vec![prefix, 0xa6]);
+            for (name, val) in [
+                ("rsi", 0x30000),
+                ("rdi", 0x40fff),
+                ("rcx", 2),
+                ("rflags", 0x802),
+            ] {
+                cpu.configure(name, val.into()).unwrap();
+            }
+            cpu.machine
+                .memory
+                .map(0x30000, vec![1, 2], Permissions::READ_WRITE)
+                .unwrap();
+            cpu.machine
+                .memory
+                .map(0x40fff, vec![first], Permissions::READ_WRITE)
+                .unwrap();
+            cpu.step().unwrap();
+            assert_eq!(cpu.pc().unwrap(), 0x10000);
+            assert!(matches!(
+                cpu.step().unwrap_err().kind,
+                FailureKind::Memory(_)
+            ));
+            assert_eq!(flags(&cpu), 0x802);
+            assert_eq!(cpu.register("rcx").unwrap(), &bits(1, 64));
+            cpu.machine
+                .memory
+                .map(0x41000, vec![3], Permissions::READ_WRITE)
+                .unwrap();
+            cpu.step().unwrap();
+            assert_eq!(flags(&cpu) & 0x841, 1);
+            assert_eq!(cpu.pc().unwrap(), 0x10002);
+        }
+    }
+}

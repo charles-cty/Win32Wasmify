@@ -34,3 +34,9 @@ in the pinned model. The local corrections follow Intel SDM Vol. 2
 Application-view wb passes the original scalar width (up to eight bytes)
 to the platform. A store requires stable mappings until it completes.
 This does not implement LOCK or cross-thread atomicity.
+
+Apply `compare-flags.patch` after `restart.patch`. CMPS uses the ZF
+computed by the current comparison for repetition and commits its arithmetic
+flags only on normal completion. A later fault observes the flags from the
+start of the instruction. The count and both indexes still advance for
+each successful element.
