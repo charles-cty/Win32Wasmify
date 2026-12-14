@@ -38,19 +38,35 @@ export function instantiate(application, { compiler, model, cache }) {
     service.unref();
     let instance;
     let compilations = 0;
+    const stats = { probes: 0, hits: 0, requests: 0, requestBytes: 0, snapshotBytes: 0, loaded: 0, cacheHits: 0, compiled: 0 };
+    const try_registered = (context, pc) => {
+        stats.probes++;
+        const address = BigInt.asUintN(64, pc);
+        const entries = modules.get(address);
+        if (entries) {
+            for (let index = entries.length - 1; index >= 0; --index) {
+                const status = entries[index].exports.w32w_code_enter(context, address);
+                if (status !== 1) {
+                    stats.hits++;
+                    return status;
+                }
+            }
+        }
+        return 1;
+    };
     const translate = (context, request, length) => {
         const memory = instance.exports.memory;
         const table = instance.exports.__indirect_function_table;
         const text = Buffer.from(new Uint8Array(memory.buffer, request, length)).toString("utf8");
         const description = JSON.parse(text);
+        stats.requests++;
+        stats.requestBytes += length;
+        stats.snapshotBytes += description.code_length;
         if (BigInt(description.abi) !== BigInt.asUintN(64, instance.exports.w32w_application_abi())) throw new Error("Application request ABI mismatch");
         const address = BigInt(description.address);
-        const previous = modules.get(address.toString());
-        if (previous) {
-            for (const code of previous) {
-                const status = code.exports.w32w_code_enter(context, address);
-                if (status !== 1) return status;
-            }
+        if (legacy) {
+            const status = try_registered(context, address);
+            if (status !== 1) return status;
         }
         Atomics.store(control, 0, 0);
         service.postMessage({ request: text });
@@ -82,14 +98,19 @@ export function instantiate(application, { compiler, model, cache }) {
         const count = code.exports.w32w_code_count();
         if (count < 1 || count > 16) throw new Error("Invalid code-module entry count");
         for (let index = 0; index < count; index++) {
-            const key = BigInt.asUintN(64, code.exports.w32w_code_address(index)).toString();
+            const key = BigInt.asUintN(64, code.exports.w32w_code_address(index));
             modules.set(key, [...(modules.get(key) ?? []), code]);
         }
         compilations++;
+        stats.loaded++;
+        if (response.cache_hit) stats.cacheHits++;
+        else stats.compiled++;
         const status = code.exports.w32w_code_enter(context, address);
         if (status === 1) throw new Error("Newly compiled instruction failed its validity guard");
         return status;
     };
-    instance = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(application)), { wani_v6: { translate } });
-    return { instance, close() { service.postMessage({ close: true }); }, get compilations() { return compilations; } };
+    const app = new WebAssembly.Module(readFileSync(application));
+    const legacy = !WebAssembly.Module.imports(app).some(i => i.module === "wani_v6" && i.name === "try_registered");
+    instance = new WebAssembly.Instance(app, { wani_v6: { translate, try_registered } });
+    return { instance, get stats() { return { ...stats }; }, close() { service.postMessage({ close: true }); }, get compilations() { return compilations; } };
 }

@@ -33,6 +33,7 @@ pub struct Response {
     pub version: u32,
     pub abi: String,
     pub module: PathBuf,
+    pub cache_hit: bool,
 }
 
 fn number(value: &serde_json::Value) -> Result<BigInt> {
@@ -274,6 +275,7 @@ impl Compiler {
                 return Err("Translation cache identity collision".into());
             }
             return Ok(Response {
+                cache_hit: true,
                 version: 1,
                 abi: abi.to_string(),
                 module: published_output,
@@ -446,6 +448,7 @@ impl Compiler {
             }
         }
         Ok(Response {
+            cache_hit: false,
             version: 1,
             abi: abi.to_string(),
             module: published_output,
@@ -526,6 +529,7 @@ impl Compiler {
             }
         }
         Ok(Response {
+            cache_hit: false,
             version: 1,
             abi: crate::api::catalog().abi.clone(),
             module: output,

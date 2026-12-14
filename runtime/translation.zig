@@ -2,12 +2,13 @@
 const std = @import("std");
 const model = @import("semantics.zig");
 const rt = @import("support.zig");
+extern "wani_v6" fn try_registered(ctx: *model.Context, pc: u64) u32;
 extern "wani_v6" fn translate(ctx: *model.Context, request: [*]const u8, bytes: usize) u32;
 
 pub fn fingerprint() u64 {
     return comptime contract: {
         @setEvalBranchQuota(2_000_000);
-        var result: u64 = 0x5733325700000003 ^ @as(u64, @intFromBool(model.trace_enabled));
+        var result: u64 = 0x5733325700000004 ^ @as(u64, @intFromBool(model.trace_enabled));
         const sources = model.model_identity ++ @import("builtin").zig_version_string ++
             @embedFile("support.zig") ++ @embedFile("number.zig") ++ @embedFile("memory.zig") ++
             @embedFile("translation.zig");
@@ -25,6 +26,7 @@ pub fn fingerprint() u64 {
 }
 
 pub fn resolve(ctx: *model.Context, address: u64) rt.Error!void {
+    if (try rt.entryResult(try_registered(ctx, address))) return;
     var code: [128]u16 = @splat(0);
     var first: [1]u8 = undefined;
     try ctx.memory.readInto(address, &first, true);
@@ -33,13 +35,15 @@ pub fn resolve(ctx: *model.Context, address: u64) rt.Error!void {
     {
         const saved_fault = ctx.memory.fault;
         defer ctx.memory.fault = saved_fault;
-        while (length < code.len) : (length += 1) {
+        var window: [128]u8 = undefined;
+        while (length < code.len) {
             const current = std.math.add(u64, address, length) catch break;
             const mapping = ctx.memory.mapping(current) orelse break;
-            if (!mapping.permissions.execute) break;
-            var byte: [1]u8 = undefined;
-            ctx.memory.readInto(current, &byte, true) catch break;
-            code[length] = byte[0];
+            if (!mapping.permissions.execute or mapping.end <= current) break;
+            const n: usize = @intCast(@min(code.len - length, mapping.end - current));
+            ctx.memory.readInto(current, window[0..n], true) catch break;
+            for (window[0..n], code[length..][0..n]) |byte, *slot| slot.* = byte;
+            length += n;
         }
     }
     var buffer: [32768]u8 = undefined;

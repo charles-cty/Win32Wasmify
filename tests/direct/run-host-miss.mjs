@@ -8,6 +8,11 @@ for (const value of [0n, 0x7fffffffffffffffn, 0xfffffffffffffff9n, 0xfffffffffff
     assert.equal(actual, BigInt.asUintN(64, value + 7n));
 }
 assert.equal(runtime.compilations, 1);
+assert.equal(runtime.stats.requests, 1);
+assert.equal(runtime.stats.hits, 3);
+const warm = runtime.stats;
+for (let i = 0n; i < 1000n; i++) assert.equal(runtime.instance.exports.run(i, 7, 0), i + 7n);
+assert.deepEqual(runtime.stats, { ...warm, probes: warm.probes + 1000, hits: warm.hits + 1000 });
 for (const value of [0n, 0x7fffffffffffffffn, 0xfffffffffffffff9n, 0xffffffffffffffffn]) {
     assert.equal(BigInt.asUintN(64, runtime.instance.exports.run(value, -3, 0)), BigInt.asUintN(64, value - 3n));
     assert.equal(runtime.instance.exports.status(), 0);
@@ -36,4 +41,26 @@ assert.equal(BigInt.asUintN(64, runtime.instance.exports.run_block(0xfffffffffff
 assert.equal(runtime.compilations, beforeBlock + 1);
 assert.equal(BigInt.asUintN(64, runtime.instance.exports.run_block(5n)), 21n);
 assert.equal(runtime.compilations, beforeBlock + 1);
+for (const pe32 of [false, true]) {
+    const check = (kind, expected, executable = false) => {
+        const api = runtime.instance.exports;
+        const ptr = api.probe(kind, pe32, executable);
+        assert.ok(ptr);
+        const actual = Array.from(new BigUint64Array(api.memory.buffer, ptr, 10), Number);
+        assert.deepEqual(actual, expected, JSON.stringify({pe32, kind, actual, expected}));
+    };
+    const initial = [0, 125, 2, 0x30000, 0x40ffe, 165, 165, 0, 0, 0];
+    const fetchFault = initial.with(7, 0x11000).with(8, 1).with(9, 1);
+    check(0, fetchFault);
+    check(0, initial.with(0, 2).with(1, 90), true);
+    check(0, fetchFault);
+    check(1, initial.with(0, 1));
+    check(2, initial.with(0, 2).with(2, 0));
+    check(3, initial.with(2, 1).with(3, 0x30001).with(4, 0x40fff).with(5, 49));
+    check(4, initial.with(2, 1).with(4, 0x40fff).with(5, 125));
+    check(5, initial.with(1, 0x12345678).with(7, 0x41000).with(8, 1));
+    check(6, initial.with(2, 0).with(8, 2));
+    check(7, initial.with(8, 2));
+}
+console.log(runtime.stats);
 runtime.close();
