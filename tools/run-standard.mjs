@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 
 function unsigned(bytes, cursor) {
@@ -38,6 +38,7 @@ export function instantiate(application, { compiler, model, cache }) {
     service.unref();
     let instance;
     let compilations = 0;
+    const loadedModules = [];
     const stats = { probes: 0, hits: 0, requests: 0, requestBytes: 0, snapshotBytes: 0, loaded: 0, cacheHits: 0, compiled: 0 };
     const try_registered = (context, pc) => {
         stats.probes++;
@@ -103,6 +104,7 @@ export function instantiate(application, { compiler, model, cache }) {
         }
         compilations++;
         stats.loaded++;
+        loadedModules.push(response.module);
         if (response.cache_hit) stats.cacheHits++;
         else stats.compiled++;
         const status = code.exports.w32w_code_enter(context, address);
@@ -112,5 +114,12 @@ export function instantiate(application, { compiler, model, cache }) {
     const app = new WebAssembly.Module(readFileSync(application));
     const legacy = !WebAssembly.Module.imports(app).some(i => i.module === "wani_v6" && i.name === "try_registered");
     instance = new WebAssembly.Instance(app, { wani_v6: { translate, try_registered } });
-    return { instance, get stats() { return { ...stats }; }, close() { service.postMessage({ close: true }); }, get compilations() { return compilations; } };
+    return { instance, get stats() { return { ...stats }; }, close() {
+        service.postMessage({ close: true });
+        if (process.env.W32W_EXECUTION) {
+            writeFileSync(process.env.W32W_EXECUTION, JSON.stringify({
+                schema: 1, application, ...stats, loadedModules,
+            }, null, 2) + "\n");
+        }
+    }, get compilations() { return compilations; } };
 }

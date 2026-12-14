@@ -19,3 +19,12 @@ sha2 = "0.8"
 
 [profile.release]
 debug = 1
+
+[features]
+default = ["sdk"]
+sdk = []
+
+[[bin]]
+name = "win32wasmify"
+path = "src/main.rs"
+required-features = ["sdk"]

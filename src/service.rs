@@ -284,7 +284,8 @@ impl Compiler {
         // Decoders only suggest nearby entries. Each entry is staged through
         // Sail, guarded independently, and misses still accept any byte address.
         let mut addresses = std::collections::BTreeSet::new();
-        for bitness in [32, 64] {
+        let bits = environment.mode().ok_or("Missing model decoder mode")?;
+        for bitness in [bits, 96 - bits] {
             let mut decoder = iced_x86::Decoder::with_ip(
                 bitness,
                 &request.code[..request.code_length],
@@ -302,142 +303,154 @@ impl Compiler {
             if candidate == address || entries.len() >= 16 {
                 continue;
             }
-            if let Some(entry) = environment.instruction(candidate)? {
-                entries.insert(candidate, entry);
+            match environment.instruction(candidate) {
+                Ok(Some(entry)) => {
+                    entries.insert(candidate, entry);
+                }
+                Ok(None) => (),
+                Err(error) => eprintln!("optional entry {candidate:#x}: {error}"),
             }
         }
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos();
-        let pending = PendingModule(
-            self.directory
-                .join(format!("pending-{}-{stamp}", std::process::id())),
-        );
-        let directory = &pending.0;
-        fs::create_dir(directory)?;
-        let output = directory.join("code.wasm");
-        let compile_entries = |entries: &BTreeMap<u64, crate::stage::Entry>| {
+        drop(environment);
+        let build = |entries: &BTreeMap<u64, crate::stage::Entry>| -> Result<PendingModule> {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos();
+            let pending = PendingModule(
+                self.directory
+                    .join(format!("pending-{}-{stamp}", std::process::id())),
+            );
+            let directory = &pending.0;
+            fs::create_dir(directory)?;
+            let output = directory.join("code.wasm");
             let (program, compiled) = crate::translate::batch_with_analysis(
                 &self.model,
                 &self.effects,
                 entries,
                 request.trace,
             )?;
-            crate::direct::compile_with_entries(&program, &compiled, request.trace)
-        };
-        let module = compile_entries(&entries).or_else(|failure| {
-            if entries.len() == 1 {
-                return Err(failure);
+            let module = crate::direct::compile_with_entries(&program, &compiled, request.trace)?;
+            crate::zig::write_module(&directory.join("semantics.zig"), &module)?;
+            drop(module);
+            for (name, source) in [
+                ("main.zig", include_str!("../runtime/code-entry.zig")),
+                ("support.zig", include_str!("../runtime/support.zig")),
+                ("number.zig", include_str!("../runtime/number.zig")),
+                ("allocation.zig", include_str!("../runtime/allocation.zig")),
+                ("profile.zig", include_str!("../runtime/code-profile.zig")),
+                (
+                    "translation.zig",
+                    include_str!("../runtime/translation.zig"),
+                ),
+                (
+                    "memory.zig",
+                    if self.profile == Profile::WaniNative64 {
+                        include_str!("../runtime/native_memory.zig")
+                    } else {
+                        include_str!("../runtime/memory.zig")
+                    },
+                ),
+            ] {
+                fs::write(directory.join(name), source)?;
             }
-            // Optional discovery cannot make a supported current entry fail.
-            entries.retain(|pc, _| *pc == address);
-            compile_entries(&entries)
-        })?;
-        crate::zig::write_module(&directory.join("semantics.zig"), &module)?;
-        drop(module);
-        drop(entries);
-        drop(environment);
-        for (name, source) in [
-            ("main.zig", include_str!("../runtime/code-entry.zig")),
-            ("support.zig", include_str!("../runtime/support.zig")),
-            ("number.zig", include_str!("../runtime/number.zig")),
-            ("allocation.zig", include_str!("../runtime/allocation.zig")),
-            ("profile.zig", include_str!("../runtime/code-profile.zig")),
-            (
-                "translation.zig",
-                include_str!("../runtime/translation.zig"),
-            ),
-            (
-                "memory.zig",
-                if self.profile == Profile::WaniNative64 {
-                    include_str!("../runtime/native_memory.zig")
-                } else {
-                    include_str!("../runtime/memory.zig")
-                },
-            ),
-        ] {
-            fs::write(directory.join(name), source)?;
-        }
-        let target = if self.profile == Profile::WaniNative64 {
-            "wasm64-freestanding"
-        } else {
-            "wasm32-freestanding"
-        };
-        let object = directory.join("code.o");
-        let mut compile = Command::new(&self.zig);
-        compile.arg("build-obj");
-        if self.profile == Profile::WaniNative64 {
-            compile.args(["-mcpu", "baseline+atomics+bulk_memory+tail_call"]);
-        }
-        checked(
-            compile
-                .arg(directory.join("main.zig"))
-                .args([
-                    "-target",
-                    target,
-                    "-O",
-                    "ReleaseFast",
-                    "-fllvm",
-                    "-fPIC",
-                    "-fsingle-threaded",
-                    "-fstrip",
-                    "-fcompiler-rt",
+            let target = if self.profile == Profile::WaniNative64 {
+                "wasm64-freestanding"
+            } else {
+                "wasm32-freestanding"
+            };
+            let object = directory.join("code.o");
+            let mut compile = Command::new(&self.zig);
+            compile.arg("build-obj");
+            if self.profile == Profile::WaniNative64 {
+                compile.args(["-mcpu", "baseline+atomics+bulk_memory+tail_call"]);
+            }
+            checked(
+                compile
+                    .arg(directory.join("main.zig"))
+                    .args([
+                        "-target",
+                        target,
+                        "-O",
+                        "ReleaseFast",
+                        "-fllvm",
+                        "-fPIC",
+                        "-fsingle-threaded",
+                        "-fstrip",
+                        "-fcompiler-rt",
+                    ])
+                    .arg(format!("-femit-bin={}", object.display())),
+            )?;
+            let mut link = Command::new(&self.linker);
+            if self.profile == Profile::WaniNative64 {
+                link.arg("--shared-memory");
+            }
+            checked(
+                link.args([
+                    "-m",
+                    if self.profile == Profile::WaniNative64 {
+                        "wasm64"
+                    } else {
+                        "wasm32"
+                    },
+                    "--shared",
+                    "--experimental-pic",
+                    "--import-memory=wani_v6,memory",
+                    "--import-table",
+                    "--export=w32w_code_enter",
+                    "--export=w32w_code_abi",
+                    "--export=w32w_code_count",
+                    "--export=w32w_code_address",
+                    if request.trace {
+                        "--strip-debug"
+                    } else {
+                        "--strip-all"
+                    },
                 ])
-                .arg(format!("-femit-bin={}", object.display())),
-        )?;
-        let mut link = Command::new(&self.linker);
-        if self.profile == Profile::WaniNative64 {
-            link.arg("--shared-memory");
-        }
-        checked(
-            link.args([
-                "-m",
-                if self.profile == Profile::WaniNative64 {
-                    "wasm64"
-                } else {
-                    "wasm32"
-                },
-                "--shared",
-                "--experimental-pic",
-                "--import-memory=wani_v6,memory",
-                "--import-table",
-                "--export=w32w_code_enter",
-                "--export=w32w_code_abi",
-                "--export=w32w_code_count",
-                "--export=w32w_code_address",
-                if request.trace {
-                    "--strip-debug"
-                } else {
-                    "--strip-all"
-                },
-            ])
-            .arg(&object)
-            .arg("-o")
-            .arg(&output),
-        )?;
-        let optimized = directory.join("optimized.wasm");
-        let mut optimize = Command::new(&self.optimizer);
-        optimize.args([
-            "-Oz",
-            "--enable-mutable-globals",
-            "--enable-nontrapping-float-to-int",
-            "--enable-bulk-memory",
-            "--enable-sign-ext",
-            "--enable-tail-call",
-            "--enable-multivalue",
-            "--enable-extended-const",
-            "--enable-bulk-memory-opt",
-            "--enable-call-indirect-overlong",
-        ]);
-        if self.profile == Profile::WaniNative64 {
-            optimize.args(["--enable-memory64", "--enable-threads"]);
-        }
-        if request.trace {
-            optimize.arg("-g");
-        }
-        checked(optimize.arg(&output).arg("-o").arg(&optimized))?;
-        fs::remove_file(&output)?;
-        fs::rename(optimized, &output)?;
+                .arg(&object)
+                .arg("-o")
+                .arg(&output),
+            )?;
+            let optimized = directory.join("optimized.wasm");
+            let mut optimize = Command::new(&self.optimizer);
+            optimize.args([
+                "-Oz",
+                "--enable-mutable-globals",
+                "--enable-nontrapping-float-to-int",
+                "--enable-bulk-memory",
+                "--enable-sign-ext",
+                "--enable-tail-call",
+                "--enable-multivalue",
+                "--enable-extended-const",
+                "--enable-bulk-memory-opt",
+                "--enable-call-indirect-overlong",
+            ]);
+            if self.profile == Profile::WaniNative64 {
+                optimize.args(["--enable-memory64", "--enable-threads"]);
+            }
+            if request.trace {
+                optimize.arg("-g");
+            }
+            checked(optimize.arg(&output).arg("-o").arg(&optimized))?;
+            fs::remove_file(&output)?;
+            fs::rename(optimized, &output)?;
+            crate::guest_map::Index::new(directory,&program,bits,self.profile,
+            serde_json::json!({"kind":"dynamic","wasm_sha256":crate::guest_map::hash(&fs::read(&output)?),
+            "key_sha256":crate::guest_map::hash(&key),"abi":abi.to_string()}))?.batch(&program,&compiled,None)?;
+            Ok(pending)
+        };
+        let pending = match build(&entries) {
+            Ok(result) => result,
+            Err(error) if entries.len() > 1 => {
+                let diagnostic = error.to_string();
+                eprintln!("optional batch failed, retrying {address:#x}: {diagnostic}");
+                entries.retain(|pc, _| *pc == address);
+                let clean = build(&entries)?;
+                fs::write(clean.0.join("batch-failure.txt"), diagnostic)?;
+                clean
+            }
+            Err(error) => return Err(error),
+        };
+        let directory = &pending.0;
         fs::write(directory.join("key.json"), key)?;
         if let Err(failure) = fs::rename(directory, &published) {
             // Another compiler process can publish the same content first.
@@ -480,7 +493,8 @@ impl Compiler {
         digest.input(bytes);
         let directory = self.directory.join(format!("image-{:x}", digest.result()));
         let output = directory.join("zig-out/bin/program.wasm");
-        if !output.is_file() {
+        let cache_hit = output.is_file();
+        if !cache_hit {
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_nanos();
@@ -529,7 +543,7 @@ impl Compiler {
             }
         }
         Ok(Response {
-            cache_hit: false,
+            cache_hit,
             version: 1,
             abi: crate::api::catalog().abi.clone(),
             module: output,

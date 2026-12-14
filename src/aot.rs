@@ -165,6 +165,7 @@ struct Output<'a> {
     owners: BTreeMap<u64, (u32, u32)>,
     flushed_slots: usize,
     index: crate::unit::Index,
+    map: crate::guest_map::Index,
     sites: BufWriter<std::fs::File>,
 }
 
@@ -186,6 +187,8 @@ impl Output<'_> {
         self.sites.write_all(&layout.bytes)?;
         metrics.printing_us += start.elapsed().as_micros();
 
+        self.map
+            .batch(&batch.program, &batch.entries, Some((&layout, base)))?;
         if layout.handlers.is_empty() {
             // No new template or adapter. The next batch can use this unit number.
             debug_assert!(batch.program.functions.is_empty());
@@ -302,6 +305,15 @@ pub(crate) fn compile(
         owners: BTreeMap::new(),
         flushed_slots: 0,
         index: Default::default(),
+        map: crate::guest_map::Index::new(
+            directory,
+            program,
+            if guest64 { 64 } else { 32 },
+            options.profile,
+            serde_json::json!({"kind":"aot","images":images.iter().map(|i|serde_json::json!({
+                "base":format!("{:#x}",i.base),"length":i.bytes.len(),"sha256":crate::guest_map::hash(&i.bytes)
+            })).collect::<Vec<_>>() }),
+        )?,
         sites: BufWriter::new(std::fs::File::create(directory.join("sites.bin"))?),
     };
     let mut specialization = std::time::Duration::ZERO;

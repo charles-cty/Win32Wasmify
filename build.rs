@@ -38,6 +38,9 @@ fn compiler_identity() -> String {
 fn main() {
     println!("cargo:rustc-env=W32W_COMPILER_ID={}", compiler_identity());
     println!("cargo:rerun-if-env-changed=WANI_SDK");
+    if std::env::var_os("CARGO_FEATURE_SDK").is_none() {
+        return;
+    }
     let sdk = std::env::var_os("WANI_SDK")
         .map(PathBuf::from)
         .unwrap_or_else(|| {

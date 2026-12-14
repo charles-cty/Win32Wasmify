@@ -157,7 +157,7 @@ pub(crate) struct Environment<'a> {
 impl<'a> Environment<'a> {
     pub fn for_translation(cpu: X86<'a>, effects: &crate::effects::Analysis, trace: bool) -> Self {
         let mut environment = Self::new(cpu);
-        if !trace {
+        {
             // Ask Sail for the decoder mode once. The result only selects a
             // grouping heuristic. Models without this query use ordinary staging.
             if let Ok(Value::Enum { member, .. }) = environment
@@ -174,6 +174,8 @@ impl<'a> Environment<'a> {
                     },
                 );
             }
+        }
+        if !trace {
             let signatures = &environment.cpu.machine.program.signatures;
             let diagnostics = Arc::get_mut(&mut environment.state.diagnostics).unwrap();
             for (&id, effect) in &effects.effects {
@@ -212,6 +214,10 @@ impl<'a> Environment<'a> {
             plans: VecDeque::new(),
             replay_hits: 0,
         }
+    }
+
+    pub fn mode(&self) -> Option<u32> {
+        self.bitness
     }
 
     pub fn instruction(&mut self, address: u64) -> Result<Option<Entry>, Failure> {

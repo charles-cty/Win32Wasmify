@@ -225,6 +225,26 @@ fn shared_site_guards_check_code_before_committing_staged_writes() {
     assert_eq!(report["units"].as_array().unwrap().len(), 1);
     assert_eq!(report["units"][0]["handlers"], 1);
     assert_eq!(report["data_only_batches"], values.len() - 1);
+    let records: Vec<serde_json::Value> = fs::read_to_string(directory.join("guest-map.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records[0]["schema"], 1);
+    let sites: Vec<_> = records.iter().filter(|r| r["kind"] == "site").collect();
+    assert_eq!(sites.len(), values.len());
+    for site in &sites {
+        assert_eq!(site["implementation"]["handler"], 0);
+        assert_eq!(site["ir"], sites[0]["ir"]);
+        assert!(records.iter().any(|r| r["kind"] == "ir"
+            && r["unit"] == site["ir"]["unit"]
+            && r["function"] == site["ir"]["function"]));
+    }
+    assert_ne!(sites[0]["guard"], sites[1]["guard"]);
+    assert_ne!(
+        sites[0]["implementation"]["site"],
+        sites[1]["implementation"]["site"]
+    );
     for (field, file) in [
         ("dispatch_bytes", "dispatch.bin"),
         ("payload_bytes", "sites.bin"),
