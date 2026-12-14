@@ -35,8 +35,9 @@ actual PC, stop and remaining budget before running the next guard.
 Rejecting the first guard permits host lookup. A later rejection returns
 success for the completed prefix with the current PC and state intact.
 A fault charges the failing attempt and preserves its PC for delivery.
-Registers stay in canonical state and the temporary arena is committed at
-exit. Tracing and active import hooks select single steps. The current
+Private copies share a local frame for GPRs, RIP and RFLAGS. A deferred
+writeback runs on every exit, including errors. Flag calculations are still
+eager. The temporary arena is committed at exit. Tracing and active import hooks select single steps. The current
 budget counts model attempts, including each repeated string iteration.
 `translation_model_steps` counts successful steps. `translation_fused_steps`
 counts successful steps beyond the first in each region.
@@ -64,8 +65,7 @@ hashes. Pass `--pc 0x401007` and one or more indexes to print matching sites.
 Decoder successors carry suggested evidence. The reader keeps unknown
 targets even when direct edges are available. An incomplete guard can
 leave the instruction undecodable. Consult the residual operations for
-dynamic fetches and calls. There is no proof of closed coverage or mapping
-to byte ranges in optimized Wasm. Session output currently records module
+dynamic fetches and calls. The index does not prove closed coverage. Session output currently records module
 paths, so archive dynamic indexes and code.wasm together before eviction.
 
 ## Measurements on 2026-12-14
@@ -84,8 +84,62 @@ requests and return 13. The fused builds skip three intermediate dispatches.
 | PE32+ | Fused | 220735 | 1763 | 2075 |
 
 This short fixture cannot establish a throughput gain on applications.
-Fusion remains opt-in. Additional experiments would be needed to justify
-page-version guards, application-side module table caching, cross-step
-register promotion or deferred flag reconstruction. Precise scalar stores
-assume stable mappings. Concurrent remapping and LOCK remain outside that
-guarantee. Fault vector classification still depends on Sail message tags.
+Fusion remains opt-in. Precise scalar stores assume stable mappings.
+Concurrent remapping and LOCK remain outside that guarantee.
+
+## December 15 validation
+
+The [raw loop samples](region-loops.jsonl) come from
+`python3 tools/measure-loops.py` with other compilation jobs active. Each
+call executes 4,096 ADD/DEC/JNZ iterations, two initial moves and a return
+(12,291 model steps). Checks require 28,678 as the result and no host
+translation. The 21 samples alternate execution order after warmup.
+These measurements include startup and are unsuitable for predicting
+application speedups.
+
+| Guest | Mode | Wasm bytes | Median ms | p95 ms |
+|---|---|---:|---:|---:|
+| PE32 | Single | 223486 | 69.24 | 103.82 |
+| PE32 | Fused | 301796 | 73.36 | 91.31 |
+| PE32+ | Single | 206671 | 51.88 | 94.18 |
+| PE32+ | Fused | 268729 | 48.22 | 87.90 |
+
+The five-instruction fixture exercises 64 seeded inputs at all four
+recoverable boundaries. It compares PC, accumulator, counter, source index
+and flags against individual sites with version guards disabled. Software
+memory caches a verified span of at most 15 bytes in one page and mapping.
+Writes advance the generation shared by aliases. Unmap and protect invalidate
+all slots. The native shared VM always rechecks bytes.
+
+`tools/typed-faults.py` lowers pinned ACL2 forms before both Sail exports.
+The exception payload distinguishes division by zero, quotient overflow,
+instruction length, alignment, protection and invalid opcode. Generic
+protection events lack enough information for a Windows mapping. They
+propagate as explicit failures. Memory faults carry the separate access
+and address record. Refresh both exports before testing changes.
+
+## Publishing an analysis build
+
+Use a fresh destination. Options before the separator go to emit-pe and
+options after it go to Zig.
+
+```sh
+python3 tools/build-aot.py build/model/x86.ir build/fixtures/image32.exe build/analysis32 standard32 -- -Danalysis=true
+python3 tools/guest-map.py build/analysis32/guest-map.jsonl
+bash tools/test-aot-retry.sh
+```
+
+The wrapper stages output under the destination parent and renames the
+directory after validation. A failed Zig build with optional entries gets
+one clean zero-AOT retry unless diagnostics indicate a missing dependency,
+ABI mismatch, panic or allocation failure. The host compiler is required
+for that fallback. Translation and index validation failures abort publication.
+Direct emit-pe continues to generate a project without running Zig.
+
+The analysis option retains unit exports. The range file binds the index
+and the optimized module by SHA-256, with half-open byte ranges covering
+shared function bodies, including local declarations. These ranges identify
+entry dispatchers. They do not attribute every inlined operation to a site.
+For a dynamic module, run `python3 tools/final_ranges.py guest-map.jsonl code.wasm`
+in the appropriate paths and save stdout as wasm-ranges.json beside the
+index. The reader recalculates ranges when the file exists.

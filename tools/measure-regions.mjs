@@ -3,21 +3,25 @@ import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import assert from "node:assert/strict";
 
+const loop = process.argv.includes("--loop");
+const repetitions = loop ? 1 : 100;
+const suite = loop ? "loops" : "regions";
 for (const width of [32,64]) {
     const variants = ["single","fused"].map(mode => {
-        const data = readFileSync(`build/integration/regions/${width}-${mode}/zig-out/bin/program.wasm`);
+        const data = readFileSync(`build/integration/${suite}/${width}-${mode}/zig-out/bin/program.wasm`);
         const miss = () => { throw new Error("Expected complete AOT coverage"); };
         const {exports: api} = new WebAssembly.Instance(new WebAssembly.Module(data), {
             wani_v6: { translate: miss, try_registered: miss },
         });
         function sample() {
             const start = performance.now();
-            for (let i=0;i<100;i++) assert.equal(api.wani_main(), 13);
+            for (let i=0;i<repetitions;i++) assert.equal(api.wani_main(), loop ? 28678 : 13);
             const elapsed = performance.now()-start;
             assert.equal(api.translation_failure(),0);
-            assert.equal(api.translation_model_steps(),5n);
-            assert.equal(api.translation_fused_steps(),mode === "fused" ? 3n : 0n);
-            return elapsed * 10;
+            assert.equal(api.translation_model_steps(),loop ? 12291n : 5n);
+            if (loop && mode === "fused") assert(api.translation_fused_steps() > 0n);
+            else assert.equal(api.translation_fused_steps(),mode === "fused" ? 3n : 0n);
+            return elapsed * 1000 / repetitions;
         }
         sample();
         return {mode, bytes:data.length, sample, timings:[]};
