@@ -228,3 +228,5 @@ cross-mapping accesses, partial writes and fault metadata. The generated
 Wasm runs with a zero-capacity work allocator under both `ReleaseSafe` and
 `ReleaseFast`, before and after Wasm optimization. Compiler, loader and Windows
 execution checks are described in [validation.md](validation.md).
+
+See [recoverable AOT regions and analysis](regions.md) for opt-in direct calls, the semantic index and measured costs.

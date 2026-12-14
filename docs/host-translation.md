@@ -82,3 +82,28 @@ An [application package](sdk-integration.md#windows-application-package) include
 the application, native compiler, model, SDK catalog and compiler tools. WANI
 checks package component identities, passes the SDK ABI and selects a persistent
 code cache. The compiler selects package-local tools before the environment.
+
+## Registered entry probe
+
+Current applications import `wani_v6.try_registered(context, pc)` before
+constructing a translation request. The PC is an i64 for both guest modes.
+The context pointer uses the module address width. The worker and Node try
+guarded variants from the current session. Status 0 means that execution
+already completed. Only status 1 permits another variant or a fresh request.
+Higher values propagate the accepted entry's failure. An import hook runs
+once per attempt, including a miss followed by compilation.
+
+A miss reads the first byte with execute permission. Speculative reads stop
+at inaccessible mappings and preserve the original fault record. A required
+fetch beyond that prefix remains a model operation in the generated code.
+The service prioritizes the current decoder mode. A failed batch with optional
+neighbors gets one clean primary-only build, including link and optimization.
+A successful retry retains the original diagnostic in `batch-failure.txt`.
+
+Set `W32W_EXECUTION` to a unique JSON output path before launching a standard
+host session. Closing the session writes aggregate probe, hit, request,
+snapshot-byte, cache, compile and load counts, loaded module paths, and the
+last application run's step counters where available. A hit includes an
+accepted entry that reports a guest fault. The probe still crosses the host
+boundary. The service cache and in-session registered modules have different
+lifetimes. See [region experiments](regions.md) for checks and limitations.
