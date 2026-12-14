@@ -13,6 +13,10 @@ for width in 32 64; do
     clang --target="$arch-pc-windows-msvc" -O1 -ffreestanding -fno-stack-protector -fno-builtin \
         -fms-extensions -fno-omit-frame-pointer -mno-sse -mno-sse2 -fno-vectorize -fno-slp-vectorize \
         -c tests/pe/exception.c -o "build/fixtures/exception$width.obj"
+    clang --target="$arch-pc-windows-msvc" -O1 -ffreestanding -fno-stack-protector -mno-sse -mno-sse2 \
+        -c tests/pe/divide-veh.c -o "build/fixtures/divide-veh$width.obj"
+    lld-link /nodefaultlib /entry:entry /subsystem:console /dynamicbase \
+        "build/fixtures/divide-veh$width.obj" "${libraries[@]}" "/out:build/fixtures/divide-veh$width.exe"
     extra=()
     if [[ $width == 64 ]]; then
         clang --target=x86_64-pc-windows-msvc -O1 -ffreestanding -fno-stack-protector -fno-builtin \
