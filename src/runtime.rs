@@ -71,9 +71,7 @@ impl<'a> X86<'a> {
     fn initialize_application(&mut self) -> Result<(), Failure> {
         self.configure("app_view", 1.into())?;
         self.configure("rflags", 2.into())?;
-        self.configure("cr4", 0x600u32.into())?;
-        self.configure("x87_control", 0x027f.into())?;
-        self.configure("x87_status", 0.into())
+        self.configure("cr4", 0x600u32.into())
     }
 
     pub fn configure(&mut self, name: &str, value: BigInt) -> Result<(), Failure> {

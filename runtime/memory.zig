@@ -221,19 +221,6 @@ pub const Memory = struct {
         }
     }
 
-    pub fn fetchAdd(self: *Memory, address: u64, bytes: u8, addend: u64) Error!u64 {
-        if (bytes != 1 and bytes != 2 and bytes != 4 and bytes != 8) return error.InvalidModel;
-        if (address % bytes != 0) return error.Capability;
-        try self.checkRange(address, bytes, .read);
-        try self.checkRange(address, bytes, .write);
-        var storage: [8]u8 = @splat(0);
-        try self.readInto(address, storage[0..bytes], false);
-        const previous = std.mem.readInt(u64, &storage, .little);
-        std.mem.writeInt(u64, &storage, previous +% addend, .little);
-        try self.write(address, storage[0..bytes]);
-        return previous;
-    }
-
     pub fn write(self: *Memory, address: u64, bytes: []const u8) Error!void {
         for (bytes, 0..) |byte, completed| {
             const entry = try self.access(address, .write, completed);

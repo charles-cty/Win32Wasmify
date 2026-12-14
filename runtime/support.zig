@@ -15,15 +15,6 @@ pub const FloatState = extern struct {
     x87_status: u32 = 0,
     mxcsr: u32 = 0x1f80,
     address_bits: u32 = 64,
-
-    pub fn x87ExceptionCode(self: FloatState) ?u32 {
-        const pending = self.x87_status & ~self.x87_control & 0x3f;
-        const codes = [_]u32{ if (self.x87_status & 0x40 != 0) 0xc0000092 else 0xc0000090, 0xc000008d, 0xc000008e, 0xc0000091, 0xc0000093, 0xc000008f };
-        for (codes, 0..) |code, index| {
-            if (pending & (@as(u32, 1) << @intCast(index)) != 0) return code;
-        }
-        return null;
-    }
 };
 
 const model_errors = [_]Error{ error.InvalidModel, error.Capability, error.Limit, error.Assertion, error.ModelExit, error.ArchitecturalFault, error.MemoryFault, error.OutOfMemory, error.ProcessExit, error.DllInitFailed, error.ContextTransfer, error.ThreadExit };
@@ -452,7 +443,6 @@ pub const Primitive = enum {
     PrintBits,
     PrintLine,
     ReadMemory,
-    AtomicFetchAdd,
     AnnounceWrite,
     WriteMemory,
     Cons,
@@ -662,12 +652,6 @@ pub fn primitive(comptime kind: Primitive, comptime T: type, ctx: anytype, args:
             const message = if (kind == .PrintLine) args[0] else try std.mem.concat(allocator, u8, &.{ args[0], if (kind == .PrintInteger) try (try asInteger(ctx, args[1])).toStringAlloc(allocator, 10, .lower) else try bitsString(ctx, try asBits(ctx, args[1])) });
             try ctx.log(message);
             return;
-        },
-        .AtomicFetchAdd => {
-            const address = try coerce(u64, ctx, args[0]);
-            const bytes = try coerce(u8, ctx, args[1]);
-            const addend = try coerce(u64, ctx, args[2]);
-            return coerce(T, ctx, try ctx.memory.fetchAdd(address, bytes, addend));
         },
         .ReadMemory, .AnnounceWrite, .WriteMemory => {
             const address = if (comptime fixedBits(@TypeOf(args[2])))

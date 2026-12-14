@@ -1,0 +1,23 @@
+--- a/model/two_byte_opcodes_dispatch.sail
++++ b/model/two_byte_opcodes_dispatch.sail
+@@ -1715,7 +1715,19 @@
+               if 0xf0 == prefixes[lck] then {
+                   x86_fault("(:UD)")
+               };
+-              x86_model_error("Opcode Unimplemented in x86isa!")
++              if is_some(check_instruction_length(start_rip, temp_rip, 0b000)) then x86_fault("(:GP 0)");
++              let leaf = truncate(rgfi(0), 32);
++              // Fixed application CPU: vendor Win32Wasmify, no optional features.
++              let (a, b, c, d) : (bits(32), bits(32), bits(32), bits(32)) =
++                  if leaf == 0x00000000 then (0x00000001, 0x336e6957, 0x7966696d, 0x73615732)
++                  else if leaf == 0x00000001 then (0x00000600, 0x00010000, 0x00000000, 0x00000000)
++                  else if leaf == 0x80000000 then (0x80000000, 0x00000000, 0x00000000, 0x00000000)
++                  else (0x00000000, 0x00000000, 0x00000000, 0x00000000);
++              write_rgfi(0, sail_zero_extend(a, 64));
++              write_rgfi(3, sail_zero_extend(b, 64));
++              write_rgfi(1, sail_zero_extend(c, 64));
++              write_rgfi(2, sail_zero_extend(d, 64));
++              write_iptr(proc_mode, temp_rip)
+           },
+           163 => {
+               if 0xf0 == prefixes[lck] then {

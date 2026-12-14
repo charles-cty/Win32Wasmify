@@ -27,15 +27,11 @@ access. Native control machines share naturally aligned scalar memory accesses
 with the primary machine. Low-address native mappings require a recorded mapping
 owned by the calling machine or its shared process owner. Unknown low-address
 regions stay inaccessible even if committed in the host process.
-Naturally aligned LOCK XADD uses a sequentially consistent scalar atomic add
-at widths 8/16/32/64. Other locked operations, unaligned locked operands,
-device memory and general x86 memory-order observations across threads remain
-outside the profile. XADD exchanges the source with the old destination and
-sets arithmetic flags; nonlocked register and memory forms also work.
-Immediate BTR clears the selected bit modulo operand width, reports its old
-value in CF and preserves ZF. Locked BTR remains outside the profile. Supported guest
-faults enter the exception dispatcher. See [guest exceptions](guest-exceptions.md)
-for context, unwind and language-handler boundaries. Floating-point and vector instruction completeness
+XADD and BTR are outside the exported model profile. Locked memory operations,
+device memory and general x86 memory-order observations across threads are also
+outside the profile. Supported guest faults enter the exception dispatcher.
+See [guest exceptions](guest-exceptions.md) for context, unwind and
+language-handler boundaries. Floating-point and vector instruction completeness
 is not established by the model's state types.
 
 Each machine owns raw guest x87 control/status and MXCSR values. CRT domains
@@ -48,43 +44,13 @@ stack state that the model cannot represent. PE32 public RtlCaptureContext
 retains its integer/segment capture flags. An x86 jump buffer has no floating
 state; the x64 jump buffer restores its control word and MXCSR.
 
-The model executes `FNINIT` (`DB E3`) without waiting for pending x87 exceptions.
-It sets the x87 control word to 0x037f and clears the status word. The x87 stack
-remains empty. MXCSR and integer flags retain their values. This reset also
-persists across a normal return from a guest callback. `FNCLEX` (`DB E2`)
-clears status bits 0–7 and 15 without waiting. It preserves the x87 control
-word, TOP, condition codes, MXCSR and integer flags.
-`FWAIT` (9B) checks pending unmasked x87 status and raises MF. CR0.MP with
-CR0.TS raises NM. `FNSTCW` (D9 /7 memory) stores the control word without
-waiting; `FLDCW` (D9 /5 memory) checks pending exceptions before loading it.
-Operands are 16 bits regardless of operand-size prefixes. Flags and MXCSR
-are preserved. MF enters guest exception dispatch with the corresponding
-Windows floating-point exception code. Legacy external FPU interrupt delivery
-is outside the application profile.
+`CPUID` returns the fixed virtual CPU description in the model patch.
+It reports vendor `Win32Wasmify`, basic leaves 0 and 1, extended enumeration
+leaf 0x80000000, and zero optional feature bits. Other leaves return zero.
+CPU enumeration is independent of host hardware.
 
-Legacy `XORPS` and `XORPD` perform a bitwise operation on the low 128 vector
-bits and preserve higher bits and integer flags. Memory sources require
-16-byte linear alignment. CPUID returns the fixed virtual CPU description
-in the model patches: vendor `Win32Wasmify`, basic leaves 0 and 1, extended
-enumeration leaf 0x80000000, and zero optional feature bits. Other leaves
-return zero. CPU enumeration is independent of host hardware.
-Legacy `PUNPCKLQDQ` interleaves the two low 64-bit lanes without floating-point
-effects. It preserves upper vector bits and requires aligned 128-bit memory.
-Legacy `ANDPS`/`ANDPD` perform bitwise AND without floating-point effects,
-preserve upper vector bits and flags, and require aligned 128-bit memory.
-Legacy `PACKUSWB` clamps signed 16-bit words to unsigned bytes, packs the
-destination before the source, and preserves upper vector bits and flags.
-Memory inputs require 16-byte alignment.
-Legacy `PADDD` adds four 32-bit lanes with independent wraparound and preserves
-upper vector bits and flags. Memory operands require 16-byte alignment.
-Repeated `MOVS` skips memory at zero count and repeats independently of ZF.
-Each completed element updates the selected address-size counter and pointers.
-Legacy `PSHUFD` selects each 32-bit output lane from the original source using
-its immediate byte. It preserves upper vector bits and integer flags; memory
-sources require 16-byte alignment.
-
-The profile excludes x87 arithmetic, other floating control instructions and SSE floating
-arithmetic that observes rounding, denormals and exception flags. Those
+Instruction coverage follows the exported Sail snapshot. The model lacks x87
+instruction execution and some SSE operations. Unsupported
 instructions must report a model capability failure. Wasm-compiled C arithmetic
 uses the Wasm numerical contract. CRT control-state APIs record guest settings;
 they do not change the host floating environment or Wasm arithmetic behavior.

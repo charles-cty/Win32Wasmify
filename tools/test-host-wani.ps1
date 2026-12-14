@@ -26,7 +26,7 @@ New-Item -ItemType Directory -Path $WorkDirectory -Force | Out-Null
 foreach ($name in @('semantics.zig')) {
     Copy-Item -LiteralPath (Join-Path $GeneratedSource $name) -Destination $WorkDirectory
 }
-foreach ($name in @('support.zig', 'number.zig', 'x86.zig', 'translation.zig', 'translation-exports.zig', 'allocation.zig')) {
+foreach ($name in @('support.zig', 'number.zig', 'translation.zig', 'translation-exports.zig', 'allocation.zig')) {
     Copy-Item -LiteralPath (Join-Path $ProjectSource "runtime/$name") -Destination $WorkDirectory
 }
 Copy-Item -LiteralPath (Join-Path $ProjectSource 'runtime/code-profile.zig') -Destination (Join-Path $WorkDirectory 'profile.zig')

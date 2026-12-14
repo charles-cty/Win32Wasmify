@@ -36,6 +36,4 @@ assert.equal(BigInt.asUintN(64, runtime.instance.exports.run_block(0xfffffffffff
 assert.equal(runtime.compilations, beforeBlock + 1);
 assert.equal(BigInt.asUintN(64, runtime.instance.exports.run_block(5n)), 21n);
 assert.equal(runtime.compilations, beforeBlock + 1);
-assert.equal(runtime.instance.exports.run_fninit(), 1);
-assert.equal(runtime.instance.exports.run_fninit(), 1);
 runtime.close();

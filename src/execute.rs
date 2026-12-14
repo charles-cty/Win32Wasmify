@@ -869,7 +869,7 @@ impl<'a> Machine<'a> {
     ) -> Result<Value, FailureKind> {
         use Primitive::*;
         if let Some(staging) = &self.staging {
-            if matches!(primitive, WriteMemory | AnnounceWrite | AtomicFetchAdd) {
+            if matches!(primitive, WriteMemory | AnnounceWrite) {
                 staging.borrow_mut().operation = Some(format!("{primitive:?}"));
                 return Err(FailureKind::Suspended);
             }
@@ -1088,28 +1088,6 @@ impl<'a> Machine<'a> {
             PrintLine => {
                 self.events.push(args[0].string()?.to_owned());
                 Value::Unit
-            }
-            AtomicFetchAdd => {
-                let address = args[0]
-                    .bits()?
-                    .value
-                    .to_u64()
-                    .ok_or_else(|| invalid("atomic address"))?;
-                let length = args[1]
-                    .bits()?
-                    .value
-                    .to_usize()
-                    .ok_or_else(|| invalid("atomic size"))?;
-                if !matches!(length, 1 | 2 | 4 | 8) || address % length as u64 != 0 {
-                    return Err(FailureKind::Capability("unaligned atomic fetch-add".into()));
-                }
-                let addend = args[2]
-                    .bits()?
-                    .value
-                    .to_u64()
-                    .ok_or_else(|| invalid("atomic addend"))?;
-                let previous = self.memory.fetch_add(address, length, addend)?;
-                Value::Bits(Bits::new(64, previous.into()))
             }
             ReadMemory | WriteMemory | AnnounceWrite => {
                 let address = args[2]

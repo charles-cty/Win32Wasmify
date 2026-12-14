@@ -39,10 +39,6 @@ pub const X86 = struct {
     }
     fn begin(self: *X86, address: u64) rt.Error!bool {
         if (self.imports) |hook| if (try hook.before(hook.context, &self.machine, address) == .redirect) return false;
-        // The SDK record owns floating state between instructions, including
-        // changes made by a callback whose integer checkpoint was restored.
-        @field(self.machine.state, model.registers.x87_control) = @intCast(self.machine.floating.x87_control);
-        @field(self.machine.state, model.registers.x87_status) = @intCast(self.machine.floating.x87_status);
         return true;
     }
     pub fn step(self: *X86) rt.Error!void {
@@ -73,8 +69,6 @@ pub const X86 = struct {
             return failure;
         };
         try rt.commit(&self.machine, false);
-        self.machine.floating.x87_control = @field(self.machine.state, model.registers.x87_control);
-        self.machine.floating.x87_status = @field(self.machine.state, model.registers.x87_status);
         self.guest_instructions += 1;
         if (self.imports) |hook| hook.after(hook.context, address);
     }

@@ -872,12 +872,6 @@ pub const Bridge = struct {
             }, fault.address };
         } else if (std.mem.indexOf(u8, machine.last_message, ":de") != null) {
             code = 0xc0000094;
-        } else if (std.mem.indexOf(u8, machine.last_message, ":mf") != null) {
-            const floating: v.FloatState = .{
-                .x87_status = @intCast(try machine.scalarRegister("x87_status")),
-                .x87_control = @intCast(try machine.scalarRegister("x87_control")),
-            };
-            code = floating.x87ExceptionCode() orelse return error.InvalidModel;
         } else if (std.mem.indexOf(u8, machine.last_message, ":gp") != null) {
             code = 0xc0000005;
         }

@@ -35,16 +35,6 @@ fn writer(context: ?*anyopaque) callconv(.c) u32 {
     return 0;
 }
 
-fn adder(context: ?*anyopaque) callconv(.c) u32 {
-    const shared: *Shared = @ptrCast(@alignCast(context));
-    var memory: Memory = .{ .allocator = allocator, .shared_owner = shared.owner };
-    defer memory.deinit();
-    inline for (.{ 1, 2, 4, 8 }, 0..) |bytes, index| {
-        for (0..20000) |_| _ = memory.fetchAdd(shared.address + index * 16, bytes, 1) catch return 14;
-    }
-    return 0;
-}
-
 pub export fn wani_main() u32 {
     _ = wani_initialize_guest();
     defer wani_pe_shutdown_controls();
@@ -66,20 +56,6 @@ pub export fn wani_main() u32 {
         stop.store(phase, .release);
     }
     if (WaitForSingleObject(thread, 10000) != 0) return 8;
-    const counter = address + 64;
-    memory.write(counter, &(@as([64]u8, @splat(0)))) catch return 15;
-    shared.address = counter;
-    const other = CreateThread(null, 0, adder, &shared, 0, null) orelse return 16;
-    defer _ = CloseHandle(other);
-    inline for (.{ 1, 2, 4, 8 }, 0..) |bytes, index| {
-        for (0..20000) |_| _ = memory.fetchAdd(counter + index * 16, bytes, 1) catch return 17;
-    }
-    if (WaitForSingleObject(other, 10000) != 0) return 18;
-    inline for (.{ u8, u16, u32, u64 }, 0..) |Scalar, index| {
-        var total: [@sizeOf(Scalar)]u8 = undefined;
-        memory.readInto(counter + index * 16, &total, false) catch return 19;
-        if (std.mem.readInt(Scalar, &total, .little) != @as(Scalar, @truncate(@as(u64, 40000)))) return 20;
-    }
     // Check both sides of alignment and page boundaries with asymmetric bytes.
     const pattern = [_]u8{ 0x13, 0x80, 0x41, 0xff, 0x6e, 0xa9, 0x05, 0xd2 };
     for ([_]u64{ 0, 1, 2, 3, 4, 7, 8, 4093, 4095, 4096 }) |offset| {

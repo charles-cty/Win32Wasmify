@@ -374,41 +374,6 @@ impl Memory {
         result
     }
 
-    /// The evaluator owns one private CPU/memory; preflight the complete write.
-    pub fn fetch_add(
-        &mut self,
-        address: u64,
-        length: usize,
-        addend: u64,
-    ) -> Result<u64, MemoryError> {
-        for completed in 0..length {
-            let current = address
-                .checked_add(completed as u64)
-                .ok_or(MemoryError::AddressOverflow { address, completed })?;
-            let (_, mapping) = self.mapping(current).ok_or(MemoryError::Unmapped {
-                address: current,
-                completed,
-            })?;
-            if !mapping.permissions.write {
-                return Err(MemoryError::Protection {
-                    address: current,
-                    access: Access::Write,
-                    completed,
-                });
-            }
-        }
-        let bytes = self.read(address, length)?;
-        let previous = bytes
-            .iter()
-            .enumerate()
-            .fold(0u64, |value, (i, byte)| value | u64::from(*byte) << (8 * i));
-        self.write(
-            address,
-            &previous.wrapping_add(addend).to_le_bytes()[..length],
-        )?;
-        Ok(previous)
-    }
-
     pub fn announce_write(&mut self, address: u64, length: usize) {
         self.events
             .push(MemoryEvent::AnnounceWrite { address, length });

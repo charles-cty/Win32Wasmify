@@ -9,10 +9,6 @@ for width in 32 64; do
         zig dlltool -k -m "$machine" -d "tests/pe/exception-$name-$width.def" -l "build/fixtures/exception-$name$width.lib"
         libraries+=("build/fixtures/exception-$name$width.lib")
     done
-    clang --target="$arch-pc-windows-msvc" -O1 -ffreestanding -fno-stack-protector -fno-builtin \
-        -mno-sse -mno-sse2 -c tests/pe/fninit.c -o "build/fixtures/fninit$width.obj"
-    lld-link /nodefaultlib /entry:entry /subsystem:console /dynamicbase "build/fixtures/fninit$width.obj" \
-        "build/fixtures/exception-kernel32$width.lib" "/out:build/fixtures/fninit$width.exe"
     zig dlltool -m "$machine" -d tests/pe/exception-msvcrt.def -l "build/fixtures/exception-msvcrt$width.lib"
     clang --target="$arch-pc-windows-msvc" -O1 -ffreestanding -fno-stack-protector -fno-builtin \
         -fms-extensions -fno-omit-frame-pointer -mno-sse -mno-sse2 -fno-vectorize -fno-slp-vectorize \
