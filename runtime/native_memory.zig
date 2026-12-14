@@ -67,7 +67,10 @@ pub const Memory = struct {
     pub fn mapping(self: *const Memory, address: u64) ?Mapping {
         var region: Region = undefined;
         if (vm_query(address, &region) != 0 or region.state != 0x1000 or region.protect & 0x100 != 0) return null;
-        if (region.allocation_base < 0x10010000) {
+        // WANI reserves the linear window at 64 KiB. Its capacity depends
+        // on the process budget, which can be less than the family budget.
+        // A separate VirtualAlloc may therefore be below the linker maximum.
+        if (region.allocation_base == 0x10000) {
             const owned = self.ownedMapping(address) orelse return null;
             const end = @min(region.base + region.bytes, owned.end);
             region.base = @max(region.base, owned.start);

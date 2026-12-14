@@ -1,7 +1,7 @@
 use win32wasmify::memory::{Access, Memory, MemoryError, MemoryEvent, Permissions};
 
 #[test]
-fn native_low_addresses_require_executor_owned_mappings() {
+fn native_linear_window_requires_executor_owned_mappings() {
     use std::{fs, path::PathBuf, process::Command};
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let directory = root.join("build/integration/native-mappings");

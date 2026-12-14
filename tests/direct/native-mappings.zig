@@ -20,11 +20,11 @@ export fn vm_query(address: u64, output: *Region) u32 {
         return 0;
     }
     if (address < 0x10000 or address >= 0x20000000) return 0xc000000d;
-    output.* = .{ .base = address & ~@as(u64, 0xfff), .allocation_base = address & ~@as(u64, 0xffff), .bytes = 0x1000, .allocation_bytes = 0x10000, .charged_bytes = 0x10000, .allocation_protect = 4, .state = 0x1000, .protect = protection, .kind = 0x20000 };
+    output.* = .{ .base = address & ~@as(u64, 0xfff), .allocation_base = if (address < 0x8100000) 0x10000 else address & ~@as(u64, 0xffff), .bytes = 0x1000, .allocation_bytes = 0x10000, .charged_bytes = 0x10000, .allocation_protect = 4, .state = 0x1000, .protect = protection, .kind = 0x20000 };
     return 0;
 }
 
-test "native low-address mappings require executor ownership" {
+test "only the native linear window requires executor ownership" {
     var owner: mem.Memory = .{ .allocator = std.testing.allocator };
     defer owner.mappings.deinit(std.testing.allocator);
     var thread: mem.Memory = .{ .allocator = std.testing.allocator, .shared_owner = &owner };
@@ -50,6 +50,12 @@ test "native low-address mappings require executor ownership" {
     protection = 4;
     thread.mappings.clearRetainingCapacity();
     try std.testing.expect(thread.mapping(0x30000) == null);
+    try std.testing.expect(thread.mapping(0x80fffff) == null);
+    try thread.checkRange(0x8140000, 4, .write);
+    protection = 0x20;
+    try thread.checkRange(0x8140000, 6, .execute);
+    try std.testing.expectError(error.MemoryFault, thread.checkRange(0x8140000, 4, .write));
+    protection = 4;
     try std.testing.expect(thread.mapping(0x10010000) != null);
     try std.testing.expect(thread.mapping(0x20000000) == null);
     var bytes: [4]u8 = @splat(0);
