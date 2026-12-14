@@ -81,7 +81,11 @@ pub fn dispatch(context: *Context, bytes: []const u8, comptime regions: bool) vo
         if (regions) predicted = std.mem.readInt(u32, record[12..16], .little);
         const offset = std.mem.readInt(u32, record[16..20], .little);
         context.remaining -= 1;
-        context.cpu.stepKnown(context.pc, model.units[unit], offset) catch |failure| {
+        const result = if (@hasDecl(X86, "stepRegion"))
+            context.cpu.stepRegion(&context.pc, model.units[unit], offset, context.stop, &context.remaining)
+        else
+            context.cpu.stepKnown(context.pc, model.units[unit], offset);
+        result catch |failure| {
             context.cpu.dispatchFailure(failure, context.pc) catch |unhandled| {
                 context.failure = unhandled;
                 return;

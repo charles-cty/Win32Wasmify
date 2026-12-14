@@ -803,7 +803,37 @@ pub fn templateResult(status: u32) Error!void {
 
 /// Address-specific data for an AOT entry. Scalar words appear in state
 /// write order followed by continuation argument order and the byte guard.
+pub const RegionProgress = struct {
+    stop: u64,
+    available: u64,
+    attempted: u64 = 0,
+    completed: u64 = 0,
+    pc: u64,
+};
+
+// All effects live in the canonical context. Keep the temporary arena alive
+// across these bounded calls and drain it once in X86.complete on every exit.
+pub fn runRegion(ctx: anytype, site: Site, comptime rip: []const u8, comptime steps: anytype) Error!bool {
+    const progress = site.progress orelse return steps[0][1](ctx);
+    inline for (steps) |step| {
+        const pc = @field(ctx.state, rip);
+        if (pc != step[0] or pc == progress.stop or progress.attempted == progress.available)
+            return progress.completed != 0;
+        progress.pc = pc;
+        progress.attempted += 1;
+        if (!try step[1](ctx)) {
+            // No effects or budget charge for the rejected instruction.
+            progress.attempted -= 1;
+            return progress.completed != 0;
+        }
+        try ctx.checkException();
+        progress.completed += 1;
+    }
+    return true;
+}
+
 pub const Site = struct {
+    progress: ?*RegionProgress = null,
     address: u64,
     bytes: []const u8,
 

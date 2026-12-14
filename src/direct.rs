@@ -1149,7 +1149,7 @@ pub(crate) fn generate(
             arguments.push(compiler.variable(source));
         }
         let local = name("f", entry.function);
-        if let Some(layout) = layout {
+        if let Some(layout) = layout.filter(|_| entry.template.is_some()) {
             body.push(crate::unit::invoke(
                 &mut module,
                 &mut emitted,
@@ -1194,7 +1194,28 @@ pub(crate) fn generate(
             Some(E::Integer(
                 handler.map_or(entry.address, |h| u64::from(h.tag)).into(),
             )),
-            vec![S::Return(attempt(call(id(&wrapper_name), arguments)))],
+            if let Some(pcs) = layout.and_then(|l| l.regions.get(&entry.address)) {
+                let calls = pcs
+                    .iter()
+                    .map(|pc| {
+                        E::Tuple(vec![
+                            E::Integer((*pc).into()),
+                            id(&format!("instruction_{pc:x}")),
+                        ])
+                    })
+                    .collect();
+                vec![S::Return(attempt(rt(
+                    "runRegion",
+                    vec![
+                        context(),
+                        id("site"),
+                        member(id("registers"), "rip"),
+                        E::Tuple(calls),
+                    ],
+                )))]
+            } else {
+                vec![S::Return(attempt(call(id(&wrapper_name), arguments)))]
+            },
         ));
     }
     dispatch_arms.push((None, vec![S::Return(E::Bool(false))]));

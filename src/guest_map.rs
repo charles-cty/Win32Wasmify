@@ -65,6 +65,16 @@ impl Index {
                 })
             })
             .collect();
+        if let Some((layout, _)) = layout {
+            for (start, pcs) in &layout.regions {
+                let boundaries: Vec<_>=pcs.iter().enumerate().map(|(n,pc)|json!({"pc":format!("{pc:#x}"),"completed":n,"state":"canonical"})).collect();
+                writeln!(
+                    self.output,
+                    "{}",
+                    json!({"kind":"region","unit":unit,"start":format!("{start:#x}"),"boundaries":boundaries})
+                )?;
+            }
+        }
         for entry in entries.values() {
             let template = entry.template.map(|t| t.index);
             let effect = if let Some(t) = template {

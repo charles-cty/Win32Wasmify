@@ -17,6 +17,7 @@ pub const X86 = struct {
     imports: ?ImportHook = null,
     faults: ?FaultHook = null,
     guest_instructions: u64 = 0,
+    fused_steps: u64 = 0,
 
     pub fn init(allocator: std.mem.Allocator) !X86 {
         var self: X86 = .{ .machine = model.Context.init(allocator) };
@@ -54,6 +55,19 @@ pub const X86 = struct {
     pub noinline fn stepKnown(self: *X86, address: u64, unit: *const fn (*model.Context, *const rt.Site) callconv(.c) u32, offset: u32) rt.Error!void {
         const site = rt.Site.init(address, @embedFile("sites.bin"), offset);
         if (try self.begin(address)) try self.complete(address, rt.entryResult(unit(&self.machine, &site)));
+    }
+    pub noinline fn stepRegion(self: *X86, address: *u64, unit: *const fn (*model.Context, *const rt.Site) callconv(.c) u32, offset: u32, stop: u64, remaining: *u64) rt.Error!void {
+        if (self.imports != null or model.trace_enabled) return self.stepKnown(address.*, unit, offset);
+        var site = rt.Site.init(address.*, @embedFile("sites.bin"), offset);
+        var progress: rt.RegionProgress = .{ .pc = address.*, .stop = stop, .available = remaining.* + 1 };
+        site.progress = &progress;
+        const status = unit(&self.machine, &site);
+        // First attempt was charged by flow. complete counts one success.
+        remaining.* -= progress.attempted -| 1;
+        address.* = progress.pc;
+        self.fused_steps += progress.completed -| 1;
+        self.guest_instructions += progress.completed -| @as(u64, @intFromBool(status == 0));
+        try self.complete(address.*, rt.entryResult(status));
     }
     fn complete(self: *X86, address: u64, result: rt.Error!bool) rt.Error!void {
         const known = result catch |failure| {

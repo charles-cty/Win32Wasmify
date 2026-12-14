@@ -513,6 +513,8 @@ pub fn emit_process(
     });
     for (export, field) in [
         ("translation_imports", "last_imports"),
+        ("translation_fused_steps", "last_fused_steps"),
+        ("translation_model_steps", "last_model_steps"),
         ("translation_tls_callbacks", "last_callbacks"),
         ("translation_dll_calls", "last_dll_calls"),
         ("translation_loader_status", "last_loader_status"),

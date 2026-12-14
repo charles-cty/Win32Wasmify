@@ -268,3 +268,52 @@ fn shared_site_guards_check_code_before_committing_staged_writes() {
     );
     fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn recoverable_region_has_checked_interior_boundaries() {
+    let directory = PathBuf::from(format!("build/integration/region-{}", std::process::id()));
+    let model = Program::parse(&fs::read_to_string("build/model/x86.ir").unwrap()).unwrap();
+    let mut bytes = fs::read("build/fixtures/image32.exe").unwrap();
+    let image = Image::parse(bytes.clone()).unwrap();
+    let text = image.sections.iter().find(|s| s.name == ".text").unwrap();
+    let start = (text.file_offset + image.entry_rva - text.rva) as usize;
+    let code = [
+        0xb8, 6, 0, 0, 0, 0x83, 0xc0, 7, 0x83, 0xf8, 13, 0x72, 1, 0xc3, 0xc3,
+    ];
+    bytes[start..start + code.len()].copy_from_slice(&code);
+    emit_process(
+        &model,
+        &Image::parse(bytes).unwrap(),
+        image.preferred_base,
+        Inputs {
+            executable_name: "image32.exe",
+            libraries: &[],
+            resources: &[],
+        },
+        &directory,
+        EmitOptions {
+            profile: Profile::Standard32,
+            hints: &Hints::default(),
+            trace: false,
+            budget: Budget {
+                entries: 6,
+                fuse: true,
+                ..Budget::default()
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(json(directory.join("translation.json"))["fused_regions"], 1);
+    fs::copy("tests/direct/region.zig", directory.join("check.zig")).unwrap();
+    let output = Command::new("zig")
+        .current_dir(&directory)
+        .args(["test", "check.zig"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::remove_dir_all(directory).unwrap();
+}

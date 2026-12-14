@@ -145,6 +145,7 @@ pub(crate) struct Handler {
 
 /// A staging batch emits only the handlers that earlier units cannot supply.
 pub(crate) struct Layout {
+    pub regions: BTreeMap<u64, Vec<u64>>,
     pub unit: usize,
     pub handlers: BTreeMap<u64, Handler>,
     pub owners: Vec<(u64, u32, u32)>,
@@ -236,6 +237,7 @@ impl Index {
             }
         }
         Ok(Layout {
+            regions: Default::default(),
             unit,
             handlers,
             owners,

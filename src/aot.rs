@@ -25,6 +25,8 @@ pub struct Budget {
     pub steps: usize,
     pub unit_entries: usize,
     pub unit_slots: usize,
+    pub fuse: bool,
+    pub fuse_memory: bool,
 }
 
 impl Default for Budget {
@@ -36,6 +38,8 @@ impl Default for Budget {
             steps: 2_000_000,
             unit_entries: 32,
             unit_slots: 65536,
+            fuse: false,
+            fuse_memory: false,
         }
     }
 }
@@ -59,6 +63,7 @@ pub(crate) struct Metrics {
     accepted: usize,
     imports: usize,
     model_steps: u64,
+    fused_regions: usize,
     data_only_batches: usize,
     payload_bytes: u32,
     dispatch_bytes: u64,
@@ -165,6 +170,7 @@ struct Output<'a> {
     owners: BTreeMap<u64, (u32, u32)>,
     flushed_slots: usize,
     index: crate::unit::Index,
+    bits: u32,
     map: crate::guest_map::Index,
     sites: BufWriter<std::fs::File>,
 }
@@ -175,9 +181,14 @@ impl Output<'_> {
             return Ok(());
         }
         let start = Instant::now();
-        let layout = self
+        let mut layout = self
             .index
             .layout(batch.unit, &batch.program, &batch.entries)?;
+        if metrics.budget.fuse && !self.trace {
+            layout.regions =
+                crate::region::plan(&batch.entries, self.bits, metrics.budget.fuse_memory);
+            metrics.fused_regions += layout.regions.len();
+        }
         metrics.lowering_us += start.elapsed().as_micros();
         let start = Instant::now();
         let base = metrics.payload_bytes;
@@ -305,6 +316,7 @@ pub(crate) fn compile(
         owners: BTreeMap::new(),
         flushed_slots: 0,
         index: Default::default(),
+        bits: if guest64 { 64 } else { 32 },
         map: crate::guest_map::Index::new(
             directory,
             program,
@@ -369,7 +381,13 @@ pub(crate) fn compile(
                 available.min(unit_free),
                 budget.functions - batch.functions,
                 budget.steps,
-                true,
+                !(budget.fuse
+                    && !trace
+                    && (hints.regions.is_empty()
+                        || hints.regions.iter().flatten().any(|&rva| {
+                            images[0].base.checked_add(rva.into()) == Some(entry.address)
+                        }))
+                    && crate::region::private(&entry, output.bits, budget.fuse_memory)),
             );
             specialization += start.elapsed();
             let Err(error) = result else { break };
@@ -389,6 +407,13 @@ pub(crate) fn compile(
         }
         if metrics.stop.is_some() {
             break;
+        }
+        if let Some(site) = batch
+            .entries
+            .get_mut(&entry.address)
+            .filter(|s| s.template.is_none())
+        {
+            crate::region::guard(site, &entry, output.bits, budget.fuse_memory);
         }
         metrics.imports += usize::from(import);
     }
