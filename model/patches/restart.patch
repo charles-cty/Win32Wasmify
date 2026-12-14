@@ -1,0 +1,219 @@
+--- a/model/string.sail
++++ b/model/string.sail
+@@ -16,6 +16,13 @@
+         rflags_var[df]
+     };
+     let counter_addr_size : address_size = select_address_size(proc_mode, Some(prefixes));
++    let repeated : bool = group_1_prefix == 0xf3 | group_1_prefix == 0xf2;
++    if repeated then {
++        if rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, rex_byte) == 0x0000000000000000 then {
++            write_iptr(proc_mode, temp_rip);
++            return ()
++        }
++    };
+     let select_byte_operand : bool = 0xa4 == opcode;
+     let operand_size : {|1, 2, 4, 8|} = select_operand_size(proc_mode, select_byte_operand, rex_byte, false, prefixes, false, false, false);
+     let counter_addr_size_2_4? : bool = counter_addr_size == 2 | counter_addr_size == 4;
+@@ -74,33 +81,12 @@
+     let src_addr : sbits(49) = bits_of_int(src_addr, 49);
+     let dst_addr : sbits(49) = bits_of_int(dst_addr, 49);
+     wme_size(proc_mode, select_address_size(proc_mode, Some(prefixes)), operand_size, sail_sign_extend(original_dst_addr, 64), None(), 0, src, inst_ac?, false);
+-    (match group_1_prefix {
+-      243 => {
+-          let counter : bits(64) = rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, rex_byte);
+-          let counter : bits(64) = sail_mask(64, trunc(counter_addr_size, bits_of_int(unsigned(counter) - 1, 64)));
+-          if counter == 0x0000000000000000 | (let rflags_var : rflagsbits = rflags in rflags_var[zf]) == 0b0 then {
+-              write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte)
+-          } else {
+-              {
+-                  write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte);
+-                  write_iptr(proc_mode, temp_rip)
+-              }
+-          }
+-      },
+-      242 => {
+-          let counter : bits(64) = rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, rex_byte);
+-          let counter : bits(64) = sail_mask(64, trunc(counter_addr_size, bits_of_int(unsigned(counter) - 1, 64)));
+-          if counter == 0x0000000000000000 | (let rflags_var : rflagsbits = rflags in rflags_var[zf]) == 0b1 then {
+-              {
+-                  write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte);
+-                  write_iptr(proc_mode, temp_rip)
+-              }
+-          } else {
+-              write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte)
+-          }
+-      },
+-      _ => write_iptr(proc_mode, temp_rip)
+-    }) : unit;
++    if repeated then {
++        let counter : bits(64) = rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, rex_byte);
++        let counter : bits(64) = bits_of_int(unsigned(counter) - 1, 64);
++        write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte);
++        if counter == 0x0000000000000000 then write_iptr(proc_mode, temp_rip)
++    } else write_iptr(proc_mode, temp_rip);
+     (match counter_addr_size {
+       2 => write_rgfi_size(0x2, 0x6, sail_zero_extend(truncate(src_addr, 16), 64), rex_byte),
+       4 => write_rgfi_size(0x4, 0x6, sail_zero_extend(truncate(src_addr, 32), 64), rex_byte),
+@@ -130,6 +116,13 @@
+         rflags_var[df]
+     };
+     let counter_addr_size : address_size = select_address_size(proc_mode, Some(prefixes));
++    let repeated : bool = group_1_prefix == 0xf3 | group_1_prefix == 0xf2;
++    if repeated then {
++        if rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, rex_byte) == 0x0000000000000000 then {
++            write_iptr(proc_mode, temp_rip);
++            return ()
++        }
++    };
+     let select_byte_operand : bool = 0xa6 == opcode;
+     let operand_size : {|1, 2, 4, 8|} = select_operand_size(proc_mode, select_byte_operand, rex_byte, false, prefixes, false, false, false);
+     let counter_addr_size_2_4? : bool = counter_addr_size == 2 | counter_addr_size == 4;
+@@ -154,7 +147,7 @@
+     if not_bool(counter_addr_size_2_4?) & not_bool(canonical_address_p(signed(dst_addr))) then x86_model_error(":DST-ADDR-NOT-CANONICAL");
+     let dst : bits(128) = rme_size(proc_mode, select_address_size(proc_mode, Some(prefixes)), operand_size, truncate(dst_addr, 64), None(), 0, ":R", inst_ac?, false);
+     let input_rflags : rflagsbits = rflags;
+-    let (result, output_rflags, undefined_flags) : (bits(64), rflagsbits, rflagsbits) = gpr_arith_logic_spec(operand_size, 4, truncate(dst, 64), truncate(src, 64), input_rflags);
++    let (result, output_rflags, undefined_flags) : (bits(64), rflagsbits, rflagsbits) = gpr_arith_logic_spec(operand_size, 4, truncate(src, 64), truncate(dst, 64), input_rflags);
+     write_user_rflags(output_rflags, undefined_flags);
+     let (src_addr, dst_addr) : (int, int) = {
+         match operand_size {
+@@ -190,33 +183,12 @@
+     };
+     let src_addr : sbits(49) = bits_of_int(src_addr, 49);
+     let dst_addr : sbits(49) = bits_of_int(dst_addr, 49);
+-    (match group_1_prefix {
+-      243 => {
+-          let counter : bits(64) = rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, rex_byte);
+-          let counter : bits(64) = sail_mask(64, trunc(counter_addr_size, bits_of_int(unsigned(counter) - 1, 64)));
+-          if counter == 0x0000000000000000 | (let rflags_var : rflagsbits = rflags in rflags_var[zf]) == 0b0 then {
+-              write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte)
+-          } else {
+-              {
+-                  write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte);
+-                  write_iptr(proc_mode, temp_rip)
+-              }
+-          }
+-      },
+-      242 => {
+-          let counter : bits(64) = rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, rex_byte);
+-          let counter : bits(64) = sail_mask(64, trunc(counter_addr_size, bits_of_int(unsigned(counter) - 1, 64)));
+-          if counter == 0x0000000000000000 | (let rflags_var : rflagsbits = rflags in rflags_var[zf]) == 0b1 then {
+-              {
+-                  write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte);
+-                  write_iptr(proc_mode, temp_rip)
+-              }
+-          } else {
+-              write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte)
+-          }
+-      },
+-      _ => write_iptr(proc_mode, temp_rip)
+-    }) : unit;
++    if repeated then {
++        let counter : bits(64) = rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, rex_byte);
++        let counter : bits(64) = bits_of_int(unsigned(counter) - 1, 64);
++        write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte);
++        if counter == 0x0000000000000000 | (group_1_prefix == 0xf3 & rflags[zf] == 0b0) | (group_1_prefix == 0xf2 & rflags[zf] == 0b1) then write_iptr(proc_mode, temp_rip)
++    } else write_iptr(proc_mode, temp_rip);
+     (match counter_addr_size {
+       2 => write_rgfi_size(0x2, 0x6, sail_zero_extend(truncate(src_addr, 16), 64), rex_byte),
+       4 => write_rgfi_size(0x4, 0x6, sail_zero_extend(truncate(src_addr, 32), 64), rex_byte),
+@@ -233,7 +205,7 @@
+ 
+ function x86_stos (proc_mode, start_rip, temp_rip, prefixes, rex_byte, opcode, modr_m, sib) = {
+     let ctx : string = "X86-STOS";
+-    let group_1_prefix : bits(8) = prefixes[seg];
++    let group_1_prefix : bits(8) = prefixes[rep];
+     let badlength? : option(int) = check_instruction_length(start_rip, temp_rip, 0b000);
+     if is_some(badlength?) then x86_fault("(!!FAULT-FRESH :GP 0 :INSTRUCTION-LENGTH BADLENGTH?)");
+     let p4? : bool = 0x67 == prefixes[adr];
+@@ -242,6 +214,13 @@
+         rflags_var[df]
+     };
+     let counter_addr_size : address_size = select_address_size(proc_mode, Some(prefixes));
++    let repeated : bool = group_1_prefix == 0xf3 | group_1_prefix == 0xf2;
++    if repeated then {
++        if rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, rex_byte) == 0x0000000000000000 then {
++            write_iptr(proc_mode, temp_rip);
++            return ()
++        }
++    };
+     let counter_addr_size_2_4? : bool = counter_addr_size == 2 | counter_addr_size == 4;
+     let dst_addr : sbits(65) = {
+         if counter_addr_size_2_4? then {
+@@ -288,33 +267,12 @@
+           }
+         }
+     };
+-    (match group_1_prefix {
+-      243 => {
+-          let counter : bits(64) = rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, rex_byte);
+-          let counter : bits(64) = sail_mask(64, trunc(counter_addr_size, bits_of_int(unsigned(counter) - 1, 64)));
+-          if counter == 0x0000000000000000 | (let rflags_var : rflagsbits = rflags in rflags_var[zf]) == 0b0 then {
+-              write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte)
+-          } else {
+-              {
+-                  write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte);
+-                  write_iptr(proc_mode, temp_rip)
+-              }
+-          }
+-      },
+-      242 => {
+-          let counter : bits(64) = rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, rex_byte);
+-          let counter : bits(64) = sail_mask(64, trunc(counter_addr_size, bits_of_int(unsigned(counter) - 1, 64)));
+-          if counter == 0x0000000000000000 | (let rflags_var : rflagsbits = rflags in rflags_var[zf]) == 0b1 then {
+-              {
+-                  write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte);
+-                  write_iptr(proc_mode, temp_rip)
+-              }
+-          } else {
+-              write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte)
+-          }
+-      },
+-      _ => write_iptr(proc_mode, temp_rip)
+-    }) : unit;
++    if repeated then {
++        let counter : bits(64) = rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, rex_byte);
++        let counter : bits(64) = bits_of_int(unsigned(counter) - 1, 64);
++        write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte);
++        if counter == 0x0000000000000000 then write_iptr(proc_mode, temp_rip)
++    } else write_iptr(proc_mode, temp_rip);
+     (match counter_addr_size {
+       2 => write_rgfi_size(0x2, 0x7, sail_zero_extend(truncate(dst_addr, 16), 64), rex_byte),
+       4 => write_rgfi_size(0x4, 0x7, sail_zero_extend(truncate(dst_addr, 32), 64), rex_byte),
+--- a/model/divide.sail
++++ b/model/divide.sail
+@@ -43,7 +43,7 @@
+         }
+     };
+     let (overflow?, quotient, remainder) : (bool, bits(128), bits(64)) = div_spec(reg_mem_size, bits_of_int(dividend, 128), truncate(reg_mem, 64));
+-    if overflow? then x86_model_error(":UNSIGNED-DIVIDE-ERROR-OVERFLOW");
++    if overflow? then x86_fault("(!!FAULT-FRESH :DE NIL :QUOTIENT-OVERFLOW)");
+     (match reg_mem_size {
+       1 => {
+           let result : bits(128) = changeSlice(quotient, 8, 8, truncate(remainder, 8));
+@@ -119,7 +119,7 @@
+         }
+     };
+     let (overflow?, quotient, remainder) : (bool, bits(64), bits(64)) = idiv_spec(reg_mem_size, bits_of_int(dividend, 128), truncate(reg_mem, 64));
+-    if overflow? then x86_model_error(":UNSIGNED-DIVIDE-ERROR-OVERFLOW");
++    if overflow? then x86_fault("(!!FAULT-FRESH :DE NIL :QUOTIENT-OVERFLOW)");
+     (match reg_mem_size {
+       1 => {
+           let result : bits(64) = changeSlice(quotient, 8, 8, truncate(remainder, 8));
+--- a/model/prelude.sail
++++ b/model/prelude.sail
+@@ -692,6 +692,14 @@
+ val wb : forall 'addr_width 'n, 'addr_width > 0 & 'n > 0. (int('n), bits('addr_width), string, bits(8 * 'n)) -> unit
+ 
+ function wb (n, addr, access_kind, value) = {
++  if app_view & n <= 8 & canonical_address_p(signed(addr)) & canonical_address_p(signed(addr) + n - 1) then {
++    let base : bits(64) = sail_mask(64, sail_mask_signed(52, sail_mask_signed(48, addr)));
++    let _ = __write_mem_ea(Write_plain, 64, base, n);
++    let _ = __write_mem(Write_plain, 64, base, n, value);
++    log_memory_write(base, n, value);
++    let _ = observe_mem_write(sail_mask_signed(48, addr), n);
++    return ()
++  };
+   foreach (offset from 0 to (n - 1)) {
+     if not_bool(canonical_address_p(signed(addr) + offset)) then {
+         if offset != 0 then observe_mem_write(sail_mask_signed(48, addr), offset - 1);

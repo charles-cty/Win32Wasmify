@@ -26,3 +26,11 @@ ends at 0x80000000. Other leaves return zero. The results are independent of
 the host CPU.
 
 Other instruction semantics come from the pinned upstream Sail snapshot.
+
+`restart.patch` corrects existing MOVS/STOS/CMPS and DIV/IDIV definitions
+in the pinned model. The local corrections follow Intel SDM Vol. 2
+(REP/REPE/REPNE, CMPS, DIV, IDIV) and the regression cases in
+`tests/model_integration.rs`. Each repeated step commits one element.
+Application-view wb passes the original scalar width (up to eight bytes)
+to the platform. A store requires stable mappings until it completes.
+This does not implement LOCK or cross-thread atomicity.

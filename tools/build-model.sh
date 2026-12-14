@@ -19,6 +19,7 @@ git -C "$project_dir/third_party/sail-x86-from-acl2" archive HEAD model | tar -x
 git -C "$model_stage" apply --no-index "$project_dir/model/patches/platform-access-kind.patch"
 git -C "$model_stage" apply --no-index "$project_dir/model/patches/prefix-length.patch"
 git -C "$model_stage" apply --no-index "$project_dir/model/patches/cpuid.patch"
+git -C "$model_stage" apply --no-index "$project_dir/model/patches/restart.patch"
 
 sources=(
     prelude.sail register_types.sail registers.sail register_accessors.sail

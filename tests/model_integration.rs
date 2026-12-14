@@ -601,3 +601,148 @@ fn eight_bit_additions_at_structured_boundaries_match_an_independent_integer_der
         }
     }
 }
+
+#[test]
+fn repeated_string_steps_respect_count_direction_and_address_size() {
+    for wide in [false, true] {
+        for prefix in [false, true] {
+            for opcode in [0xa4, 0xaa] {
+                for count in 0..=2u64 {
+                    for direction in [0u64, 1] {
+                        for zf in [0u64, 1] {
+                            let mut code = vec![0xf3, opcode];
+                            if prefix {
+                                code.insert(0, 0x67);
+                            }
+                            let end = 0x10000 + code.len() as u64;
+                            let mut cpu = instruction(wide, code);
+                            for (name, val) in [
+                                ("rax", 0x7d),
+                                ("rcx", count),
+                                ("rsi", 0x3000 + direction),
+                                ("rdi", 0x4000 + direction),
+                                ("rflags", 2 | (direction << 10) | (zf << 6)),
+                            ] {
+                                cpu.configure(name, val.into()).unwrap();
+                            }
+                            if count > 0 {
+                                cpu.machine
+                                    .memory
+                                    .map(0x3000, vec![0x31, 0x72], Permissions::READ_WRITE)
+                                    .unwrap();
+                                cpu.machine
+                                    .memory
+                                    .map(0x4000, vec![0xa5; 2], Permissions::READ_WRITE)
+                                    .unwrap();
+                            }
+                            cpu.run_until(end, count.max(1)).unwrap();
+                            assert_eq!(cpu.register("rcx").unwrap(), &bits(0, 64));
+                            let delta = if direction == 0 {
+                                count as i64
+                            } else {
+                                -(count as i64)
+                            };
+                            assert_eq!(
+                                cpu.register("rdi").unwrap(),
+                                &bits((0x4000 + direction).wrapping_add_signed(delta), 64)
+                            );
+                            if count > 0 {
+                                let mut expected = [0xa5; 2];
+                                for i in 0..count {
+                                    let index = (i ^ direction) as usize;
+                                    expected[index] = if opcode == 0xaa {
+                                        0x7d
+                                    } else {
+                                        [0x31, 0x72][index]
+                                    };
+                                }
+                                assert_eq!(cpu.machine.memory.read(0x4000, 2).unwrap(), expected);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn restart_preserves_successful_iterations_and_rejects_partial_stores() {
+    for wide in [false, true] {
+        for remaining in 1..=3 {
+            let mut cpu = instruction(wide, vec![0x89, 0x07]);
+            let start = 0x41000 - remaining as u64;
+            cpu.configure("rdi", start.into()).unwrap();
+            cpu.configure("rax", 0x12345678.into()).unwrap();
+            cpu.machine
+                .memory
+                .map(start, vec![0xa5; remaining], Permissions::READ_WRITE)
+                .unwrap();
+            cpu.machine
+                .memory
+                .map(0x41000, vec![0xa5; 4], Permissions::READ_EXECUTE)
+                .unwrap();
+            assert!(matches!(
+                cpu.step().unwrap_err().kind,
+                FailureKind::Memory(MemoryError::Protection {
+                    address: 0x41000,
+                    access: Access::Write,
+                    completed: 0
+                })
+            ));
+            assert_eq!(cpu.machine.memory.read(start, 4).unwrap(), [0xa5; 4]);
+            assert_eq!(cpu.pc().unwrap(), 0x10000);
+        }
+        let mut cpu = instruction(wide, vec![0xf3, 0xa4]);
+        for (name, val) in [
+            ("rsi", 0x30000),
+            ("rdi", 0x40fff),
+            ("rcx", 2),
+            ("rflags", 2),
+        ] {
+            cpu.configure(name, val.into()).unwrap();
+        }
+        cpu.machine
+            .memory
+            .map(0x30000, vec![1, 2], Permissions::READ_WRITE)
+            .unwrap();
+        cpu.machine
+            .memory
+            .map(0x40fff, vec![0], Permissions::READ_WRITE)
+            .unwrap();
+        cpu.step().unwrap();
+        assert!(matches!(
+            cpu.step().unwrap_err().kind,
+            FailureKind::Memory(_)
+        ));
+        assert_eq!(cpu.pc().unwrap(), 0x10000);
+        assert_eq!(cpu.register("rcx").unwrap(), &bits(1, 64));
+        cpu.machine.memory.write(0x40fff, &[99]).unwrap();
+        cpu.machine
+            .memory
+            .map(0x41000, vec![0], Permissions::READ_WRITE)
+            .unwrap();
+        cpu.step().unwrap();
+        assert_eq!(cpu.machine.memory.read(0x40fff, 2).unwrap(), [99, 2]);
+        assert_eq!(cpu.pc().unwrap(), 0x10002);
+    }
+}
+
+#[test]
+fn divide_overflow_and_zero_are_architectural_faults() {
+    for wide in [false, true] {
+        for opcode in [0xf1, 0xf9] {
+            for divisor in [0, 2] {
+                let mut cpu = instruction(wide, vec![0xf7, opcode]);
+                cpu.configure("rdx", 2.into()).unwrap();
+                cpu.configure("rcx", divisor.into()).unwrap();
+                let err = cpu.step().unwrap_err();
+                assert!(
+                    matches!(err.kind,FailureKind::ArchitecturalFault(ref text) if text.contains(":DE ")),
+                    "{err}"
+                );
+                assert_eq!(cpu.pc().unwrap(), 0x10000);
+            }
+        }
+    }
+}

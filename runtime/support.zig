@@ -680,6 +680,11 @@ pub fn primitive(comptime kind: Primitive, comptime T: type, ctx: anytype, args:
                 for (bytes, 0..) |byte, offset| result = try number.arithmetic(allocator, .bit_or, result, try number.shift(allocator, true, try number.scalar(allocator, byte), @intCast(offset * 8)));
                 return coerce(T, ctx, try makeBits(ctx, width, result));
             }
+            // Validate the complete logical store before changing any byte.
+            ctx.memory.checkRange(address, length, .write) catch |err| {
+                if (ctx.memory.fault) |*fault| fault.completed = 0;
+                return err;
+            };
             if (comptime fixedBits(@TypeOf(args[4])) and @bitSizeOf(@TypeOf(args[4])) % 8 == 0 and @bitSizeOf(@TypeOf(args[4])) <= 512) {
                 if (width != @bitSizeOf(@TypeOf(args[4]))) return error.InvalidModel;
                 var bytes: [@bitSizeOf(@TypeOf(args[4])) / 8]u8 = undefined;
@@ -820,3 +825,15 @@ pub const Site = struct {
         return ctx.memory.matches(self.address, self.bytes[start..][0..length]);
     }
 };
+
+pub const FaultVector = enum { de, gp, ud, unknown };
+
+pub fn faultVector(message: []const u8) FaultVector {
+    var tokens = std.mem.tokenizeAny(u8, message, " ()\t\r\n");
+    while (tokens.next()) |token| {
+        if (std.ascii.eqlIgnoreCase(token, ":DE")) return .de;
+        if (std.ascii.eqlIgnoreCase(token, ":GP")) return .gp;
+        if (std.ascii.eqlIgnoreCase(token, ":UD")) return .ud;
+    }
+    return .unknown;
+}

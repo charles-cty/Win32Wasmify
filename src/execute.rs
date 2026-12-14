@@ -1112,7 +1112,17 @@ impl<'a> Machine<'a> {
                         }
                         let bytes = match self.program.decoded_name(member).as_str() {
                             "Read_plain" => self.memory.read(address, length)?,
-                            "Read_ifetch" => self.memory.fetch(address, length)?,
+                            "Read_ifetch" => match self.memory.fetch(address, length) {
+                                Ok(bytes) => bytes,
+                                Err(_) if self.staging.is_some() => {
+                                    // A snapshot boundary says nothing about live execute rights.
+                                    // Capture the frame at this call, before the failed fetch.
+                                    self.staging.as_ref().unwrap().borrow_mut().operation =
+                                        Some("ReadMemory Read_ifetch".into());
+                                    return Err(FailureKind::Suspended);
+                                }
+                                Err(error) => return Err(error.into()),
+                            },
                             kind => {
                                 return Err(FailureKind::Capability(format!(
                                     "memory read kind {kind}"
@@ -1140,7 +1150,7 @@ impl<'a> Machine<'a> {
                         }
                         let mut bytes = bits.value.to_bytes_le();
                         bytes.resize(length, 0);
-                        self.memory.write(address, &bytes)?;
+                        self.memory.store(address, &bytes)?;
                         Value::Bool(true)
                     }
                     _ => unreachable!(),

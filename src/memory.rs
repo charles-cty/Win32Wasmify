@@ -335,6 +335,27 @@ impl Memory {
         Ok(bytes)
     }
 
+    /// CPU stores have a single fault boundary. API copies keep write's partial progress.
+    pub fn store(&mut self, address: u64, bytes: &[u8]) -> Result<(), MemoryError> {
+        for offset in 0..bytes.len() {
+            let current =
+                address
+                    .checked_add(offset as u64)
+                    .ok_or(MemoryError::AddressOverflow {
+                        address,
+                        completed: 0,
+                    })?;
+            if !self.permissions(current)?.write {
+                return Err(MemoryError::Protection {
+                    address: current,
+                    access: Access::Write,
+                    completed: 0,
+                });
+            }
+        }
+        self.write(address, bytes)
+    }
+
     pub fn write(&mut self, address: u64, bytes: &[u8]) -> Result<(), MemoryError> {
         let mut completed = 0;
         let result = (|| {

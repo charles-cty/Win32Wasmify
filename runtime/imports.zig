@@ -870,10 +870,16 @@ pub const Bridge = struct {
                 .write => 1,
                 .execute => 8,
             }, fault.address };
-        } else if (std.mem.indexOf(u8, machine.last_message, ":de") != null) {
-            code = 0xc0000094;
-        } else if (std.mem.indexOf(u8, machine.last_message, ":gp") != null) {
-            code = 0xc0000005;
+        } else {
+            code = switch (v.faultVector(machine.last_message)) {
+                .de => 0xc0000094,
+                .gp => 0xc0000005,
+                .ud => 0xc000001d,
+                .unknown => return failure,
+            };
+            // Consume the event before creating the VEH callback checkpoint.
+            @field(machine.state, "g4") = false;
+            v.changed(machine, "g4");
         }
         _ = exceptions.dispatch(self, machine, .{ .code = code, .address = address, .arguments = information[0..count] }, context) catch |unhandled| {
             if (unhandled == error.ContextTransfer and self.transfer_depth == self.callback_depth) {
