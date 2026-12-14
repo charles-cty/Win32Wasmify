@@ -18,7 +18,19 @@ pub const Fault = struct { address: u64, access: Access, completed: usize };
 pub const Mapping = struct { start: u64, end: u64, backing: usize, offset: usize, permissions: Permissions };
 const Backing = struct { bytes: []u8, generation: u64 = 0 };
 
+const Fetch = struct {
+    address: u64 = 0,
+    backing: usize = 0,
+    generation: u64 = 0,
+    length: usize = 0,
+    bytes: [15]u8 = undefined,
+};
+
 pub const Memory = struct {
+    fetches: [32]Fetch = @splat(.{}),
+    fetch_hits: u64 = 0,
+    version_guards: bool = true,
+
     allocator: Allocator,
     backings: std.ArrayList(Backing) = .empty,
     mappings: std.ArrayList(Mapping) = .empty,
@@ -95,6 +107,7 @@ pub const Memory = struct {
             if (entry.start < address or entry.end > end) return error.InvalidModel;
             cursor = entry.end;
         }
+        self.fetches = @splat(.{});
         var index: usize = 0;
         while (index < self.mappings.items.len) {
             const entry = self.mappings.items[index];
@@ -162,6 +175,7 @@ pub const Memory = struct {
         }
         self.mappings.deinit(self.allocator);
         self.mappings = updated;
+        self.fetches = @splat(.{});
     }
 
     pub fn mapping(self: *const Memory, address: u64) ?Mapping {
@@ -172,7 +186,31 @@ pub const Memory = struct {
     }
 
     /// A failed guard has no guest-visible fault or committed memory effect.
-    pub noinline fn matches(self: *const Memory, address: u64, expected: []const u8) bool {
+    pub noinline fn matches(self: *Memory, address: u64, expected: []const u8) bool {
+        // New mappings cannot overlap an existing one. Unmap and protect
+        // discard all checked spans. Alias writes share the backing counter.
+        if (self.version_guards and expected.len != 0 and expected.len <= 15 and
+            (address & 4095) + expected.len <= 4096)
+        {
+            const slot = &self.fetches[@intCast(address & 31)];
+            if (slot.length == expected.len and slot.address == address and
+                self.backings.items[slot.backing].generation == slot.generation)
+            {
+                self.fetch_hits +%= 1;
+                return std.mem.eql(u8, slot.bytes[0..slot.length], expected);
+            }
+            const entry = self.mapping(address) orelse return false;
+            if (!entry.permissions.execute) return false;
+            if (expected.len <= entry.end - address) {
+                const backing = self.backings.items[entry.backing];
+                const offset = entry.offset + @as(usize, @intCast(address - entry.start));
+                const bytes = backing.bytes[offset..][0..expected.len];
+                if (!std.mem.eql(u8, bytes, expected)) return false;
+                slot.* = .{ .address = address, .length = expected.len, .backing = entry.backing, .generation = backing.generation };
+                @memcpy(slot.bytes[0..expected.len], bytes);
+                return true;
+            }
+        }
         for (expected, 0..) |byte, index| {
             const current = std.math.add(u64, address, index) catch return false;
             const entry = self.mapping(current) orelse return false;
@@ -230,3 +268,31 @@ pub const Memory = struct {
         }
     }
 };
+
+test "fetch guards observe aliases, execute revocation, address reuse and page splits" {
+    var m = Memory{ .allocator = std.testing.allocator };
+    defer m.deinit();
+    try m.map(0x1000, "abc", .read_execute);
+    try m.alias(0x2000, 0x1000, 3, .read_write);
+    try std.testing.expect(m.matches(0x1000, "abc"));
+    try std.testing.expect(!m.matches(0x1000, "def"));
+    try std.testing.expectEqual(1, m.fetch_hits);
+    try m.write(0x2000, "def");
+    try std.testing.expect(!m.matches(0x1000, "abc"));
+    try std.testing.expect(m.matches(0x1000, "def"));
+    try m.protect(0x1000, 3, .read_write);
+    try std.testing.expect(!m.matches(0x1000, "def"));
+    try m.protect(0x1000, 3, .read_execute);
+    try std.testing.expect(m.matches(0x1000, "def"));
+    try m.unmap(0x1000, 3);
+    try m.map(0x1000, "ghi", .read_execute);
+    try std.testing.expect(!m.matches(0x1000, "def"));
+    try std.testing.expect(m.matches(0x1000, "ghi"));
+    try m.unmap(0x1000, 3);
+    try m.map(0x1000, "abc", .read_execute);
+    try std.testing.expect(!m.matches(0x1000, "ghi"));
+    try m.map(0x0fff, "z", .read_execute);
+    try std.testing.expect(m.matches(0xfff, "za"));
+    try m.protect(0x1000, 1, .read_write);
+    try std.testing.expect(!m.matches(0xfff, "za"));
+}

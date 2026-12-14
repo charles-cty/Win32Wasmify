@@ -34,3 +34,4 @@ assert a["lastFusedSteps"] == "0" and b["lastFusedSteps"] == "3", (a,b)
 assert a["requests"] == b["requests"] == 0
 PY
 done
+zig test "$root/32-fused/memory.zig"
