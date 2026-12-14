@@ -21,6 +21,8 @@ git -C "$model_stage" apply --no-index "$project_dir/model/patches/prefix-length
 git -C "$model_stage" apply --no-index "$project_dir/model/patches/cpuid.patch"
 git -C "$model_stage" apply --no-index "$project_dir/model/patches/restart.patch"
 git -C "$model_stage" apply --no-index "$project_dir/model/patches/compare-flags.patch"
+git -C "$model_stage" apply --no-index "$project_dir/model/patches/aligned-xmm.patch"
+python3 "$project_dir/tools/typed-faults.py" "$model_stage/model"
 
 sources=(
     prelude.sail register_types.sail registers.sail register_accessors.sail

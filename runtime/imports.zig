@@ -871,12 +871,13 @@ pub const Bridge = struct {
                 .execute => 8,
             }, fault.address };
         } else {
-            code = switch (v.faultVector(machine.last_message)) {
-                .de => 0xc0000094,
-                .gp => 0xc0000005,
-                .ud => 0xc000001d,
-                .unknown => return failure,
+            code = switch (machine.fault_reason orelse return failure) {
+                .divide_by_zero, .quotient_overflow => 0xc0000094,
+                .alignment, .instruction_length => 0xc0000005,
+                .invalid_opcode => 0xc000001d,
+                .protection => return failure,
             };
+            machine.fault_reason = null;
             // Consume the event before creating the VEH callback checkpoint.
             @field(machine.state, "g4") = false;
             v.changed(machine, "g4");

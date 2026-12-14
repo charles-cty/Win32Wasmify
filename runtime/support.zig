@@ -60,6 +60,7 @@ pub fn Context(comptime State: type) type {
         floating: FloatState = .{},
         entry_cache: EntryCache = .{},
         last_message: []const u8 = "",
+        fault_reason: ?FaultReason = null,
         events: std.ArrayList([]const u8) = .empty,
         pub fn init(allocator: std.mem.Allocator) Self {
             var result: Self = .{ .allocator = allocator, .work = .init(allocator), .storage = undefined, .memory = .{ .allocator = allocator } };
@@ -126,11 +127,16 @@ pub fn Context(comptime State: type) type {
             const exception = @field(self.state, "g3");
             inline for (std.meta.fields(@TypeOf(exception))) |field| {
                 if (std.meta.activeTag(exception) == @field(std.meta.Tag(@TypeOf(exception)), field.name)) {
+                    if (field.type == u8) {
+                        const reason = std.enums.fromInt(FaultReason, @field(exception, field.name)) orelse return error.InvalidModel;
+                        self.fault_reason = reason;
+                        self.last_message = @tagName(reason);
+                        return error.ArchitecturalFault;
+                    }
                     if (field.type == []const u8) {
                         const message = @field(exception, field.name);
                         self.last_message = try self.record(message);
                         if (std.mem.startsWith(u8, message, "Model error: ")) return error.Capability;
-                        if (std.mem.startsWith(u8, message, "Fault: ")) return error.ArchitecturalFault;
                         return error.ModelExit;
                     }
                     return error.InvalidModel;
@@ -873,14 +879,19 @@ pub const Site = struct {
     }
 };
 
-pub const FaultVector = enum { de, gp, ud, unknown };
+pub const FaultReason = enum(u8) {
+    divide_by_zero = 1,
+    quotient_overflow = 2,
+    instruction_length = 3,
+    alignment = 4,
+    protection = 5,
+    invalid_opcode = 6,
 
-pub fn faultVector(message: []const u8) FaultVector {
-    var tokens = std.mem.tokenizeAny(u8, message, " ()\t\r\n");
-    while (tokens.next()) |token| {
-        if (std.ascii.eqlIgnoreCase(token, ":DE")) return .de;
-        if (std.ascii.eqlIgnoreCase(token, ":GP")) return .gp;
-        if (std.ascii.eqlIgnoreCase(token, ":UD")) return .ud;
+    pub fn vector(self: FaultReason) u8 {
+        return switch (self) {
+            .divide_by_zero, .quotient_overflow => 0,
+            .invalid_opcode => 6,
+            else => 13,
+        };
     }
-    return .unknown;
-}
+};

@@ -142,11 +142,11 @@ export fn probe(k: u32, pe32: bool, executable: bool) usize {
     var data: [2]u8 = undefined;
     ctx.memory.readInto(0x40ffe, &data, false) catch return 0;
     results = .{
-        @field(ctx.state, model.registers.rip) -% pc,                                                                                                                                                                  @field(ctx.state, model.registers.rax),
-        @field(ctx.state, model.registers.rcx),                                                                                                                                                                        @field(ctx.state, model.registers.rsi),
-        @field(ctx.state, model.registers.rdi),                                                                                                                                                                        data[0],
-        data[1],                                                                                                                                                                                                       if (fault) |f| f.address else 0,
-        if (std.mem.eql(u8, failure, "ok")) 0 else if (std.mem.eql(u8, failure, "MemoryFault")) 1 else if (std.mem.eql(u8, failure, "ArchitecturalFault") and model.rt.faultVector(ctx.last_message) == .de) 2 else 3, @intFromBool(if (fault) |f| f.access == .execute else false),
+        @field(ctx.state, model.registers.rip) -% pc,                                                                                                                                                                     @field(ctx.state, model.registers.rax),
+        @field(ctx.state, model.registers.rcx),                                                                                                                                                                           @field(ctx.state, model.registers.rsi),
+        @field(ctx.state, model.registers.rdi),                                                                                                                                                                           data[0],
+        data[1],                                                                                                                                                                                                          if (fault) |f| f.address else 0,
+        if (std.mem.eql(u8, failure, "ok")) 0 else if (std.mem.eql(u8, failure, "MemoryFault")) 1 else if (std.mem.eql(u8, failure, "ArchitecturalFault") and (ctx.fault_reason orelse return 0).vector() == 0) 2 else 3, @intFromBool(if (fault) |f| f.access == .execute else false),
     };
     return @intFromPtr(&results);
 }

@@ -8,7 +8,7 @@ use num_bigint::BigInt;
 use num_traits::{One, ToPrimitive};
 use win32wasmify::cfg::ControlFlow;
 use win32wasmify::effects::Analysis;
-use win32wasmify::execute::{FailureKind, Machine};
+use win32wasmify::execute::{FailureKind, FaultReason, Machine};
 use win32wasmify::memory::{Access, MemoryError, MemoryEvent, Permissions};
 use win32wasmify::model::Program;
 use win32wasmify::runtime::X86;
@@ -227,14 +227,14 @@ fn cpuid_reports_fixed_virtual_cpu_and_zero_extends_results() {
             }
         }
         for (code, fault) in [
-            (vec![0xf0, 0x0f, 0xa2], ":UD"),
-            ([&[0x66; 14][..], &[0x0f, 0xa2]].concat(), ":GP"),
+            (vec![0xf0, 0x0f, 0xa2], 6),
+            ([&[0x66; 14][..], &[0x0f, 0xa2]].concat(), 13),
         ] {
             let mut cpu = instruction(guest64, code);
             let before = cpu.machine.globals.clone();
             let failure = cpu.step().unwrap_err();
             assert!(
-                matches!(failure.kind, FailureKind::ArchitecturalFault(ref message) if message.contains(fault)),
+                matches!(failure.kind, FailureKind::ArchitecturalFault(ref message) if message.vector() == fault),
                 "{failure}"
             );
             for name in ["rax", "rbx", "rcx", "rdx", "rip", "rflags"] {
@@ -368,7 +368,7 @@ fn decoder_fetches_only_consumed_bytes_and_requires_execute_permission() {
         let mut cpu = instruction(!user32, prefixes);
         let failure = cpu.step().unwrap_err();
         assert!(
-            matches!(failure.kind, FailureKind::ArchitecturalFault(ref message) if message.contains(":GP")),
+            matches!(failure.kind, FailureKind::ArchitecturalFault(ref message) if message.vector() == 13),
             "{failure}"
         );
         assert_eq!(cpu.pc().unwrap(), 0x10000);
@@ -738,7 +738,7 @@ fn divide_overflow_and_zero_are_architectural_faults() {
                 cpu.configure("rcx", divisor.into()).unwrap();
                 let err = cpu.step().unwrap_err();
                 assert!(
-                    matches!(err.kind,FailureKind::ArchitecturalFault(ref text) if text.contains(":DE ")),
+                    matches!(err.kind,FailureKind::ArchitecturalFault(ref text) if *text == if divisor == 0 {FaultReason::DivideByZero} else {FaultReason::QuotientOverflow}),
                     "{err}"
                 );
                 assert_eq!(cpu.pc().unwrap(), 0x10000);
@@ -783,6 +783,37 @@ fn repeated_compare_restores_entry_flags_on_fault() {
             cpu.step().unwrap();
             assert_eq!(flags(&cpu) & 0x841, 1);
             assert_eq!(cpu.pc().unwrap(), 0x10002);
+        }
+    }
+}
+
+#[test]
+fn aligned_xmm_moves_enforce_alignment_even_without_ac() {
+    for wide in [false, true] {
+        for op in [0x6f, 0x7f] {
+            for offset in [0, 1] {
+                let mut cpu = instruction(wide, vec![0x66, 0x0f, op, 0x00]);
+                cpu.configure("rax", (0x41000 + offset).into()).unwrap();
+                cpu.machine
+                    .memory
+                    .map(0x41000, vec![0x55; 32], Permissions::READ_WRITE)
+                    .unwrap();
+                if offset == 0 {
+                    cpu.step().unwrap();
+                    assert_eq!(cpu.pc().unwrap(), 0x10004);
+                } else {
+                    let failure = cpu.step().unwrap_err();
+                    assert!(
+                        matches!(
+                            failure.kind,
+                            FailureKind::ArchitecturalFault(FaultReason::Alignment)
+                        ),
+                        "{failure}"
+                    );
+                    assert_eq!(cpu.pc().unwrap(), 0x10000);
+                    assert_eq!(cpu.machine.memory.read(0x41000, 32).unwrap(), [0x55; 32]);
+                }
+            }
         }
     }
 }

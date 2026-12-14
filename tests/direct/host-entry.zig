@@ -9,8 +9,8 @@ export fn exceptions() u32 {
     var ctx = model.Context.init(std.heap.wasm_allocator);
     defer ctx.deinit();
     model.initialize(&ctx) catch return 0;
-    const messages = [_][]const u8{ "Model error: unavailable", "Fault: divide", "requested exit" };
-    const expected = [_]model.rt.Error{ error.Capability, error.ArchitecturalFault, error.ModelExit };
+    const messages = [_][]const u8{ "Model error: unavailable", "requested exit" };
+    const expected = [_]model.rt.Error{ error.Capability, error.ModelExit };
     @field(ctx.state, "g4") = true;
     const Exception = @TypeOf(@field(ctx.state, "g3"));
     inline for (std.meta.fields(Exception)) |field| {

@@ -15,12 +15,31 @@ use crate::model::{
 use crate::primitive::Primitive;
 use crate::value::{Bits, Value, ValueError};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultReason {
+    DivideByZero,
+    QuotientOverflow,
+    InstructionLength,
+    Alignment,
+    Protection,
+    InvalidOpcode,
+}
+impl FaultReason {
+    pub fn vector(self) -> u8 {
+        match self {
+            Self::DivideByZero | Self::QuotientOverflow => 0,
+            Self::InvalidOpcode => 6,
+            _ => 13,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum FailureKind {
     Suspended,
     InvalidModel(String),
     Capability(String),
-    ArchitecturalFault(String),
+    ArchitecturalFault(FaultReason),
     Assertion(String),
     ModelExit(String),
     Limit(String),
@@ -39,7 +58,7 @@ impl fmt::Display for Failure {
             FailureKind::Suspended => write!(f, "model evaluation reached a dynamic input"),
             FailureKind::InvalidModel(message) => write!(f, "invalid model IR: {message}"),
             FailureKind::Capability(message) => write!(f, "model capability: {message}"),
-            FailureKind::ArchitecturalFault(message) => write!(f, "guest fault: {message}"),
+            FailureKind::ArchitecturalFault(message) => write!(f, "guest fault: {message:?}"),
             FailureKind::Assertion(message) => write!(f, "model assertion: {message}"),
             FailureKind::ModelExit(message) => write!(f, "model exit: {message}"),
             FailureKind::Limit(message) => write!(f, "execution limit: {message}"),
@@ -248,9 +267,19 @@ impl<'a> Machine<'a> {
                         {
                             FailureKind::Capability(message[13..].to_owned())
                         }
-                        ("Emsg", Value::String(message)) if message.starts_with("Fault: ") => {
-                            FailureKind::ArchitecturalFault(message[7..].to_owned())
-                        }
+                        ("X86Fault", Value::Bits(code)) => match code.value.to_u8() {
+                            Some(1) => FailureKind::ArchitecturalFault(FaultReason::DivideByZero),
+                            Some(2) => {
+                                FailureKind::ArchitecturalFault(FaultReason::QuotientOverflow)
+                            }
+                            Some(3) => {
+                                FailureKind::ArchitecturalFault(FaultReason::InstructionLength)
+                            }
+                            Some(4) => FailureKind::ArchitecturalFault(FaultReason::Alignment),
+                            Some(5) => FailureKind::ArchitecturalFault(FaultReason::Protection),
+                            Some(6) => FailureKind::ArchitecturalFault(FaultReason::InvalidOpcode),
+                            _ => FailureKind::InvalidModel("unknown fault reason".into()),
+                        },
                         ("Emsg", Value::String(message)) => FailureKind::ModelExit(message.clone()),
                         _ => FailureKind::Capability(format!("unhandled model event {name}")),
                     }

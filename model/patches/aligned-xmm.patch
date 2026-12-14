@@ -1,0 +1,51 @@
+--- a/model/two_byte_opcodes_dispatch.sail
++++ b/model/two_byte_opcodes_dispatch.sail
+@@ -1262,7 +1262,7 @@
+                   if feature_flags_fn([|":SSE2"|]) == 0 then {
+                       x86_fault("(:UD)")
+                   };
+-                  x86_model_error("Opcode Unimplemented in x86isa!")
++                  x86_movaps_movapd_op_en_rm(proc_mode, start_rip, temp_rip, prefixes, rex_byte, opcode, modr_m, sib)
+               } else if mandatory_prefix == 0xf3 then {
+                   chk_exc_fn(":LEGACY", ":TYPE-4", [|":SSE2"|], proc_mode, prefixes, rex_byte, opcode, modr_m, sib);
+                   if feature_flags_fn([|":SSE2"|]) == 0 then {
+@@ -1496,7 +1496,7 @@
+                   if feature_flags_fn([|":SSE2"|]) == 0 then {
+                       x86_fault("(:UD)")
+                   };
+-                  x86_model_error("Opcode Unimplemented in x86isa!")
++                  x86_movaps_movapd_op_en_mr(proc_mode, start_rip, temp_rip, prefixes, rex_byte, opcode, modr_m, sib)
+               } else if mandatory_prefix == 0xf3 then {
+                   chk_exc_fn(":LEGACY", ":TYPE-4", [|":SSE2"|], proc_mode, prefixes, rex_byte, opcode, modr_m, sib);
+                   if feature_flags_fn([|":SSE2"|]) == 0 then {
+--- a/model/decoding_and_spec_utils.sail
++++ b/model/decoding_and_spec_utils.sail
+@@ -794,7 +794,7 @@
+                 xmmi_size(bits_of_int(operand_size, 5), reg_index(r_m, rex_byte, 0b00))
+             }
+         } else {
+-            let check_alignment? : bool = inst_ac? & alignment_checking_enabled_p();
++            let check_alignment? : bool = inst_ac? & ((reg_type == 0b1 & operand_size == 16) | alignment_checking_enabled_p());
+             let addr_size = select_address_size(proc_mode, Some(prefixes));
+             let base_reg = select_base_register(proc_mode, rex_byte, r_m, mod_var, sib);
+             rme_size(proc_mode, addr_size, operand_size, addr, base_reg, seg_reg, ":R", check_alignment?, memory_ptr?)
+@@ -838,7 +838,7 @@
+     if mod_var == 0b11 then {
+         write_xmmi_size(bits_of_int(operand_size, 5), reg_index(r_m, rex_byte, 0b00), unsigned(operand))
+     } else {
+-        let check_alignment? : bool = inst_ac? & alignment_checking_enabled_p();
++        let check_alignment? : bool = inst_ac? & ((operand_size == 16) | alignment_checking_enabled_p());
+         let addr_size = select_address_size(proc_mode, Some(prefixes));
+         let base_reg : option(base_reg_idx) = select_base_register(proc_mode, rex_byte, r_m, mod_var, sib);
+         wme_size(proc_mode, addr_size, operand_size, addr, base_reg, seg_reg, operand, check_alignment?, false)
+--- a/model/prelude.sail
++++ b/model/prelude.sail
+@@ -695,7 +695,7 @@
+ val wb : forall 'addr_width 'n, 'addr_width > 0 & 'n > 0. (int('n), bits('addr_width), string, bits(8 * 'n)) -> unit
+ 
+ function wb (n, addr, access_kind, value) = {
+-  if app_view & n <= 8 & canonical_address_p(signed(addr)) & canonical_address_p(signed(addr) + n - 1) then {
++  if app_view & n <= 16 & canonical_address_p(signed(addr)) & canonical_address_p(signed(addr) + n - 1) then {
+     let base : bits(64) = sail_mask(64, sail_mask_signed(52, sail_mask_signed(48, addr)));
+     let _ = __write_mem_ea(Write_plain, 64, base, n);
+     let _ = __write_mem(Write_plain, 64, base, n, value);
