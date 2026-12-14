@@ -69,6 +69,8 @@ enum Term {
 
 #[derive(Clone, Debug)]
 struct Node {
+    #[cfg(feature = "known-bits")]
+    facts: crate::facts::Bits,
     kind: ScalarKind,
     bounds: Bounds,
     term: Term,
@@ -565,7 +567,60 @@ impl<'a, 'r> Compiler<'a, 'r> {
         Ok((self.call(symbol, values)?, static_parameters))
     }
 
+    #[cfg(feature = "known-bits")]
+    fn infer(&self, kind: &ScalarKind, term: &Term, bounds: &Bounds) -> crate::facts::Bits {
+        use crate::facts::{Bits, mask};
+        let width = match kind {
+            ScalarKind::Bits(w @ 1..=64) => *w,
+            ScalarKind::Bool => 1,
+            _ => return Bits::default(),
+        };
+        if bounds.low == bounds.high {
+            return bounds
+                .low
+                .to_u64()
+                .map(|v| Bits::constant(width, v))
+                .unwrap_or_default();
+        }
+        let get = |i: usize| &self.nodes[i].facts;
+        let same = |i: usize| self.nodes[i].kind == *kind;
+        match *term {
+            Term::Binary(Binary::Equal, a, b)
+                if self.nodes[a].kind == self.nodes[b].kind && get(a).disjoint(get(b)) =>
+            {
+                Bits::constant(1, 0)
+            }
+            Term::Binary(op, a, b) if same(a) && same(b) => match op {
+                Binary::And => get(a).and(get(b)),
+                Binary::Or => get(a).or(get(b)),
+                Binary::Xor => get(a).xor(get(b)),
+                _ => Bits::default(),
+            },
+            Term::BitsNot(a) if same(a) => get(a).not(),
+            Term::Select(_, a, b) if same(a) && same(b) => get(a).join(get(b)),
+            Term::Slice(a, lo, _) => get(a).slice(lo, width),
+            Term::ToBits(a, _) => {
+                let mut bits = get(a).slice(0, width);
+                if let ScalarKind::Bits(w @ 1..=64) = self.nodes[a].kind {
+                    bits.zero |= mask(width) & !mask(w);
+                }
+                bits
+            }
+            _ => Bits::default(),
+        }
+    }
+
     fn node(&mut self, kind: ScalarKind, bounds: Bounds, term: Term) -> Result<NodeId> {
+        #[cfg(feature = "known-bits")]
+        let facts = self.infer(&kind, &term, &bounds);
+        #[cfg(feature = "known-bits")]
+        let bounds = match kind {
+            ScalarKind::Bits(w @ 1..=64) if facts.zero | facts.one == crate::facts::mask(w) => {
+                Bounds::point(facts.one.into())
+            }
+            ScalarKind::Bool if facts.zero | facts.one == 1 => Bounds::point(facts.one.into()),
+            _ => bounds,
+        };
         let term = if bounds.low == bounds.high {
             Term::Constant(bounds.low.clone())
         } else {
@@ -592,7 +647,13 @@ impl<'a, 'r> Compiler<'a, 'r> {
             ));
         }
         let id = self.nodes.len();
-        self.nodes.push(Node { kind, bounds, term });
+        self.nodes.push(Node {
+            kind,
+            bounds,
+            term,
+            #[cfg(feature = "known-bits")]
+            facts,
+        });
         self.interned.insert(key, id);
         Ok(id)
     }

@@ -23,6 +23,8 @@ debug = 1
 [features]
 default = ["sdk"]
 sdk = []
+known-bits = ["sdk"]
+loop-peeling = ["sdk"]
 
 [[bin]]
 name = "win32wasmify"

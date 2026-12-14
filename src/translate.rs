@@ -605,6 +605,19 @@ impl<'a> Compiler<'a, '_> {
         let globals = key.globals.clone();
         self.instances.insert(key, id);
         self.depth += 1;
+        #[cfg(feature = "loop-peeling")]
+        let trial = crate::peel::trial(
+            function,
+            self.remaining_slots
+                .min(self.step_limit.saturating_sub(*self.steps)),
+        );
+        #[cfg(feature = "loop-peeling")]
+        let peeled = trial.as_ref().map(Body::lower).transpose()?;
+        #[cfg(feature = "loop-peeling")]
+        let (function, body) = (
+            trial.as_ref().unwrap_or(function),
+            peeled.as_ref().unwrap_or(&body),
+        );
         let result = self.body(function, &body, args, globals, id);
         self.depth -= 1;
         result?;

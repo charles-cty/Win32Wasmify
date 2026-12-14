@@ -54,3 +54,8 @@ mod unit;
 pub mod value;
 #[cfg(feature = "sdk")]
 pub mod zig;
+
+#[cfg(feature = "known-bits")]
+mod facts;
+#[cfg(feature = "loop-peeling")]
+mod peel;

@@ -24,6 +24,11 @@ fn compiler_identity() -> String {
     }
     files.sort();
     let mut digest = Sha256::new();
+    for feature in ["CARGO_FEATURE_KNOWN_BITS", "CARGO_FEATURE_LOOP_PEELING"] {
+        if std::env::var_os(feature).is_some() {
+            digest.input(feature.as_bytes());
+        }
+    }
     for path in files {
         println!("cargo:rerun-if-changed={}", path.display());
         let bytes = std::fs::read(&path).unwrap();
