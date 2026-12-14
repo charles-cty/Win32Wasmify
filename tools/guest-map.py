@@ -12,6 +12,14 @@ def read(path, pc):
         if header.get("schema") != 1 or header.get("kind") != "header":
             raise ValueError(f"Unsupported index in {path}")
         origin = header["origin"]
+        ranges = path.with_name("wasm-ranges.json")
+        bound = None
+        if ranges.exists():
+            from final_ranges import bind
+            module = path.parent / ("code.wasm" if origin["kind"] == "dynamic" else "zig-out/bin/program.wasm")
+            bound = json.loads(ranges.read_text())
+            if bind(path, module) != bound:
+                raise ValueError(f"Final ranges mismatch in {path}")
         if origin["kind"] == "dynamic":
             digest = hashlib.sha256(path.with_name("code.wasm").read_bytes()).hexdigest()
             if digest != origin["wasm_sha256"]:
@@ -29,6 +37,9 @@ def read(path, pc):
             if (anchor["unit"], anchor["function"]) not in bodies:
                 raise ValueError(f"Missing body for {site['pc']} in {path}")
             if pc is not None and int(site["pc"], 16) == pc:
+                if bound:
+                    export = bound["sites"][site["pc"]]
+                    site["shared_entry_body"] = dict(export=export, **bound["ranges"][export])
                 print(json.dumps({"origin": origin, **site}))
         for region in regions:
             for n, point in enumerate(region["boundaries"]):
