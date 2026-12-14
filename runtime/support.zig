@@ -834,17 +834,26 @@ pub const RegionProgress = struct {
     pc: u64,
 };
 
-// All effects live in the canonical context. Keep the temporary arena alive
+// Keep the scalar frame and temporary arena alive
 // across these bounded calls and drain it once in X86.complete on every exit.
-pub fn runRegion(ctx: anytype, site: Site, comptime rip: []const u8, comptime steps: anytype) Error!bool {
-    const progress = site.progress orelse return steps[0][1](ctx);
+pub fn runRegion(ctx: anytype, site: Site, comptime rip: []const u8, comptime Frame: type, comptime steps: anytype) Error!bool {
+    var frame: Frame = undefined;
+    inline for (std.meta.fields(Frame)) |field| {
+        @field(frame, field.name) = @field(ctx.state, field.name);
+    }
+    defer {
+        inline for (std.meta.fields(Frame)) |field| {
+            @field(ctx.state, field.name) = @field(frame, field.name);
+        }
+    }
+    const progress = site.progress orelse return steps[0][1](ctx, &frame);
     inline for (steps) |step| {
-        const pc = @field(ctx.state, rip);
+        const pc = @field(frame, rip);
         if (pc != step[0] or pc == progress.stop or progress.attempted == progress.available)
             return progress.completed != 0;
         progress.pc = pc;
         progress.attempted += 1;
-        if (!try step[1](ctx)) {
+        if (!try step[1](ctx, &frame)) {
             // No effects or budget charge for the rejected instruction.
             progress.attempted -= 1;
             return progress.completed != 0;

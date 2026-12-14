@@ -1200,7 +1200,7 @@ pub(crate) fn generate(
                     .map(|pc| {
                         E::Tuple(vec![
                             E::Integer((*pc).into()),
-                            id(&format!("instruction_{pc:x}")),
+                            id(&format!("local_instruction_{pc:x}")),
                         ])
                     })
                     .collect();
@@ -1210,6 +1210,7 @@ pub(crate) fn generate(
                         context(),
                         id("site"),
                         member(id("registers"), "rip"),
+                        id("RegionFrame"),
                         E::Tuple(calls),
                     ],
                 )))]
@@ -1291,5 +1292,8 @@ pub(crate) fn generate(
     }
     module.bindings.extend(compiler.extra_bindings);
     module.functions.extend(compiler.extra_functions);
+    if let Some(l) = layout {
+        crate::promote::apply(&mut module, program, &l.regions);
+    }
     Ok(module)
 }

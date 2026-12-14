@@ -35,6 +35,8 @@ pub mod modules;
 pub mod pe;
 pub mod primitive;
 #[cfg(feature = "sdk")]
+mod promote;
+#[cfg(feature = "sdk")]
 mod region;
 mod replay;
 pub mod runtime;
