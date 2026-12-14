@@ -27,9 +27,9 @@ access. Native control machines share naturally aligned scalar memory accesses
 with the primary machine. Low-address native mappings require a recorded mapping
 owned by the calling machine or its shared process owner. Unknown low-address
 regions stay inaccessible even if committed in the host process.
-XADD and BTR are outside the exported model profile. Locked memory operations,
-device memory and general x86 memory-order observations across threads are also
-outside the profile. Supported guest faults enter the exception dispatcher.
+Instruction forms absent from the exported model are outside the profile.
+Locked memory operations, device memory and general x86 memory-order
+observations across threads are also outside the profile. Supported guest faults enter the exception dispatcher.
 See [guest exceptions](guest-exceptions.md) for context, unwind and
 language-handler boundaries. Floating-point and vector instruction completeness
 is not established by the model's state types.
