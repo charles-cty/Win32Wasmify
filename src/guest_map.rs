@@ -90,6 +90,7 @@ impl Index {
                 )?;
             }
         }
+        let mut factory = iced_x86::InstructionInfoFactory::new();
         for entry in entries.values() {
             let template = entry.template.map(|t| t.index);
             let effect = if let Some(t) = template {
@@ -143,6 +144,7 @@ impl Index {
                 "operands":operands,"register":entry.register.map(|r|p.decoded_name(r)),
                 "guard":{"execute":guard,"inputs":entry.inputs},"staged_writes":entry.writes,
                 "reads":names(&reads),"writes":names(&writes),"residual_effects":effect,
+                "decoded":decoded(self.bits,pc,&prefix,&mut factory),
                 "successors":edges(self.bits,pc,&prefix),"recovery":{"before":format!("{pc:#x}"),"state":"canonical"}});
             writeln!(self.output, "{record}")?;
         }
@@ -165,6 +167,85 @@ impl Index {
         self.output.flush()?;
         Ok(())
     }
+}
+
+// iced-x86 uses its own flag numbering, distinct from architectural masks.
+// Publish names and keep FPU condition codes distinguishable from RFLAGS.
+fn flag_names(bits: u32) -> Vec<&'static str> {
+    use iced_x86::RflagsBits as F;
+    [
+        (F::CF, "CF"),
+        (F::PF, "PF"),
+        (F::AF, "AF"),
+        (F::ZF, "ZF"),
+        (F::SF, "SF"),
+        (F::IF, "IF"),
+        (F::DF, "DF"),
+        (F::OF, "OF"),
+        (F::AC, "AC"),
+        (F::UIF, "UIF"),
+        (F::C0, "C0"),
+        (F::C1, "C1"),
+        (F::C2, "C2"),
+        (F::C3, "C3"),
+    ]
+    .into_iter()
+    .filter_map(|(mask, name)| (bits & mask != 0).then_some(name))
+    .collect()
+}
+
+// This view is advisory. Decode only contiguous guarded bytes, never data
+// from the rest of a snapshot that can change without rejecting this entry.
+fn decoded(
+    bits: u32,
+    pc: u64,
+    bytes: &[u8],
+    factory: &mut iced_x86::InstructionInfoFactory,
+) -> Value {
+    use iced_x86::{Decoder, DecoderOptions, OpKind};
+    let i = Decoder::with_ip(bits, bytes, pc, DecoderOptions::NONE).decode();
+    if i.is_invalid() {
+        return Value::Null;
+    }
+    let info = factory.info(&i);
+    let operands = (0..i.op_count())
+        .map(|n| {
+            let kind = i.op_kind(n);
+            let mut op =
+                json!({"kind":format!("{kind:?}"),"access":format!("{:?}",info.op_access(n))});
+            if kind == OpKind::Register {
+                op["register"] = json!(format!("{:?}", i.op_register(n)));
+            } else if let Ok(value) = i.try_immediate(n) {
+                op["immediate"] = json!(format!("{value:#x}"));
+            }
+            op
+        })
+        .collect::<Vec<_>>();
+    let registers = info
+        .used_registers()
+        .iter()
+        .map(|r| {
+            json!({
+                "name":format!("{:?}",r.register()),"access":format!("{:?}",r.access())
+            })
+        })
+        .collect::<Vec<_>>();
+    let memory = info
+        .used_memory()
+        .iter()
+        .map(|m| {
+            let size = m.memory_size().size();
+            json!({"access":format!("{:?}",m.access()),"bytes":(size != 0).then_some(size),
+            "address_size":format!("{:?}",m.address_size()),"segment":format!("{:?}",m.segment()),
+            "base":format!("{:?}",m.base()),"index":format!("{:?}",m.index()),"scale":m.scale(),
+            "displacement":format!("{:#x}",m.displacement()),"fault_pc":format!("{pc:#x}")})
+        })
+        .collect::<Vec<_>>();
+    json!({"evidence":"suggested","source":"iced-x86","mnemonic":format!("{:?}",i.mnemonic()),
+        "bytes":&bytes[..i.len()],"operands":operands,"registers":registers,"memory":memory,
+        "flags":{"read":flag_names(i.rflags_read()),"written":flag_names(i.rflags_written()),
+            "cleared":flag_names(i.rflags_cleared()),"set":flag_names(i.rflags_set()),
+            "undefined":flag_names(i.rflags_undefined())}})
 }
 
 fn edges(bits: u32, pc: u64, bytes: &[u8]) -> Value {

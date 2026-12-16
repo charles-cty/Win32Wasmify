@@ -361,6 +361,20 @@ fn checked_memory_region_and_indirect_exit() {
         .collect();
     let site = |pc: &str| records.iter().find(|r| r["pc"] == pc).unwrap();
     let branch = site("0x401007");
+    let load = &site("0x401000")["decoded"];
+    assert_eq!(load["evidence"], "suggested");
+    assert_eq!(load["memory"][0]["base"], "ESI");
+    assert_eq!(load["memory"][0]["bytes"], 4);
+    assert_eq!(load["memory"][0]["fault_pc"], "0x401000");
+    assert_eq!(
+        site("0x401002")["decoded"]["operands"][1]["immediate"],
+        "0x7"
+    );
+    assert_eq!(site("0x401005")["decoded"]["flags"]["written"][0], "CF");
+    assert_eq!(
+        branch["decoded"]["flags"]["read"],
+        serde_json::json!(["CF"])
+    );
     assert_eq!(branch["image"]["rva"], "0x1007");
     assert_eq!(branch["successors"][0]["when"], "CF == 0");
     assert_eq!(branch["successors"][1]["when"], "CF == 1");

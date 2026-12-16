@@ -65,6 +65,13 @@ contain ordered typed instructions. Region records identify canonical
 recovery boundaries. The reader validates references and dynamic module
 hashes. Pass `--pc 0x401007` and one or more indexes to print matching sites.
 
+The optional `decoded` view uses only contiguous guarded bytes. It is null
+if the decoder cannot consume a complete instruction. Its suggested
+operands, implicit register accesses, memory sizes, potential fault PCs and
+flag names come from iced-x86. A null memory width denotes a variable or
+unknown size. This summary cannot establish effect order or fault priority.
+Consult the typed body and its callees for those questions.
+
 Decoder successors carry suggested evidence. An independent check for
 unprefixed JB rel8 verifies the guarded opcode and signed displacement,
 both non-wrapping addresses in the low 4 GiB and agreement with the decoder.
