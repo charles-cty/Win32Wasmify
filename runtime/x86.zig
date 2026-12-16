@@ -17,6 +17,7 @@ pub const X86 = struct {
     imports: ?ImportHook = null,
     faults: ?FaultHook = null,
     guest_instructions: u64 = 0,
+    model_steps: u64 = 0,
     fused_steps: u64 = 0,
 
     pub fn init(allocator: std.mem.Allocator) !X86 {
@@ -66,7 +67,10 @@ pub const X86 = struct {
         remaining.* -= progress.attempted -| 1;
         address.* = progress.pc;
         self.fused_steps += progress.completed -| 1;
-        self.guest_instructions += progress.completed -| @as(u64, @intFromBool(status == 0));
+        // The region planner excludes repeat prefixes. All earlier steps retired.
+        const prior = progress.completed -| @as(u64, @intFromBool(status == 0));
+        self.model_steps += prior;
+        self.guest_instructions += prior;
         try self.complete(address.*, rt.entryResult(status));
     }
     fn complete(self: *X86, address: u64, result: rt.Error!bool) rt.Error!void {
@@ -83,7 +87,8 @@ pub const X86 = struct {
             return failure;
         };
         try rt.commit(&self.machine, false);
-        self.guest_instructions += 1;
+        self.model_steps += 1;
+        if (@field(self.machine.state, model.registers.repeat_pending) == 0) self.guest_instructions += 1;
         if (self.imports) |hook| hook.after(hook.context, address);
     }
     pub fn runUntil(self: *X86, stop: u64, budget: u64) rt.Error!void {

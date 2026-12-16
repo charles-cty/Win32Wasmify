@@ -137,6 +137,7 @@ export function instantiate(application, { compiler, model, cache }) {
         if (process.env.W32W_EXECUTION) {
             writeFileSync(process.env.W32W_EXECUTION, JSON.stringify({
                 schema: 1, application, applicationSha256: digest(applicationBytes), ...stats, loadedModules, publications,
+                lastRetired: instance.exports.translation_retired?.().toString(),
                 lastModelSteps: instance.exports.translation_model_steps?.().toString(),
                 lastFusedSteps: instance.exports.translation_fused_steps?.().toString(),
             }, null, 2) + "\n");

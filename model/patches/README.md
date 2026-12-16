@@ -40,3 +40,11 @@ computed by the current comparison for repetition and commits its arithmetic
 flags only on normal completion. A later fault observes the flags from the
 start of the instruction. The count and both indexes still advance for
 each successful element.
+
+`aligned-xmm.patch` extends the application-view store path to 16 bytes
+and checks the alignment of aligned XMM moves. `scan.patch` adds SCAS to
+the destination-only string path. SCAS reads ES:(E)DI or RDI and compares
+the accumulator with memory. It shares CMPS's completion and restart rule.
+The internal one-bit register `repeat_pending` is cleared on entry and set
+only after a successful iteration requiring another step. It distinguishes
+continued repetition from a completed jump to the same PC.

@@ -39,7 +39,10 @@ Private copies share a local frame for GPRs, RIP and RFLAGS. A deferred
 writeback runs on every exit, including errors. Flag calculations are still
 eager. The temporary arena is committed at exit. Tracing and active import hooks select single steps. The current
 budget counts model attempts, including each repeated string iteration.
-`translation_model_steps` counts successful steps. `translation_fused_steps`
+`translation_model_steps` counts successful steps. `translation_retired`
+counts completed instructions. A zero-count REP retires immediately.
+An interrupted REP contributes successful steps and retires only on
+completion. A self-jump retires on each execution. `translation_fused_steps`
 counts successful steps beyond the first in each region.
 
 The optional Cargo feature `known-bits` propagates masks and up to four

@@ -13,6 +13,7 @@ extern fn GetStdHandle(u32) ?*anyopaque;
 extern fn WriteFile(?*anyopaque, [*]const u8, u32, *u32, ?*anyopaque) i32;
 pub var last_error: u32 = 0;
 pub var last_fused_steps: u64 = 0;
+pub var last_retired: u64 = 0;
 pub var last_model_steps: u64 = 0;
 pub var last_imports: u64 = 0;
 pub var last_callbacks: u64 = 0;
@@ -59,6 +60,7 @@ pub fn run(config: Image, bytes: []const u8, thunks: []const u8, thread: []const
     } else if (builtin.cpu.arch != .wasm32) @compileError("standard32 requires wasm32");
     last_error = 0;
     last_fused_steps = 0;
+    last_retired = 0;
     last_model_steps = 0;
     last_imports = 0;
     last_callbacks = 0;
@@ -100,7 +102,8 @@ fn execute(config: Image, bytes: []const u8, thunks: []const u8, thread: []const
     defer cpu.deinit();
     defer {
         last_fused_steps = cpu.fused_steps;
-        last_model_steps = cpu.guest_instructions;
+        last_model_steps = cpu.model_steps;
+        last_retired = cpu.guest_instructions;
         last_pc = cpu.pc() catch 0;
         last_fault = if (cpu.machine.memory.fault) |fault| fault.address else 0;
     }

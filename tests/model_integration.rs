@@ -636,6 +636,8 @@ fn repeated_string_steps_respect_count_direction_and_address_size() {
                                     .unwrap();
                             }
                             cpu.run_until(end, count.max(1)).unwrap();
+                            assert_eq!(cpu.guest_instructions, 1);
+                            assert_eq!(cpu.model_steps, count.max(1));
                             assert_eq!(cpu.register("rcx").unwrap(), &bits(0, 64));
                             let delta = if direction == 0 {
                                 count as i64
@@ -815,5 +817,61 @@ fn aligned_xmm_moves_enforce_alignment_even_without_ac() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn repeated_scan_restarts_without_replaying_or_writing_the_destination() {
+    for wide in [false, true] {
+        for (prefix, first, second, final_zf) in [(0xf3, 7, 8, 0), (0xf2, 8, 7, 0x40)] {
+            let mut cpu = instruction(wide, vec![prefix, 0xae]);
+            for (name, value) in [("rax", 7), ("rdi", 0x40fff), ("rcx", 3), ("rflags", 0x802)] {
+                cpu.configure(name, value.into()).unwrap();
+            }
+            cpu.machine
+                .memory
+                .map(
+                    0x40fff,
+                    vec![first],
+                    Permissions {
+                        read: true,
+                        ..Permissions::NONE
+                    },
+                )
+                .unwrap();
+            cpu.step().unwrap();
+            assert_eq!(cpu.pc().unwrap(), 0x10000);
+            assert_eq!((cpu.model_steps, cpu.guest_instructions), (1, 0));
+            assert!(matches!(
+                cpu.step().unwrap_err().kind,
+                FailureKind::Memory(_)
+            ));
+            assert_eq!(flags(&cpu), 0x802);
+            assert_eq!(cpu.register("rdi").unwrap(), &bits(0x41000, 64));
+            assert_eq!(cpu.register("rcx").unwrap(), &bits(2, 64));
+            cpu.machine
+                .memory
+                .map(
+                    0x41000,
+                    vec![second],
+                    Permissions {
+                        read: true,
+                        ..Permissions::NONE
+                    },
+                )
+                .unwrap();
+            cpu.step().unwrap();
+            assert_eq!(flags(&cpu) & 0x40, final_zf);
+            assert_eq!(cpu.pc().unwrap(), 0x10002);
+            assert_eq!(cpu.register("rcx").unwrap(), &bits(1, 64));
+            assert_eq!((cpu.model_steps, cpu.guest_instructions), (2, 1));
+        }
+        let mut zero = instruction(wide, vec![0xf2, 0xaf]);
+        zero.configure("rcx", 0.into()).unwrap();
+        zero.step().unwrap();
+        assert_eq!((zero.pc().unwrap(), zero.guest_instructions), (0x10002, 1));
+        let mut back = instruction(wide, vec![0xeb, 0xfe]);
+        back.step().unwrap();
+        assert_eq!((back.pc().unwrap(), back.guest_instructions), (0x10000, 1));
     }
 }

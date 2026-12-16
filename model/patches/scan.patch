@@ -1,0 +1,109 @@
+--- a/model/string.sail
++++ b/model/string.sail
+@@ -86,5 +86,5 @@
+         let counter : bits(64) = bits_of_int(unsigned(counter) - 1, 64);
+         write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte);
+-        if counter == 0x0000000000000000 then write_iptr(proc_mode, temp_rip)
++        if counter == 0x0000000000000000 then write_iptr(proc_mode, temp_rip) else repeat_pending = 0b1
+     } else write_iptr(proc_mode, temp_rip);
+     (match counter_addr_size {
+@@ -191,5 +191,5 @@
+             write_user_rflags(output_rflags, undefined_flags);
+             write_iptr(proc_mode, temp_rip)
+-        }
++        } else repeat_pending = 0b1
+     } else {
+         write_user_rflags(output_rflags, undefined_flags);
+@@ -208,7 +208,7 @@
+ }
+ 
+-val x86_stos : (proc_mode, sbits(48), sbits(48), prefixes, bits(8), bits(8), modr_m, sib) -> unit
+-
+-function x86_stos (proc_mode, start_rip, temp_rip, prefixes, rex_byte, opcode, modr_m, sib) = {
++val x86_stos_or_scas : (proc_mode, sbits(48), sbits(48), prefixes, bits(8), bits(8), modr_m, sib) -> unit
++
++function x86_stos_or_scas (proc_mode, start_rip, temp_rip, prefixes, rex_byte, opcode, modr_m, sib) = {
+     let ctx : string = "X86-STOS";
+     let group_1_prefix : bits(8) = prefixes[rep];
+@@ -237,9 +237,18 @@
+     };
+     if not_bool(counter_addr_size_2_4?) & not_bool(canonical_address_p(signed(dst_addr))) then x86_model_error(":DST-ADDR-NOT-CANONICAL");
+-    let select_byte_operand : bool = 0xaa == opcode;
++    let select_byte_operand : bool = 0xaa == opcode | 0xae == opcode;
+     let operand_size : {|1, 2, 4, 8|} = select_operand_size(proc_mode, select_byte_operand, rex_byte, false, prefixes, false, false, false);
+     let rax_var : bits(64) = rgfi_size(bits_of_int(operand_size, 4), 0x0, rex_byte);
+     let inst_ac? : bool = alignment_checking_enabled_p();
+-    wme_size(proc_mode, select_address_size(proc_mode, Some(prefixes)), operand_size, truncate(dst_addr, 64), None(), 0, sail_zero_extend(rax_var, 128), inst_ac?, false);
++    let scan : bool = opcode == 0xae | opcode == 0xaf;
++    let input_rflags : rflagsbits = rflags;
++    let (output_rflags, undefined_flags) : (rflagsbits, rflagsbits) = if scan then {
++        let dst : bits(128) = rme_size(proc_mode, counter_addr_size, operand_size, truncate(dst_addr, 64), None(), 0, ":R", inst_ac?, false);
++        let (_, flags, undef) = gpr_arith_logic_spec(operand_size, 4, rax_var, truncate(dst, 64), input_rflags);
++        (flags, undef)
++    } else {
++        wme_size(proc_mode, select_address_size(proc_mode, Some(prefixes)), operand_size, truncate(dst_addr, 64), None(), 0, sail_zero_extend(rax_var, 128), inst_ac?, false);
++        (input_rflags, input_rflags)
++    };
+     let dst_addr : sbits(49) = {
+         match operand_size {
+@@ -278,6 +287,12 @@
+         let counter : bits(64) = bits_of_int(unsigned(counter) - 1, 64);
+         write_rgfi_size(bits_of_int(counter_addr_size, 4), 0x1, counter, rex_byte);
+-        if counter == 0x0000000000000000 then write_iptr(proc_mode, temp_rip)
+-    } else write_iptr(proc_mode, temp_rip);
++        if counter == 0x0000000000000000 | (scan & ((group_1_prefix == 0xf3 & output_rflags[zf] == 0b0) | (group_1_prefix == 0xf2 & output_rflags[zf] == 0b1))) then {
++            if scan then write_user_rflags(output_rflags, undefined_flags);
++            write_iptr(proc_mode, temp_rip)
++        } else repeat_pending = 0b1
++    } else {
++        if scan then write_user_rflags(output_rflags, undefined_flags);
++        write_iptr(proc_mode, temp_rip)
++    };
+     (match counter_addr_size {
+       2 => write_rgfi_size(0x2, 0x7, sail_zero_extend(truncate(dst_addr, 16), 64), rex_byte),
+--- a/model/step.sail
++++ b/model/step.sail
+@@ -1541,5 +1541,5 @@
+                   x86_fault("(:UD)")
+               };
+-              x86_stos(proc_mode, start_rip, temp_rip, prefixes, rex_byte, opcode, modr_m, sib)
++              x86_stos_or_scas(proc_mode, start_rip, temp_rip, prefixes, rex_byte, opcode, modr_m, sib)
+           },
+           171 => {
+@@ -1547,5 +1547,5 @@
+                   x86_fault("(:UD)")
+               };
+-              x86_stos(proc_mode, start_rip, temp_rip, prefixes, rex_byte, opcode, modr_m, sib)
++              x86_stos_or_scas(proc_mode, start_rip, temp_rip, prefixes, rex_byte, opcode, modr_m, sib)
+           },
+           172 => {
+@@ -1565,5 +1565,5 @@
+                   x86_fault("(:UD)")
+               };
+-              x86_model_error("Opcode Unimplemented in x86isa!")
++              x86_stos_or_scas(proc_mode, start_rip, temp_rip, prefixes, rex_byte, opcode, modr_m, sib)
+           },
+           175 => {
+@@ -1571,5 +1571,5 @@
+                   x86_fault("(:UD)")
+               };
+-              x86_model_error("Opcode Unimplemented in x86isa!")
++              x86_stos_or_scas(proc_mode, start_rip, temp_rip, prefixes, rex_byte, opcode, modr_m, sib)
+           },
+           176 => {
+@@ -2416,4 +2416,5 @@
+ 
+ function x86_fetch_decode_execute () = {
++    repeat_pending = 0b0;
+     let ctx : string = "x86-fetch-decode-execute";
+     if ms() | fault() then () else {
+--- a/model/registers.sail
++++ b/model/registers.sail
+@@ -9,4 +9,7 @@
+ 
+ register rip : regtype
++
++// Internal progress marker, reset on each model step.
++register repeat_pending : bits(1)
+ 
+ // In ACL2 rgfi() is often called with a `defconst` argument.  E.g.

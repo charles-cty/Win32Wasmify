@@ -11,6 +11,7 @@ use crate::value::{Bits, Value};
 pub struct X86<'a> {
     pub machine: Machine<'a>,
     pub guest_instructions: u64,
+    pub model_steps: u64,
 }
 
 impl<'a> X86<'a> {
@@ -18,6 +19,7 @@ impl<'a> X86<'a> {
         let mut runtime = Self {
             machine: Machine::new(program)?,
             guest_instructions: 0,
+            model_steps: 0,
         };
         // The application profile uses flat 32-bit code and data segments.
         let attributes = program.find("seg_hidden_attrs").ok_or_else(|| Failure {
@@ -62,6 +64,7 @@ impl<'a> X86<'a> {
         let mut runtime = Self {
             machine: Machine::new(program)?,
             guest_instructions: 0,
+            model_steps: 0,
         };
         runtime.configure("set64bit", 1.into())?;
         runtime.initialize_application()?;
@@ -131,7 +134,16 @@ impl<'a> X86<'a> {
     pub fn step(&mut self) -> Result<(), Failure> {
         self.machine
             .call_checked("x86_fetch_decode_execute", vec![Value::Unit])?;
-        self.guest_instructions += 1;
+        self.model_steps += 1;
+        if self
+            .register("repeat_pending")?
+            .bits()
+            .ok()
+            .and_then(|b| b.value.to_u8())
+            == Some(0)
+        {
+            self.guest_instructions += 1;
+        }
         Ok(())
     }
 
@@ -146,7 +158,7 @@ impl<'a> X86<'a> {
             return Ok(());
         }
         Err(Failure {
-            kind: FailureKind::Limit("guest instruction budget exhausted".into()),
+            kind: FailureKind::Limit("model step budget exhausted".into()),
             trace: vec![],
         })
     }
