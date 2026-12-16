@@ -59,11 +59,38 @@ const Index = struct {
     }
 };
 
+// These counters are emitted only in opt-in, single-instance wasm32 builds.
+// A dispatch is an attempt. Record an edge only after a successful step.
+const Counts = struct { attempts: u64 = 0, consecutive: u64 = 0 };
+const records = @embedFile("dispatch.bin");
+var counts: [records.len / Index.stride]Counts = @splat(.{});
+
+fn dispatchProfile(row: u32, field: u32) callconv(.c) u64 {
+    if (row >= counts.len) return 0;
+    const index: Index = .{ .bytes = records };
+    return switch (field) {
+        0 => index.address(row),
+        1 => counts[row].attempts,
+        2 => counts[row].consecutive,
+        else => 0,
+    };
+}
+
 pub fn run(context: *Context) void {
-    dispatch(context, @embedFile("dispatch.bin"), @import("execution_options").regions);
+    const options = @import("execution_options");
+    if (comptime options.count_dispatch) {
+        comptime {
+            @export(&dispatchProfile, .{ .name = "w32w_dispatch_profile" });
+        }
+    }
+    dispatchImpl(context, records, options.regions, options.count_dispatch);
 }
 
 pub fn dispatch(context: *Context, bytes: []const u8, comptime regions: bool) void {
+    dispatchImpl(context, bytes, regions, false);
+}
+
+fn dispatchImpl(context: *Context, bytes: []const u8, comptime regions: bool, comptime count_dispatch: bool) void {
     const index: Index = .{ .bytes = bytes };
     var predicted: u32 = 0;
     while (ready(context)) {
@@ -81,15 +108,21 @@ pub fn dispatch(context: *Context, bytes: []const u8, comptime regions: bool) vo
         if (regions) predicted = std.mem.readInt(u32, record[12..16], .little);
         const offset = std.mem.readInt(u32, record[16..20], .little);
         context.remaining -= 1;
+        if (count_dispatch) counts[i].attempts +|= 1;
         const result = if (@hasDecl(X86, "stepRegion"))
             context.cpu.stepRegion(&context.pc, model.units[unit], offset, context.stop, &context.remaining)
         else
             context.cpu.stepKnown(context.pc, model.units[unit], offset);
-        result catch |failure| {
+        if (result) {
+            if (count_dispatch and i + 1 < counts.len) {
+                const next = context.cpu.pc() catch continue;
+                if (next == index.address(i + 1)) counts[i].consecutive +|= 1;
+            }
+        } else |failure| {
             context.cpu.dispatchFailure(failure, context.pc) catch |unhandled| {
                 context.failure = unhandled;
                 return;
             };
-        };
+        }
     }
 }

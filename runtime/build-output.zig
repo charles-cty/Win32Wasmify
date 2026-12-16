@@ -19,6 +19,9 @@ pub fn build(b: *std.Build) void {
     const stack_bytes = b.option(u64, "stack-bytes", "Generated Wasm execution stack size") orelse 16 * 1024 * 1024;
     const options = b.addOptions();
     options.addOption(bool, "regions", b.option(bool, "regions", "Predict the next entry within a region") orelse true);
+    const count_dispatch = b.option(bool, "profile-dispatch", "Count standard32 AOT dispatches and consecutive edges") orelse false;
+    if (count_dispatch and profile.native64) @panic("Dispatch profiling requires standard32");
+    options.addOption(bool, "count_dispatch", count_dispatch);
     const module = b.createModule(.{ .root_source_file = b.path("main.zig"), .target = target, .optimize = optimize, .strip = strip });
     module.addOptions("execution_options", options);
     module.single_threaded = true;
@@ -59,6 +62,7 @@ pub fn build(b: *std.Build) void {
         installOptimized(b, output, !strip);
     } else {
         const link = b.addSystemCommand(&.{ b.option([]const u8, "wasm-ld", "Wasm LLD executable") orelse "wasm-ld", "-m", "wasm32", "--no-entry", "--global-base=65536", "-z", b.fmt("stack-size={d}", .{stack_bytes}), "--export-memory", "--export-table", "--growable-table", "--export=__stack_pointer", "--export=wani_main", "--export=translation_failure", "--export=translation_imports", "--export=translation_fused_steps", "--export=translation_model_steps", "--export=translation_retired", "--export=translation_tls_callbacks", "--export=translation_dll_calls", "--export=translation_loader_status", "--export=w32w_application_abi", "--export=w32w_register_slot", "--export=w32w_reserve", "--export=w32w_current_pc" });
+        if (count_dispatch) link.addArg("--export=w32w_dispatch_profile");
         link.addArgs(&.{ "--export=translation_pc", "--export=translation_fault_address", "--export=translation_exception_code", "--export=translation_exception_address", "--export=translation_exception_parameter" });
         if (strip) link.addArg("--strip-all");
         link.addFileArg(object.getEmittedBin());

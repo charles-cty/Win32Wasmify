@@ -154,3 +154,27 @@ entry dispatchers. They do not attribute every inlined operation to a site.
 For a dynamic module, run `python3 tools/final_ranges.py guest-map.jsonl code.wasm`
 in the appropriate paths and save stdout as wasm-ranges.json beside the
 index. The reader recalculates ranges when the file exists.
+
+## Offline dispatch profiles
+
+Use an unfused standard32 build for the first run. The additional counters
+exist only with `-Dprofile-dispatch=true`. The Node collector executes the
+program once. Use a fresh file for the hints.
+
+```sh
+target/release/win32wasmify emit-pe build/model/x86.ir build/integration/loops/loop32.exe build/profile32 standard32
+zig build --build-file build/profile32/build.zig -Dprofile-dispatch=true
+node tools/profile-regions.mjs build/profile32 100 build/hot32.json
+target/release/win32wasmify emit-pe build/model/x86.ir build/integration/loops/loop32.exe build/guided32 standard32 --fuse-regions --hints build/hot32.json
+zig build --build-file build/guided32/build.zig
+```
+
+`dispatch-profile.json` records attempted AOT lookups by PC and successful
+transitions to the next indexed address. The second count can include
+a successful host fallback. The collector uses the minimum transition count
+to group adjacent main-image RVAs on one page. A group contains two to
+eight sites. The region planner separately checks instruction eligibility.
+Cold entries, dynamic targets and interior addresses remain dispatchable.
+An empty selection stops the collector before writing hints. Run
+`bash tools/test-profile.sh` after `python3 tools/measure-loops.py` for the
+two-width round trip. The threshold of 100 is a test input.
