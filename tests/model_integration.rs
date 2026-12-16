@@ -875,3 +875,61 @@ fn repeated_scan_restarts_without_replaying_or_writing_the_destination() {
         assert_eq!((back.pc().unwrap(), back.guest_instructions), (0x10000, 1));
     }
 }
+
+#[test]
+fn scan_uses_operand_width_and_wraps_the_selected_index() {
+    for wide in [false, true] {
+        for size in [1u64, 2, 4, 8] {
+            if !wide && size == 8 {
+                continue;
+            }
+            let mut code = vec![0xf3];
+            if size == 2 {
+                code.push(0x66);
+            }
+            if size == 8 {
+                code.push(0x48);
+            }
+            code.push(if size == 1 { 0xae } else { 0xaf });
+            let stop = 0x10000 + code.len() as u64;
+            let mut cpu = instruction(wide, code);
+            let value = 0x0123_4567_89ab_cdefu64;
+            for (reg, v) in [
+                ("rax", value),
+                ("rdi", 0x4000 + size),
+                ("rflags", 0x402),
+                ("rcx", 2),
+            ] {
+                cpu.configure(reg, v.into()).unwrap();
+            }
+            let mut bytes = value.to_le_bytes()[..size as usize].repeat(2);
+            bytes[size as usize - 1] ^= 1;
+            cpu.machine
+                .memory
+                .map(0x4000, bytes, Permissions::READ_EXECUTE)
+                .unwrap();
+            cpu.run_until(stop, 2).unwrap();
+            assert_eq!(cpu.register("rdi").unwrap(), &bits(0x4000 - size, 64));
+            assert_eq!(cpu.register("rcx").unwrap(), &bits(0, 64));
+            assert_eq!(flags(&cpu) & 0x440, 0x400);
+            assert_eq!((cpu.model_steps, cpu.guest_instructions), (2, 1));
+        }
+        let mut cpu = instruction(wide, vec![0x67, 0xf2, 0xae]);
+        let last = if wide { 0xffff_ffff } else { 0xffff };
+        cpu.configure(
+            "rdi",
+            (last + if wide { 0x1_0000_0000u64 } else { 0x20000u64 }).into(),
+        )
+        .unwrap();
+        cpu.configure("rcx", 1.into()).unwrap();
+        cpu.machine
+            .memory
+            .map(last, vec![0x77], Permissions::READ_EXECUTE)
+            .unwrap();
+        cpu.step().unwrap();
+        assert_eq!(
+            cpu.register("rdi").unwrap(),
+            &bits(if wide { 0 } else { 0x20000 }, 64)
+        );
+    }
+}

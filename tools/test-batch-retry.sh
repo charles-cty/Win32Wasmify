@@ -35,7 +35,10 @@ try {
 JS
 grep -q 'simulated multi-entry optimizer failure' "$dir"/cache/*/batch-failure.txt
 test -z "$(find "$dir/cache" -name rejected-batch -o -name 'pending-*')"
-python3 tools/guest-map.py "$dir"/cache/*/guest-map.jsonl
+for index in "$dir"/cache/*/guest-map.jsonl; do
+    python3 tools/final_ranges.py "$index" "${index%/*}/code.wasm" > "${index%/*}/wasm-ranges.json"
+done
+python3 tools/guest-map.py --session "$dir/execution.json" "$dir"/cache/*/guest-map.jsonl
 python3 - "$dir/execution.json" <<'PYTHON'
 import hashlib,json,sys
 from pathlib import Path
@@ -45,3 +48,16 @@ record,=session["publications"]
 assert record["requested"] in record["entries"]
 assert hashlib.sha256(Path(record["module"]).read_bytes()).hexdigest()==record["sha256"]
 PYTHON
+python3 - "$dir/execution.json" <<'PYTHON'
+from pathlib import Path
+import json,sys
+p=Path(sys.argv[1])
+session=json.loads(p.read_text())
+session["publications"][0]["requested"]="0x0"
+p.write_text(json.dumps(session))
+PYTHON
+if python3 tools/guest-map.py --session "$dir/execution.json" "$dir"/cache/*/guest-map.jsonl 2>"$dir/error"; then
+    echo "Invalid registration was accepted" >&2
+    exit 1
+fi
+grep -q 'Registration mismatch' "$dir/error"

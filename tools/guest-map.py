@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 
-def read(path, pc):
+def read(path, pc, publications=None):
     with path.open() as stream:
         header = json.loads(next(stream))
         if header.get("schema") != 1 or header.get("kind") != "header":
@@ -32,6 +32,16 @@ def read(path, pc):
                 regions.append(record)
             elif record["kind"] == "site":
                 sites[record["pc"]] = record
+        orders = []
+        if publications is not None and origin["kind"] == "dynamic":
+            for order, publication in publications.pop(digest, []):
+                if (set(publication["entries"]) != set(sites)
+                        or len(publication["entries"]) != len(sites)
+                        or publication["requested"] not in sites):
+                    raise ValueError(f"Registration mismatch at publication {order} in {path}")
+                orders.append(order)
+            if not orders:
+                raise ValueError(f"Module absent or repeated in supplied session indexes: {path}")
         for site in sites.values():
             anchor = site["ir"]
             if (anchor["unit"], anchor["function"]) not in bodies:
@@ -40,6 +50,8 @@ def read(path, pc):
                 if bound:
                     export = bound["sites"][site["pc"]]
                     site["shared_entry_body"] = dict(export=export, **bound["ranges"][export])
+                if orders:
+                    site["publications"] = orders
                 print(json.dumps({"origin": origin, **site}))
         for region in regions:
             for n, point in enumerate(region["boundaries"]):
@@ -53,6 +65,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("indexes", type=Path, nargs="+")
     parser.add_argument("--pc", type=lambda x: int(x, 0))
+    parser.add_argument("--session", type=Path, help="Verify all dynamic registrations using a Node execution report")
     args = parser.parse_args()
+    publications = None
+    if args.session:
+        session = json.loads(args.session.read_text())
+        if session.get("schema") != 1 or len(session["publications"]) != session["loaded"]:
+            raise ValueError("Invalid session report")
+        publications = {}
+        for order, publication in enumerate(session["publications"]):
+            publications.setdefault(publication["sha256"], []).append((order, publication))
     for index in args.indexes:
-        read(index, args.pc)
+        read(index, args.pc, publications)
+    if publications:
+        raise ValueError(f"Missing dynamic indexes for {sorted(publications)}")

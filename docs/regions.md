@@ -178,3 +178,22 @@ Cold entries, dynamic targets and interior addresses remain dispatchable.
 An empty selection stops the collector before writing hints. Run
 `bash tools/test-profile.sh` after `python3 tools/measure-loops.py` for the
 two-width round trip. The threshold of 100 is a test input.
+
+## Cross-configuration and session checks
+
+Run `node tools/test-perturbations.mjs` after `bash tools/test-regions.sh`.
+The PE32 and PE32+ fixtures execute two successful SCASB iterations. Each
+configuration runs twice per instance, then again in a fresh instance with
+the same disk cache. The comparison covers process results, stop PC, fault
+and exception exports, import and startup counts, completed model steps and
+retired instructions. The direct five-instruction tests separately compare
+registers and flags at intermediate boundaries.
+
+For a Node execution report, pass `--session path/to/execution.json` to
+`tools/guest-map.py` with one index per distinct dynamic Wasm hash. The
+reader matches the registered PCs and requested entry against each index,
+checks for missing modules and reports zero-based publication positions
+on matching PC records. It reads the explicitly supplied files, so
+archived modules and their indexes may move together. Use
+`bash tools/test-batch-retry.sh` to check the dynamic ranges and rejection
+of a mismatched registration after a clean single-entry retry.
