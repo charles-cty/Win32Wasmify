@@ -119,3 +119,23 @@ bypasses both translation imports and does not increment host probe counters.
 Slot exhaustion leaves the host registry usable. Set `W32W_DISABLE_SLOTS=1`
 on Node to exercise that fallback. Native64 keeps indices in the executing
 context because distinct workers have distinct Wasm tables.
+
+### Failure boundaries
+
+A required entry reports the original staging failure with the PC and
+up to 15 request bytes. Optional candidates can skip model capability
+errors and model exits. Invalid IR and failed assertions propagate.
+Reaching an unavailable instruction byte during staging retains a typed
+continuation that fetches the byte from the running guest.
+
+A batch that exceeds specialization limits or encounters a failed compiler,
+linker or optimizer invocation retries the required PC in a fresh directory.
+A successful retry retains the original diagnostic as `batch-failure.txt`.
+Filesystem errors, missing executables and invalid compiler IR propagate
+directly. A failed registration never counts as successful guest execution.
+
+The native linear reservation starts at 64 KiB. WANI can divide the family
+budget between a process and potential children. Its linear reservation can
+therefore end below the maximum in the module. The runtime checks the VM's
+allocation base when deciding whether executor ownership is required. Other
+guest allocations follow the committed range and logical page permissions.

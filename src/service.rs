@@ -247,8 +247,12 @@ impl Compiler {
         let mut entries = BTreeMap::new();
         let mut environment =
             crate::stage::Environment::for_translation(cpu, &self.effects, request.trace);
-        let entry = environment.instruction(address)?
-            .ok_or_else(|| format!("Instruction at {address:#x} is outside the model execution profile (bytes {:02x?})", &request.code[..request.code_length.min(15)]))?;
+        let entry = environment.required(address).map_err(|failure| {
+            format!(
+                "staging {address:#x} (bytes {:02x?}): {failure}",
+                &request.code[..request.code_length.min(15)]
+            )
+        })?;
         entries.insert(address, entry);
         let entry = &entries[&address];
         let key = serde_json::to_vec(&(
@@ -303,12 +307,8 @@ impl Compiler {
             if candidate == address || entries.len() >= 16 {
                 continue;
             }
-            match environment.instruction(candidate) {
-                Ok(Some(entry)) => {
-                    entries.insert(candidate, entry);
-                }
-                Ok(None) => (),
-                Err(error) => eprintln!("optional entry {candidate:#x}: {error}"),
+            if let Some(entry) = environment.instruction(candidate)? {
+                entries.insert(candidate, entry);
             }
         }
         drop(environment);
@@ -440,7 +440,7 @@ impl Compiler {
         };
         let pending = match build(&entries) {
             Ok(result) => result,
-            Err(error) if entries.len() > 1 => {
+            Err(error) if entries.len() > 1 && retryable_batch_error(error.as_ref()) => {
                 let diagnostic = error.to_string();
                 eprintln!("optional batch failed, retrying {address:#x}: {diagnostic}");
                 entries.retain(|pc, _| *pc == address);
@@ -631,10 +631,29 @@ impl Compiler {
     }
 }
 
+#[derive(Debug)]
+struct ToolFailure(String);
+impl std::fmt::Display for ToolFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for ToolFailure {}
+
+// A smaller batch may fit the compiler limits or avoid a failing generated
+// unit. Do not replay filesystem errors, corrupt IR or missing executables.
+fn retryable_batch_error(error: &(dyn std::error::Error + 'static)) -> bool {
+    error.is::<ToolFailure>() || error.is::<crate::translate::Limit>()
+}
+
 fn checked(command: &mut Command) -> Result<()> {
     let output = command.output()?;
     if !output.status.success() {
-        return Err(format!("{command:?}: {}", String::from_utf8_lossy(&output.stderr)).into());
+        return Err(ToolFailure(format!(
+            "{command:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ))
+        .into());
     }
     Ok(())
 }

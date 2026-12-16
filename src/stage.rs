@@ -221,6 +221,28 @@ impl<'a> Environment<'a> {
     }
 
     pub fn instruction(&mut self, address: u64) -> Result<Option<Entry>, Failure> {
+        match self.stage(address) {
+            // Unsupported optional candidates may be skipped. A broken model
+            // or assertion must stay visible even if a different entry works.
+            Err(Failure {
+                kind: FailureKind::Capability(_) | FailureKind::ModelExit(_),
+                ..
+            }) => Ok(None),
+            other => other,
+        }
+    }
+
+    #[cfg(feature = "sdk")]
+    pub fn required(&mut self, address: u64) -> Result<Entry, Failure> {
+        self.stage(address)?.ok_or_else(|| Failure {
+            kind: FailureKind::InvalidModel(format!(
+                "no initial fetch for required PC {address:#x}"
+            )),
+            trace: vec![],
+        })
+    }
+
+    fn stage(&mut self, address: u64) -> Result<Option<Entry>, Failure> {
         let key = self
             .bitness
             .and_then(|bits| header(&self.cpu.machine.memory, address, bits));
@@ -339,7 +361,7 @@ fn instruction_inner(
             kind: FailureKind::Limit(_) | FailureKind::ArchitecturalFault(_),
             ..
         }) => {}
-        Err(_) => return Ok(None),
+        Err(error) => return Err(error),
     }
     let fetches = fetches(&cpu.machine.memory);
     if fetches.is_empty() && !dynamic_threads {
@@ -436,6 +458,32 @@ mod tests {
     use super::*;
     use crate::effects::Analysis;
     use crate::memory::Permissions;
+
+    #[test]
+    fn unsupported_candidates_do_not_hide_staging_defects() {
+        let mut model =
+            Program::parse(&std::fs::read_to_string("build/model/x86.ir").unwrap()).unwrap();
+        let mut cpu = X86::user32(&model).unwrap();
+        // LODSB is outside the pinned model's profile.
+        cpu.machine
+            .memory
+            .map(0x10000, vec![0xac], Permissions::READ_EXECUTE)
+            .unwrap();
+        let mut env = Environment::new(cpu);
+        assert!(env.instruction(0x10000).unwrap().is_none());
+        #[cfg(feature = "sdk")]
+        assert!(matches!(
+            env.required(0x10000).unwrap_err().kind,
+            FailureKind::Capability(_)
+        ));
+        let step = model.find("x86_fetch_decode_execute").unwrap();
+        model.functions.get_mut(&step).unwrap().body.clear();
+        let mut env = Environment::new(X86::user32(&model).unwrap());
+        assert!(matches!(
+            env.instruction(0x10000).unwrap_err().kind,
+            FailureKind::InvalidModel(_)
+        ));
+    }
 
     #[test]
     fn replay_matches_independent_staging_for_operands_branches_and_fetch_boundaries() {
